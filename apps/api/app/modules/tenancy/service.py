@@ -154,7 +154,7 @@ def normalize_sms_number(value: str | None) -> str | None:
 def merge_settings(db: Session, tenant: Tenant, values: dict) -> list[str]:
     """Save more clinic settings (for example the email sender). Returns the keys that changed."""
     current = dict(tenant.settings or {})
-    changed = [k for k, v in values.items() if tenant_setting(tenant, k) != v]
+    changed = [k for k, v in values.items() if current.get(k, getattr(get_settings(), k, None)) != v]  # a key may have no global default
     if changed:
         tenant.settings = {**current, **values}
         db.flush()

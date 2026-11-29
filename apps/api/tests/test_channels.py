@@ -30,10 +30,12 @@ class FakeTwilio:
     """Records what the code asks Twilio to do. Buying is counted so tests can prove nothing was bought."""
 
     def __init__(self, pool=()):
-        self.bought, self.pool = [], list(pool)
+        self.bought, self.pool, self.released = [], list(pool), []
         self.incoming_phone_numbers = SimpleNamespace(
-            list=lambda limit=0: [SimpleNamespace(sid=sid, phone_number=num, friendly_name=name, capabilities={"sms": True})
-                                  for sid, num, name in self.pool],
+            list=lambda limit=0, phone_number=None: [
+                SimpleNamespace(sid=sid, phone_number=num, friendly_name=name, capabilities={"sms": True},
+                                delete=lambda num=num: self.released.append(num))
+                for sid, num, name in self.pool if phone_number in (None, num)],
             create=self._create,
         )
         self.api = SimpleNamespace(accounts=lambda sid: SimpleNamespace(fetch=lambda: SimpleNamespace(status="active", type="Full")))
@@ -174,3 +176,115 @@ def test_test_email_goes_only_to_the_signed_in_owner(client, tenant, monkeypatch
     monkeypatch.setattr("app.modules.outreach.router.send_test_email", lambda t, to: sent.append(to) or "mock")
     r = client.post("/api/email/test")
     assert r.status_code == 200 and len(sent) == 1 and sent[0] == r.json()["sent_to"]
+
+
+# ---------------- test text ----------------
+
+def test_test_text_needs_a_sending_number_then_remembers_the_phone(client, tenant, monkeypatch):
+    sent = []
+    monkeypatch.setattr("app.modules.outreach.service.get_sms_provider",
+                        lambda: SimpleNamespace(name="spy", send=lambda to, body, frm: sent.append((to, frm)) or "id"))
+    tenant.sms_from_number = None
+    assert client.post("/api/sms/test", json={"to": "+16025550123"}).status_code == 409  # no sending number yet
+    tenant.sms_from_number = "+16025550111"
+
+    assert client.post("/api/sms/test", json={}).status_code == 400  # no number typed, none saved
+    assert client.post("/api/sms/test", json={"to": "6025550123"}).status_code == 400  # not international format
+    assert sent == []
+
+    r = client.post("/api/sms/test", json={"to": "+16025550123"})
+    assert r.status_code == 200 and sent == [("+16025550123", "+16025550111")]
+    assert client.get("/api/sms").json()["test_number"] == "+16025550123"
+
+    assert client.post("/api/sms/test", json={}).status_code == 200  # empty: the saved number is used
+    assert sent[-1][0] == "+16025550123"
+
+
+def test_test_text_shows_a_clear_error_when_twilio_refuses(client, tenant, monkeypatch):
+    from app.modules.outreach.providers import ProviderError
+
+    def refuse(to, body, frm):
+        raise ProviderError("Twilio 21608", permanent=True)
+
+    monkeypatch.setattr("app.modules.outreach.service.get_sms_provider", lambda: SimpleNamespace(name="spy", send=refuse))
+    tenant.sms_from_number = "+16025550111"
+    r = client.post("/api/sms/test", json={"to": "+16025550123"})
+    assert r.status_code == 502 and "21608" in r.json()["detail"]
+    assert client.get("/api/sms").json()["test_number"] is None  # a failed test is not saved
+
+
+def test_twilio_gets_a_status_callback_only_when_the_address_is_public(monkeypatch):
+    from app.core.config import get_settings
+    from app.modules.outreach import providers
+
+    made = []
+    fake_client = SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: made.append(kw) or SimpleNamespace(sid="SM1")))
+    monkeypatch.setattr("twilio.rest.Client", lambda *a, **k: fake_client)
+    for base, expect in (("http://localhost:8000", False), ("https://api.example.com/", True)):
+        monkeypatch.setattr(get_settings(), "public_base_url", base)
+        providers.TwilioSms().send("+16025550123", "hi", "+16025550111")
+        assert ("status_callback" in made[-1]) is expect
+    assert made[-1]["status_callback"] == "https://api.example.com/webhooks/twilio/status"
+
+
+# ---------------- release a number ----------------
+
+def test_release_needs_confirmation_and_only_touches_clinic_numbers(client, twilio, tenant, db):
+    tenant.sms_from_number = "+16025550111"  # "retention: pool"
+    assert client.get("/api/sms").json()["number_releasable"] is True
+    assert client.post("/api/sms/release", json={}).status_code == 400
+    assert twilio.released == []
+
+    r = client.post("/api/sms/release", json={"confirm_release": True})
+    assert r.status_code == 200 and twilio.released == ["+16025550111"] and tenant.sms_from_number is None
+    assert client.post("/api/sms/release", json={"confirm_release": True}).status_code == 409  # nothing left to release
+
+
+def test_a_number_not_named_for_clinics_is_never_released(client, twilio, tenant):
+    tenant.sms_from_number = "+16025550999"  # "Main office line"
+    assert client.get("/api/sms").json()["number_releasable"] is False
+    r = client.post("/api/sms/release", json={"confirm_release": True})
+    assert r.status_code == 400 and twilio.released == [] and tenant.sms_from_number == "+16025550999"
+
+
+# ---------------- auto-reply switch ----------------
+
+def test_auto_reply_is_off_by_default_and_only_the_owner_changes_it(client, tenant, db):
+    assert client.get("/api/sms").json()["auto_reply"] is False
+    assert client.put("/api/sms/auto-reply", json={"enabled": True}).json() == {"auto_reply": True}
+    assert client.get("/api/sms").json()["auto_reply"] is True
+    assert client.put("/api/sms/auto-reply", json={"enabled": False}).json() == {"auto_reply": False}
+    from sqlalchemy import select
+
+    from app.modules.audit import AuditEvent
+
+    events = [e.summary for e in db.scalars(select(AuditEvent).where(AuditEvent.tenant_id == tenant.id))]
+    assert any("turned SMS auto-reply on" in e for e in events) and any("turned SMS auto-reply off" in e for e in events)
+
+
+# ---------------- incoming webhook on the number ----------------
+
+def _recording_twilio(monkeypatch, public_base_url, messaging_service=""):
+    from app.core.config import get_settings
+
+    calls = {}
+    numbers_api = lambda sid: SimpleNamespace(update=lambda **kw: calls.update(kw) or SimpleNamespace(sid=sid, phone_number="+16025551234"))  # noqa: E731
+    fake = SimpleNamespace(incoming_phone_numbers=numbers_api)
+    monkeypatch.setattr(numbers, "enabled", lambda: True)
+    monkeypatch.setattr(numbers, "_client", lambda: fake)
+    monkeypatch.setattr(get_settings(), "public_base_url", public_base_url)
+    monkeypatch.setattr(get_settings(), "twilio_messaging_service_sid", messaging_service)
+    return calls
+
+
+def test_a_number_the_app_takes_or_buys_gets_the_incoming_webhook(monkeypatch):
+    calls = _recording_twilio(monkeypatch, "https://api.example.com/")
+    result = numbers._prepare("PN" + "a" * 32, "Test Clinic")
+    assert calls["sms_url"] == "https://api.example.com/webhooks/twilio/sms" and calls["sms_method"] == "POST"
+    assert result["webhook"] is True
+
+
+def test_no_webhook_is_set_without_a_public_https_address(monkeypatch):
+    calls = _recording_twilio(monkeypatch, "http://localhost:8000")
+    result = numbers._prepare("PN" + "a" * 32, "Test Clinic")
+    assert "sms_url" not in calls and result["webhook"] is False

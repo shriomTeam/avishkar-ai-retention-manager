@@ -9,7 +9,7 @@ google_client_id = "287171356403-u3jh8c76tmocjqc9eldi9viq15aepn23.apps.googleuse
 # Google emails of the Avishkar team. They can open /admin on the web address to create clinics.
 platform_admin_emails = ["vishnu.arredhula@avishkar.app", "shriom.tyagi@avishkar.app"]
 
-# Switch to twilio / sendgrid after you add the secrets.
-sms_provider        = "mock"
-email_provider      = "mock"
-sendgrid_from_email = "noreply@example.com"
+# Real providers. The keys come from GitHub secrets.
+sms_provider        = "twilio"
+email_provider      = "sendgrid"
+sendgrid_from_email = "noreply@avishkar.app"

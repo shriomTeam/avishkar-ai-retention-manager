@@ -8,6 +8,8 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
+from app.core.tasks import enqueue
 from app.modules import actions, ai_agent, audit, patients
 from app.modules.outreach import email_config
 from app.modules.outreach.models import Message
@@ -31,7 +33,7 @@ def _quiet_until(tenant: Tenant, now: datetime) -> datetime | None:
     return nxt.astimezone(timezone.utc)
 
 
-def check_eligibility(db: Session, tenant: Tenant, patient, channel: str, now: datetime) -> str | None:
+def check_eligibility(db: Session, tenant: Tenant, patient, channel: str, now: datetime, conversational: bool = False) -> str | None:
     """Return a block reason, or None when the message may go out."""
     if channel == "sms":
         if patient.sms_opted_out_at is not None or not patient.sms_opt_in:
@@ -45,6 +47,8 @@ def check_eligibility(db: Session, tenant: Tenant, patient, channel: str, now: d
             return "email_not_configured"  # CAN-SPAM: every marketing email needs the clinic's postal address
         if not patient.email:
             return "no_email_address"
+    if conversational:
+        return None  # an answer to the patient's own message does not count toward the marketing limit
     limit = int(tenant_setting(tenant, "max_messages_per_patient_per_7d"))
     recent = db.scalar(select(func.count()).select_from(Message).where(
         Message.patient_id == patient.id, Message.direction == "out", Message.status != "failed",
@@ -69,7 +73,7 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
     tenant = get_tenant(db, action.tenant_id)
     patient = patients.get_patient(db, action.tenant_id, action.patient_id)
 
-    reason = check_eligibility(db, tenant, patient, action.channel, now)
+    reason = check_eligibility(db, tenant, patient, action.channel, now, conversational=action.kind == "reply")
     if reason:
         actions.mark_blocked(db, action, reason)
         return f"blocked:{reason}"
@@ -123,7 +127,18 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
 
 # ---------- inbound ----------
 
+AUTO_REPLY_BY = "auto-reply (AI)"
+AUTO_REPLIES_PER_DAY = 3  # most auto-replies one patient gets in 24 hours
+HELP_TEXT = "{clinic}: reply here and our team will help you. Reply STOP to opt out. Msg and data rates may apply."
+
+
+def auto_reply_enabled(tenant: Tenant) -> bool:
+    """Per clinic. Off unless an owner turned it on."""
+    return bool((tenant.settings or {}).get("sms_auto_reply", False))
+
+
 def record_inbound_sms(db: Session, to_number: str, from_number: str, body: str, provider_message_id: str) -> str:
+    """Save a patient's text. Commands (STOP, HELP, START) are handled here by code. Everything else is queued for the agent."""
     tenant = get_tenant_by_sms_number(db, to_number)
     if tenant is None:
         return "unknown_number"
@@ -132,43 +147,130 @@ def record_inbound_sms(db: Session, to_number: str, from_number: str, body: str,
     patient = patients.find_patient_by_phone(db, tenant.id, from_number)
     if patient is None:
         return "unknown_patient"
-    return _handle_reply(db, tenant, patient, "sms", body, provider_message_id)
+    msg = Message(tenant_id=tenant.id, patient_id=patient.id, channel="sms", direction="in", body=body[:2000],
+                  provider="twilio", provider_message_id=provider_message_id, status="received")
+    db.add(msg)
+    db.flush()
 
-
-def _handle_reply(db: Session, tenant: Tenant, patient, channel: str, body: str, provider_message_id: str) -> str:
-    db.add(Message(tenant_id=tenant.id, patient_id=patient.id, channel=channel, direction="in", body=body[:2000],
-                   provider="twilio" if channel == "sms" else "sendgrid", provider_message_id=provider_message_id,
-                   status="received"))
-    analysis = ai_agent.classify_reply(body)
-    new_action_id = None
-
-    if analysis.intent == "opt_out":
+    command = ai_agent.keyword_intent(body)
+    if command == "opt_out":
         patients.mark_sms_opted_out(db, patient.id)
+        msg.status = "processed"
         audit.record(db, tenant.id, "reply_received", f"{patient.full_name} - opted out of SMS", status="replied",
                      actor_type="patient", patient_id=patient.id)
         return "opted_out"
+    if command == "opt_in":
+        patients.mark_sms_opted_in(db, patient.id)
+        msg.status = "processed"
+        audit.record(db, tenant.id, "reply_received", f"{patient.full_name} - opted back in to SMS", status="replied",
+                     actor_type="patient", patient_id=patient.id)
+        return "opted_in"
+    if command == "help":
+        msg.status = "processed"
+        _send_help(db, tenant, patient)
+        return "help"
 
+    enqueue(get_settings().queue_ai, "/internal/inbound/process", {"message_id": str(msg.id)}, task_id=f"inbound-{msg.id}")
+    return "queued"
+
+
+def _send_help(db: Session, tenant: Tenant, patient) -> None:
+    """The HELP answer is required by carriers. It does not depend on the AI or on the auto-reply switch."""
+    text = HELP_TEXT.format(clinic=tenant.name)
+    try:
+        provider = get_sms_provider()
+        pid = provider.send(patient.phone, text, tenant.sms_from_number)
+        status, name = "sent", provider.name
+    except ProviderError as exc:
+        log.warning("help reply failed: %s", exc)
+        pid, status, name = None, "failed", "twilio"
+    db.add(Message(tenant_id=tenant.id, patient_id=patient.id, channel="sms", direction="out", body=text, provider=name,
+                   provider_message_id=pid, status=status))
+    audit.record(db, tenant.id, "reply_received", f"{patient.full_name} - asked for help, help text sent", status="replied",
+                 actor_type="system", patient_id=patient.id)
+
+
+def _thread(db: Session, patient_id: uuid.UUID, limit: int = 6) -> list[dict]:
+    rows = db.scalars(select(Message).where(Message.patient_id == patient_id, Message.channel == "sms")
+                      .order_by(Message.created_at.desc()).limit(limit)).all()
+    return [{"from": "patient" if m.direction == "in" else "clinic", "text": m.body[:300]} for m in reversed(rows)]
+
+
+def _auto_replies_today(db: Session, patient_id: uuid.UUID, now: datetime) -> int:
+    return db.scalar(select(func.count()).select_from(actions.Action).where(
+        actions.Action.patient_id == patient_id, actions.Action.kind == "reply",
+        actions.Action.approved_by == AUTO_REPLY_BY, actions.Action.created_at >= now - timedelta(hours=24))) or 0
+
+
+def process_inbound(db: Session, message_id: uuid.UUID) -> str:
+    """The reply agent. Runs in the worker. Safe to run twice: a processed message is skipped."""
+    msg = db.get(Message, message_id)
+    if msg is None:
+        raise LookupError("message not found")
+    if msg.status != "received":
+        return "noop"
+    tenant = get_tenant(db, msg.tenant_id)
+    patient = patients.get_patient(db, msg.tenant_id, msg.patient_id)
+    msg.status = "processed"
+    body = msg.body
+
+    analysis = ai_agent.classify_reply(body)
     actions.mark_replied(db, tenant.id, patient.id)
     audit.record(db, tenant.id, "reply_received", f"{patient.full_name} - reply received ({analysis.intent.replace('_', ' ')})",
                  status="replied", actor_type="patient", patient_id=patient.id, meta={"sentiment": analysis.sentiment})
 
-    if analysis.intent in ("booking_request", "question", "complaint"):
-        complaint = analysis.intent == "complaint"
-        a = actions.create_action(
-            db, patient, "reply_followup", source="reply", priority=95 if complaint else 85, channel="call",
-            badge_type="recovery" if complaint else ("critical" if analysis.intent == "booking_request" else "high"),
-            badge_label="Recovery" if complaint else ("Critical" if analysis.intent == "booking_request" else "High"),
-            variant="recovery" if complaint else "standard", context=analysis.summary)
-        if a:
-            actions.apply_draft(
-                db, a, action_text="Call or text the patient back today" if not complaint else "Personal call to resolve the concern",
-                body=analysis.summary, subject=None,
-                call_script="Read the patient's reply first. Thank them, answer the question or concern, and offer a time to book.",
-                sentiment=analysis.sentiment, channel="call", model="reply-classifier", fallback=False)
-            audit.record(db, tenant.id, "escalation", f"{patient.full_name} - reply needs a human ({analysis.intent.replace('_', ' ')})",
-                         status="escalated", patient_id=patient.id, action_id=a.id)
-            new_action_id = a.id
-    return "escalated" if new_action_id else "recorded"
+    if analysis.intent == "other":
+        return "recorded"  # "thanks", "ok": no answer, so two systems never talk to each other forever
+
+    draft = None
+    if analysis.intent in ("booking_request", "question"):
+        draft = ai_agent.draft_reply({
+            "clinic_name": tenant.name, "booking_url": tenant_setting(tenant, "booking_url") or None,
+            "patient_first_name": patient.first_name, "main_treatment": patient.main_treatment,
+            "patient_message": body[:1000], "recent_messages": _thread(db, patient.id),
+        })
+    if draft is not None and not draft.needs_human:
+        return _reply_card(db, tenant, patient, analysis, body, draft)
+    return _escalate(db, tenant, patient, analysis, draft)
+
+
+def _reply_card(db: Session, tenant: Tenant, patient, analysis, body: str, draft) -> str:
+    """An SMS reply the agent is allowed to send. With auto-reply on it goes out at once. Otherwise staff approve it."""
+    now = datetime.now(timezone.utc)
+    a = actions.create_action(db, patient, "reply", source="reply", priority=90, channel="sms",
+                              context=f'Patient wrote: "{body[:160]}"')
+    if a is None:
+        audit.record(db, tenant.id, "reply_pending", f"{patient.full_name} - a reply is already waiting", patient_id=patient.id)
+        return "recorded"
+    actions.apply_draft(db, a, action_text="SMS reply to the patient", body=draft.sms, subject=None, call_script=None,
+                        sentiment=analysis.sentiment, channel="sms", model=get_settings().gemini_model, fallback=False)
+    if auto_reply_enabled(tenant) and _auto_replies_today(db, patient.id, now) < AUTO_REPLIES_PER_DAY:
+        actions.approve(db, tenant.id, a.id, AUTO_REPLY_BY)
+        audit.record(db, tenant.id, "auto_reply", f"{patient.full_name} - AI reply sent without approval (auto-reply is on)",
+                     status="sent", actor_type="system", patient_id=patient.id, action_id=a.id)
+        return "auto_replied"
+    return "draft_ready"
+
+
+def _escalate(db: Session, tenant: Tenant, patient, analysis, draft) -> str:
+    """A person must answer: complaints, sensitive topics, unclear messages, or an AI that could not write a reply."""
+    complaint = analysis.intent == "complaint"
+    a = actions.create_action(
+        db, patient, "reply_followup", source="reply", priority=95 if complaint else 85, channel="call",
+        badge_type="recovery" if complaint else ("critical" if analysis.intent == "booking_request" else "high"),
+        badge_label="Recovery" if complaint else ("Critical" if analysis.intent == "booking_request" else "High"),
+        variant="recovery" if complaint else "standard", context=analysis.summary)
+    if a is None:
+        return "recorded"
+    note = f" Suggested reply: {draft.sms}" if draft is not None and draft.sms else ""
+    actions.apply_draft(
+        db, a, action_text="Call or text the patient back today" if not complaint else "Personal call to resolve the concern",
+        body=analysis.summary + note, subject=None,
+        call_script="Read the patient's reply first. Thank them, answer the question or concern, and offer a time to book.",
+        sentiment=analysis.sentiment, channel="call", model="reply-classifier", fallback=False)
+    audit.record(db, tenant.id, "escalation", f"{patient.full_name} - reply needs a human ({analysis.intent.replace('_', ' ')})",
+                 status="escalated", patient_id=patient.id, action_id=a.id)
+    return "escalated"
 
 
 def update_delivery(db: Session, provider_message_id: str, status: str, error: str | None = None) -> bool:
@@ -202,4 +304,13 @@ def send_test_email(tenant: Tenant, to: str) -> str:
     body = (f"This is a test email from Avishkar.\n\nIf you can read this, the sender settings for {tenant.name} work."
             f"\n\n{es['from_name']}\n{es['postal_address'] or tenant.location}")
     provider.send(to, "Test email from Avishkar", body, es["from_name"], es["from_email"])
+    return provider.name
+
+
+def send_test_sms(tenant: Tenant, to: str) -> str:
+    """Send one sample text from the clinic's sending number. Returns the provider name."""
+    if not tenant.sms_from_number:
+        raise ProviderError("This clinic has no sending number yet", permanent=True)
+    provider = get_sms_provider()
+    provider.send(to, f"Test message from {tenant.name}, sent with Avishkar. If you can read this, SMS sending works.", tenant.sms_from_number)
     return provider.name

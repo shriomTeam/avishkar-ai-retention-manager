@@ -4,7 +4,7 @@ One Twilio account serves all clinics. A clinic sees only numbers meant for clin
 TWILIO_POOL_PREFIX, default "retention") and numbers it buys in the app. Buying a number costs money every month,
 so the API asks for an explicit confirmation and the router writes an audit event.
 
-Receiving replies is not set up here yet (no webhook is configured on the number).
+The incoming-message webhook is set on every number the app takes or buys, when the server has a public HTTPS address.
 """
 
 import logging
@@ -90,10 +90,23 @@ def monthly_price() -> float | None:
     return None
 
 
+def inbound_webhook_url() -> str | None:
+    """Where Twilio sends a patient's reply. None when this server has no public HTTPS address (for example on a laptop)."""
+    base = get_settings().public_base_url.rstrip("/")
+    if not base.startswith("https://") or "localhost" in base or "127.0.0.1" in base:
+        return None
+    return f"{base}/webhooks/twilio/sms"
+
+
 def _prepare(sid: str, label: str) -> dict:
-    """Name the number for the clinic. Add it to the A2P Messaging Service when one is set (US carrier rule)."""
+    """Name the number for the clinic and point its incoming-message webhook at this app, so patient replies reach us.
+    Add it to the A2P Messaging Service when one is set (US carrier rule)."""
     c, s = _client(), get_settings()
-    n = c.incoming_phone_numbers(sid).update(friendly_name=f"retention: {label}"[:64])
+    hook = inbound_webhook_url()
+    if hook is None:
+        log.warning("no public https address: the number gets no incoming-message webhook")
+    extra = {"sms_url": hook, "sms_method": "POST"} if hook else {}
+    n = c.incoming_phone_numbers(sid).update(friendly_name=f"retention: {label}"[:64], **extra)
     service_ok = None
     if s.twilio_messaging_service_sid:
         try:
@@ -102,7 +115,7 @@ def _prepare(sid: str, label: str) -> dict:
         except TwilioRestException as exc:  # for example the number is already in the service
             log.warning("could not add number to the messaging service: %s", exc.code)
             service_ok = exc.code in (21710, 21712)
-    return {"sid": n.sid, "number": n.phone_number, "messaging_service": service_ok}
+    return {"sid": n.sid, "number": n.phone_number, "messaging_service": service_ok, "webhook": bool(hook)}
 
 
 def take_pool_number(sid: str, label: str) -> dict:
@@ -120,3 +133,31 @@ def buy_number(number: str, label: str) -> dict:
     except TwilioRestException as exc:
         raise NumberError(f"Twilio could not buy this number ({exc.code}). It may have been taken. Search again.") from exc
     return _prepare(n.sid, label)
+
+
+def _find(number: str):
+    found = _client().incoming_phone_numbers.list(phone_number=number, limit=1)
+    return found[0] if found else None
+
+
+def can_release(number: str) -> bool | None:
+    """Only numbers meant for clinics (same name rule as the pool) may be released from the app.
+    Other numbers, for example the main office line, are never touched. None when we cannot tell."""
+    try:
+        n = _find(number)
+    except (TwilioUnavailable, TwilioRestException):
+        return None
+    return bool(n and _in_pool(n.friendly_name))
+
+
+def release_number(number: str) -> None:
+    """Give the number back to Twilio. This cannot be undone: the number is gone and the monthly charge stops."""
+    try:
+        n = _find(number)
+        if n is None:
+            raise NumberError("This number is not in your Twilio account")
+        if not _in_pool(n.friendly_name):
+            raise NumberError("This number is not managed by the app. Release it in Twilio.")
+        n.delete()
+    except TwilioRestException as exc:
+        raise NumberError(f"Twilio could not release this number ({exc.code})") from exc

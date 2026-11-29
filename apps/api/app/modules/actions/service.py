@@ -17,7 +17,7 @@ log = logging.getLogger(__name__)
 KIND_LABELS = {
     "reactivation": "Reactivation", "recall": "Treatment recall",
     "package_expiry": "Package expiring", "service_recovery": "Service recovery",
-    "reply_followup": "Follow up on reply",
+    "reply_followup": "Follow up on reply", "reply": "Reply to patient",
     "review_request": "Review request", "membership_upsell": "Membership pitch",
 }
 
