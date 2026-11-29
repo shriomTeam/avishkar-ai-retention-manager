@@ -37,9 +37,9 @@ Each folder in `apps/api/app/modules/` is one module. It owns its tables, its lo
 |---|---|
 | `tenancy` | Clinics, users, roles (owner, staff), Google sign-in, team and settings |
 | `audit` | Append-only audit log, CSV and PDF export |
-| `connectors` | PMS contract and the Zenoti connector. Connections page |
-| `patients` | Patients, appointments, packages. The data foundation |
-| `sync` | Pulls PMS data into `patients` |
+| `connectors` | Platform registry (all roadmap platforms), the three pipe contracts, Zenoti pipes. Connections page |
+| `patients` | Canonical tables: patients, appointments, packages, sales, staff, services, inventory |
+| `sync` | Ingestion layer: runs API poll, webhook and CSV pipes through one normalizer into `patients` |
 | `rules` | Risk score, at-risk and dormant lists, creates actions |
 | `ai_agent` | Gemini: drafts, sentiment, reply classification |
 | `actions` | Approve, edit, skip, call tasks, transactional outbox |
@@ -50,6 +50,40 @@ Each folder in `apps/api/app/modules/` is one module. It owns its tables, its lo
 **Rule:** a module uses another module only through its `__init__.py`. A test (`tests/test_architecture.py`) fails if code reaches inside another module. `app/orchestration.py` is the only place that wires several modules into one workflow.
 
 Other folders: `apps/web` (Next.js), `apps/mock-zenoti` (fake Zenoti server for local tests), `infra` (Terraform), `.github/workflows` (CI/CD).
+
+## Ingestion layer (platform integrations)
+
+Follows the Platform Integration Roadmap: three pipes, one normalizer, one canonical data model.
+
+```
+ApiPoller (pull) ───────┐
+WebhookReceiver (push) ─┼──► CanonicalEvent ──► Normalizer (sync) ──► canonical tables (patients)
+CsvIngestor (file) ─────┘
+```
+
+- Contracts and canonical shapes: `apps/api/app/modules/connectors/base.py`. Shared HTTP retry and rate limit: `http.py`. Webhook signature and dedupe: `webhook_base.py`. Generic CSV columns: `csv_ingest.py`.
+- **Registry** (`connectors/registry.py`): one entry per platform with tier, auth, pipes and credential fields. Adding a platform = write its pipe classes and point the entry at them. Nothing else changes.
+- **Zenoti** (built, all three pipes): guests, appointments, packages, memberships, sales (accrual report), staff, services, stock. Webhooks land on `POST /webhooks/pms/<token>`; the owner copies the URL from Connections → Zenoti. CSV backfill from the same dialog.
+- **Other platforms**: listed with tier and pipes, shown as "coming soon" until their pipes are built. Plain CSV upload works for any clinic now.
+- Webhook deliveries are stored in `ingest_events` (dedupe on the platform's event id, replay of failed events with `POST /api/connections/<id>/webhook/replay`).
+- Revenue: when a patient has invoices, LTV and spend come from sales, not appointment list prices.
+
+### Try all three pipes with the mock Zenoti data
+
+The mock Zenoti server (`apps/mock-zenoti`) serves one dataset through every pipe. Its ids stay the same across restarts, so the pipes merge into the same patients instead of making copies.
+
+- **API:** run the sync job (below) or press **Sync now** in Connections → Zenoti.
+- **CSV:** download the mock's Zenoti-style exports and upload them in Connections → Zenoti → *Import a Zenoti CSV export*. Upload clients first, then appointments, then sales.
+
+```bash
+for f in guests appointments sales; do curl -s -o "$f.csv" "http://localhost:9000/mock/exports/$f.csv"; done
+```
+
+- **Webhooks:** copy the webhook URL from Connections → Zenoti. The token is the last part of the URL. Then let the mock send events. Scenarios: `new_guest`, `new_booking`, `checkout` (visit completed and invoice closed), `cancel`, `all`. Each one also changes the mock's data, so a later API sync agrees with what the webhook said.
+
+```bash
+curl -s -X POST http://localhost:9000/mock/webhooks/fire -H 'content-type: application/json' -d '{"token":"PASTE_TOKEN","scenario":"all"}'
+```
 
 ## Run it on your computer
 
@@ -77,9 +111,17 @@ docker compose run --rm -e APP_MODE=job -e JOB=sync api python -m app.entrypoint
 docker compose run --rm -e APP_MODE=job -e JOB=rules api python -m app.entrypoint
 ```
 
-Gemini drafts appear in the Today page after about 30 seconds. SMS and email are mock providers: they write to the log and database, and send nothing.
+Gemini drafts appear in the Today page after about 30 seconds.
 
-Run the tests (61 unit, integration and migration tests):
+To fill At-risk, Dormant and Reports with test data, run the local-only demo job after a sync. It writes eight weeks of past outreach (sent messages, replies, skips) right before real bookings in the mock data, so the normal attribution code fills Reports. Then it runs the rules job and adds two weeks of risk snapshots. Running it again replaces the demo rows. Nothing is sent.
+
+```bash
+docker compose run --rm -e APP_MODE=job -e JOB=demo api python -m app.entrypoint
+```
+
+No Gemini credentials? Start the worker with `AI_ENABLED=false docker compose up -d worker` and drafts use templates. SMS and email are mock providers: they write to the log and database, and send nothing.
+
+Run the tests (72 unit, integration and migration tests):
 
 ```bash
 docker compose run --rm --build test
@@ -135,7 +177,8 @@ See `infra/README.md`. Short version: Terraform builds the cloud resources, a me
 
 **Zenoti assumptions** (from docs.zenoti.com; check with a real account):
 - Appointment `status` on the center endpoint is assumed to use the same numbers as the guest endpoint (1 closed, -1 cancelled, -2 no-show). The docs do not say.
-- The center appointment endpoint may return `price: null`. Then LTV and revenue are zero. You may need the sales report endpoint.
+- The center appointment endpoint may return `price: null`. Revenue now comes from the sales accrual report (`POST /v1/reports/sales/accrual_basis/flat_file`). Its docs disagree on the body (`start_date`/`end_date` vs `invoice_date`); we send `start_date`/`end_date`. If it fails, the sync still finishes and shows a warning.
+- Webhooks need the Zenoti API package (the clinic asks its CSM). Only `Invoice.Closed` is a confirmed event name; we match others on the resource word (Guest, Appointment, AppointmentGroup, Employee, GuestPackage, GuestMembership). Zenoti signs webhooks but does not document the header; the secret URL token protects the endpoint until it is known.
 - Marketing consent comes from `receive_marketing_sms` and `receive_marketing_email`. Ask your lawyer if this is enough for TCPA.
 - Zenoti allows 60 calls a minute per organization. A first sync of 2,000 patients takes about 30 minutes. The sync runs as a Cloud Run Job with a 1 hour limit.
 - The sandbox URL is not in the docs. Set `ZENOTI_BASE_URL` when you get it.
@@ -143,6 +186,6 @@ See `infra/README.md`. Short version: Terraform builds the cloud resources, a me
 
 **Compliance notes:** quiet hours use the clinic's time zone (9:00 to 21:00), not the patient's. Every SMS ends with "Reply STOP to opt out." A STOP reply is saved and a PMS sync cannot opt the patient back in. Have counsel review HIPAA (BAA with Google, Twilio, SendGrid) and TCPA before real patients receive messages.
 
-**Not built (deferred in the MVP scope):** WhatsApp, automated voice calls, predictive churn models, Growth and Upsell note types, other PMS connectors (Connect buttons show "coming soon"), CSV upload.
+**Not built (deferred in the MVP scope):** WhatsApp, automated voice calls, predictive churn models, Growth and Upsell note types, pipes for platforms other than Zenoti (the registry and contracts are ready; Connect shows "coming soon").
 
 **UI notes:** the CSS is copied from your demo file (`apps/web/app/design.css`). Additions for mobile (menu drawer), a Skip button, modals and empty/error states are in `extras.css`.

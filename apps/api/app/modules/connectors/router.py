@@ -1,17 +1,21 @@
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
 from app.core.security import Principal, current_principal, require_owner
-from app.modules import audit, outreach, patients
+from app.modules import audit, outreach, patients, sync
 from app.modules.connectors import service
-from app.modules.connectors.zenoti import ZenotiError
+from app.modules.connectors.http import ConnectorError
+from app.modules.connectors.registry import PROVIDERS, get_provider
 from app.modules.tenancy import get_tenant
 
 router = APIRouter(prefix="/connections", tags=["connections"])
+
+MAX_CSV_BYTES = 20 * 1024 * 1024
 
 
 class ZenotiConnect(BaseModel):
@@ -19,27 +23,44 @@ class ZenotiConnect(BaseModel):
     center_id: str = Field(min_length=8, max_length=64)
 
 
+class ZenotiCenters(BaseModel):
+    api_key: str = Field(min_length=8, max_length=200)
+
+
+class WebhookSettings(BaseModel):
+    signing_secret: str | None = Field(default=None, max_length=500)
+    signature_header: str | None = Field(default=None, max_length=100, pattern=r"^[A-Za-z0-9-]*$")
+
+
+def _pms_card(spec, c) -> dict:
+    connected = bool(c and c.status != "disconnected")
+    if connected:
+        label = "Connected · syncing" if c.status == "active" else f"Sync error · {c.last_error or ''}"
+    elif spec.key == "csv":
+        label = "Available · upload any time"
+    else:
+        label = "Not connected" if spec.supported else "Coming soon"
+    return {
+        "key": spec.key, "name": spec.name, "logo": spec.logo, "built_pipes": list(spec.built_pipes),
+        "csv_entities": list(spec.entities) if spec.csv else [],
+        "connected": connected, "supported": spec.supported, "status_label": label,
+        "connection_id": str(c.id) if connected else None,
+        "last_synced_at": c.last_synced_at.isoformat() if connected and c.last_synced_at else None,
+        "healthy": (connected and c.status == "active") or spec.key == "csv",
+        "sync": service.sync_state(c) if connected else None,
+        "webhook_url": service.webhook_url(c) if connected and spec.webhook else None,
+        "webhook_signed": bool(connected and c.webhook_secret_enc),
+    }
+
+
 @router.get("")
 def overview(p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
     tenant = get_tenant(db, p.tenant_id)
     mine = {c.provider: c for c in service.list_connections(db, p.tenant_id)}
-
-    pms = []
-    for key, name, logo, supported in service.PMS_CATALOG:
-        c = mine.get(key)
-        connected = bool(c and c.status != "disconnected")
-        if connected:
-            label = "Connected · syncing" if c.status == "active" else f"Sync error · {c.last_error or ''}"
-        else:
-            label = "Not connected" if supported else "Not connected · coming soon"
-        pms.append({"key": key, "name": name, "logo": logo, "connected": connected, "supported": supported,
-                    "status_label": label, "connection_id": str(c.id) if connected else None,
-                    "last_synced_at": c.last_synced_at.isoformat() if connected and c.last_synced_at else None,
-                    "healthy": connected and c.status == "active",
-                    "sync": service.sync_state(c) if connected else None})
-    pms.append({"key": "csv", "name": "CSV upload", "logo": "CSV", "connected": False, "supported": False,
-                "status_label": "Available · no sync", "connection_id": None, "healthy": True, "last_synced_at": None,
-                "sync": None})
+    pms = [_pms_card(spec, mine.get(spec.key)) for spec in service.PMS_ORDER]
+    if not p.is_owner:  # webhook URLs are secrets
+        for card in pms:
+            card["webhook_url"] = None
 
     sms_ok, sms_label = outreach.sms_summary(tenant)
     email_ok, email_label = outreach.email_summary(tenant)
@@ -62,17 +83,94 @@ def overview(p: Principal = Depends(current_principal), db: Session = Depends(ge
     return {"pms": pms, "channels": channels, "compliance": compliance}
 
 
+# ---------- Zenoti ----------
+
+@router.post("/zenoti/centers")
+def zenoti_centers(body: ZenotiCenters, p: Principal = Depends(require_owner)):
+    """Check a key and list its centers, so the owner can pick one."""
+    try:
+        return {"centers": service.list_zenoti_centers(body.api_key.strip())}
+    except ConnectorError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
 @router.post("/zenoti", status_code=201)
 def connect_zenoti(body: ZenotiConnect, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
     try:
         conn = service.connect_zenoti(db, p.tenant_id, body.api_key.strip(), body.center_id.strip())
-    except ZenotiError as exc:
-        raise HTTPException(400, str(exc)) from None
-    except ValueError as exc:
+    except (ConnectorError, ValueError) as exc:
         raise HTTPException(400, str(exc)) from None
     audit.record(db, p.tenant_id, "connection_added", f"Zenoti connected ({conn.center_name})",
                  status="sent", actor_type="user", actor_id=p.email)
-    return {"id": str(conn.id)}
+    return {"id": str(conn.id), "webhook_url": service.webhook_url(conn)}
+
+
+# ---------- webhook pipe settings ----------
+
+def _owned(db: Session, p: Principal, connection_id: uuid.UUID):
+    conn = service.get_connection(db, p.tenant_id, connection_id)
+    if conn is None or conn.status == "disconnected":
+        raise HTTPException(404)
+    return conn
+
+
+@router.post("/{connection_id}/webhook/rotate")
+def rotate_webhook(connection_id: uuid.UUID, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+    conn = _owned(db, p, connection_id)
+    if get_provider(conn.provider).webhook is None:
+        raise HTTPException(400, "This platform has no webhook pipe")
+    service.rotate_webhook_token(conn)
+    audit.record(db, p.tenant_id, "webhook_rotated", f"{conn.provider} webhook URL changed",
+                 actor_type="user", actor_id=p.email)
+    return {"webhook_url": service.webhook_url(conn)}
+
+
+@router.put("/{connection_id}/webhook")
+def webhook_settings(connection_id: uuid.UUID, body: WebhookSettings, p: Principal = Depends(require_owner),
+                     db: Session = Depends(get_db)):
+    conn = _owned(db, p, connection_id)
+    service.set_webhook_secret(conn, (body.signing_secret or "").strip() or None,
+                               (body.signature_header or "").strip() or None)
+    return {"webhook_signed": bool(conn.webhook_secret_enc)}
+
+
+@router.get("/{connection_id}/events")
+def recent_events(connection_id: uuid.UUID, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+    """Last webhook deliveries and CSV imports, for troubleshooting (no payloads)."""
+    conn = _owned(db, p, connection_id)
+    rows = db.scalars(select(sync.IngestEvent).where(sync.IngestEvent.connection_id == conn.id)
+                      .order_by(sync.IngestEvent.received_at.desc()).limit(50))
+    return [{"pipe": r.pipe, "event_type": r.event_type, "status": r.status, "error": r.error, "stats": r.stats,
+             "received_at": r.received_at.isoformat()} for r in rows]
+
+
+@router.post("/{connection_id}/webhook/replay")
+def replay_webhooks(connection_id: uuid.UUID, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+    conn = _owned(db, p, connection_id)
+    return {"replayed": sync.replay_failed_webhooks(db, conn)}
+
+
+# ---------- CSV pipe ----------
+
+@router.post("/csv/{provider}")
+async def upload_csv(provider: str, entity: str = Form(...), file: UploadFile = File(...),
+                     p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+    """Import an export file. `provider` = the platform the file came from (or `csv` for any other file)."""
+    if provider not in PROVIDERS:
+        raise HTTPException(404, "Unknown platform")
+    data = await file.read(MAX_CSV_BYTES + 1)
+    if len(data) > MAX_CSV_BYTES:
+        raise HTTPException(413, "File is larger than 20 MB; split it")
+    if not data.strip():
+        raise HTTPException(400, "The file is empty")
+    tenant = get_tenant(db, p.tenant_id)
+    conn = service.get_connection_by_provider(db, p.tenant_id, provider)
+    try:
+        result = sync.ingest_csv(db, p.tenant_id, provider, entity, data, timezone_name=tenant.timezone,
+                                 connection_id=conn.id if conn else None, filename=file.filename or "")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    return result
 
 
 @router.delete("/{connection_id}")

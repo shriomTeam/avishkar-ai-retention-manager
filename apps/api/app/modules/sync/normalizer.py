@@ -1,0 +1,141 @@
+"""The normalizer: the one place where canonical events from any pipe become rows in the canonical tables.
+
+ApiPoller, WebhookReceiver and CsvIngestor all end here, so analytics, rules and dashboards see one shape.
+"""
+
+import logging
+import uuid
+from collections import Counter
+from collections.abc import Callable, Iterable
+
+from sqlalchemy.orm import Session
+
+from app.modules import patients
+from app.modules.connectors import (
+    AppointmentDTO,
+    CanonicalEvent,
+    GuestDTO,
+    InventoryDTO,
+    PackageDTO,
+    SaleDTO,
+    ServiceDTO,
+    StaffDTO,
+)
+
+log = logging.getLogger(__name__)
+
+
+class Normalizer:
+    """Apply canonical events for one clinic and one source platform.
+
+    `resolve_client(external_id) -> GuestDTO | None` is used when an appointment or sale names a client we have
+    not seen (the poller fetches it). Without it, a placeholder patient is created and filled in later.
+    """
+
+    def __init__(self, db: Session, tenant_id: uuid.UUID, source: str,
+                 resolve_client: Callable[[str], GuestDTO | None] | None = None):
+        self.db, self.tenant_id, self.source = db, tenant_id, source
+        self.resolve_client = resolve_client
+        self.stats: Counter[str] = Counter()
+        self.touched: set[uuid.UUID] = set()  # patients whose derived stats must be recomputed
+        self._patients: dict[str, object] = {}
+
+    def forget_cache(self) -> None:
+        self._patients.clear()
+
+    def apply(self, events: Iterable[CanonicalEvent]) -> Counter:
+        for e in events:
+            self.apply_one(e)
+        return self.stats
+
+    def apply_one(self, e: CanonicalEvent) -> None:
+        if e.op == "delete":
+            if patients.deactivate_record(self.db, e.entity, self.tenant_id, self.source, e.external_id):
+                self.stats[f"{e.entity}_deleted"] += 1
+            return
+        handler = {
+            GuestDTO: self._client, AppointmentDTO: self._appointment, SaleDTO: self._sale,
+            PackageDTO: self._package, StaffDTO: self._staff, ServiceDTO: self._service,
+            InventoryDTO: self._inventory,
+        }.get(type(e.payload))
+        if handler is None:
+            self.stats["skipped"] += 1
+            return
+        handler(e.payload)
+
+    # ----- entities -----
+
+    def _client(self, g: GuestDTO):
+        p = patients.upsert_patient(
+            self.db, self.tenant_id, self.source, g.external_id,
+            first_name=g.first_name, last_name=g.last_name, email=g.email,
+            phone=patients.normalize_us_phone(g.phone), sms_opt_in=g.sms_opt_in, email_opt_in=g.email_opt_in,
+        )
+        self._patients[g.external_id] = p
+        self.touched.add(p.id)
+        self.stats["clients"] += 1
+        return p
+
+    def patient_for(self, external_id: str | None):
+        if not external_id:
+            return None
+        p = self._patients.get(external_id) or patients.find_patient_by_external(
+            self.db, self.tenant_id, self.source, external_id)
+        if p is None and self.resolve_client:
+            dto = self.resolve_client(external_id)
+            if dto:
+                return self._client(dto)
+        if p is None:  # placeholder; a later client event or sync fills in the name and consent
+            p = patients.upsert_patient(self.db, self.tenant_id, self.source, external_id)
+            self.stats["placeholder_clients"] += 1
+        self._patients[external_id] = p
+        return p
+
+    def _appointment(self, a: AppointmentDTO):
+        p = self.patient_for(a.guest_external_id)
+        patients.upsert_appointment(
+            self.db, self.tenant_id, self.source, a.external_id, patient_id=p.id,
+            service_name=a.service_name, provider_name=a.provider_name, start_at=a.start_at,
+            booked_at=a.booked_at, status=a.status, price=a.price,
+        )
+        self.touched.add(p.id)
+        self.stats["appointments"] += 1
+
+    def _sale(self, s: SaleDTO):
+        p = self.patient_for(s.guest_external_id)
+        patients.upsert_sale(
+            self.db, self.tenant_id, self.source, s.external_id, patient_id=p.id if p else None,
+            number=s.number, sold_at=s.sold_at, total=s.total, status=s.status,
+            lines=[{"name": li.name, "item_type": li.item_type, "quantity": str(li.quantity),
+                    "amount": str(li.amount), "staff_name": li.staff_name} for li in s.lines],
+        )
+        if p:
+            self.touched.add(p.id)
+        self.stats["sales"] += 1
+
+    def _package(self, pk: PackageDTO):
+        p = self.patient_for(pk.guest_external_id)
+        if p is None:
+            self.stats["skipped"] += 1
+            return
+        patients.upsert_package(
+            self.db, self.tenant_id, self.source, pk.external_id, patient_id=p.id, kind=pk.kind, name=pk.name,
+            sessions_remaining=pk.sessions_remaining, expires_at=pk.expires_at, active=pk.active,
+        )
+        self.stats["packages"] += 1
+
+    def _staff(self, s: StaffDTO):
+        patients.upsert_staff(self.db, self.tenant_id, self.source, s.external_id, first_name=s.first_name,
+                              last_name=s.last_name, role=s.role, email=s.email, active=s.active)
+        self.stats["staff"] += 1
+
+    def _service(self, s: ServiceDTO):
+        patients.upsert_service(self.db, self.tenant_id, self.source, s.external_id, name=s.name,
+                                category=s.category, duration_minutes=s.duration_minutes, price=s.price,
+                                active=s.active)
+        self.stats["services"] += 1
+
+    def _inventory(self, i: InventoryDTO):
+        patients.upsert_inventory(self.db, self.tenant_id, self.source, i.external_id, name=i.name,
+                                  category=i.category, quantity=i.quantity, as_of=i.as_of)
+        self.stats["inventory"] += 1

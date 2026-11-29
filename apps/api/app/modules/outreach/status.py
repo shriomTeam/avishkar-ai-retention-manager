@@ -20,3 +20,10 @@ def email_summary(tenant: Tenant) -> tuple[bool, str]:
         return False, "Needs sender details"
     return True, f"Connected · sends from {es['from_email']}"
 
+
+
+def email_setup_problem(tenant: Tenant) -> str | None:
+    """Why marketing email would be blocked for the whole clinic, or None. Same rule as the send-time check."""
+    if email_config.live() and not email_config.email_settings(tenant)["postal_address"]:
+        return "Add your clinic's postal address in Connections > Email first (required by anti-spam law)"
+    return None

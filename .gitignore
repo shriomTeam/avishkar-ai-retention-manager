@@ -22,3 +22,5 @@ crash.log
 # os
 .DS_Store
 *.tsbuildinfo
+# local scratch files (may hold secrets)
+Claude outputs/

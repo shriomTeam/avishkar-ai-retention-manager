@@ -41,8 +41,10 @@ a.nav__item { text-decoration: none; }
 .state .table__btn { margin-top: 12px; }
 
 /* Bulk approve bar, toast, modal, dropdown */
-.bulkbar { position: sticky; bottom: 12px; margin-top: 1rem; padding: 12px 16px; border-radius: 12px; background: var(--av-primary); color: var(--av-primary-text); display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 13px; z-index: 20; }
+/* Pinned to the bottom of the screen, so it shows the moment a card is ticked. */
+.bulkbar { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); width: min(640px, calc(100% - 32px)); box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 12px 16px; border-radius: 12px; background: var(--av-primary); color: var(--av-primary-text); display: flex; justify-content: space-between; align-items: center; gap: 12px; font-size: 13px; z-index: 20; }
 .bulkbar .cta-btn { padding: 8px 16px; font-size: 13px; }
+.bulkbar__clear { background: transparent; color: inherit; border: 1px solid currentColor; border-radius: 8px; padding: 8px 14px; font-size: 13px; cursor: pointer; opacity: .85; }
 .toast-wrap { position: fixed; right: 16px; bottom: 16px; z-index: 100; display: flex; flex-direction: column; gap: 8px; max-width: calc(100vw - 32px); }
 .toast { background: var(--av-primary); color: var(--av-primary-text); padding: 10px 14px; border-radius: var(--radius-md); font-size: 13px; box-shadow: 0 6px 24px rgba(0,0,0,.18); }
 .toast--error { background: var(--badge-critical); }
@@ -67,3 +69,42 @@ a.nav__item { text-decoration: none; }
 .risk-pill { white-space: nowrap; display: inline-block; }
 
 .note__check:disabled { opacity: .45; cursor: not-allowed; }
+
+/* Text / Email / Call picker on Today cards */
+.note__reach { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 6px; }
+.note__reach-label { font-size: 12px; color: var(--note-standard-muted); }
+.note__channels { display: inline-flex; padding: 3px; gap: 2px; border-radius: 10px; background: rgba(0,0,0,.05); }
+.note__channel { border: 0; background: transparent; padding: 5px 10px; border-radius: 8px; font-size: 12px; color: var(--note-standard-text); cursor: pointer; display: inline-flex; gap: 5px; align-items: center; }
+.note__channel:hover:not(:disabled) { background: rgba(255,255,255,.6); }
+.note__channel--on { background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.12); font-weight: 600; }
+.note__channel:disabled:not(.note__channel--on) { opacity: .4; cursor: not-allowed; text-decoration: line-through; }
+.note__channel:focus-visible, .note__rewrite:focus-visible { outline: 2px solid var(--av-text); outline-offset: 1px; }
+.note__rewrite { margin-left: auto; border: 0; background: transparent; font-size: 12px; color: var(--note-standard-muted); cursor: pointer; padding: 5px 6px; border-radius: 8px; }
+.note__rewrite:hover:not(:disabled) { color: var(--note-standard-text); background: rgba(0,0,0,.05); }
+.note__reach-why { font-size: 11px; color: var(--note-standard-muted); margin: 0 0 8px; }
+.note__subject { font-style: normal; font-weight: 500; margin-bottom: 6px; }
+.note__writing { color: var(--note-standard-muted); animation: note-pulse 1.2s ease-in-out infinite; }
+@keyframes note-pulse { 50% { opacity: .5; } }
+@media (prefers-reduced-motion: reduce) { .note__writing { animation: none; } }
+
+/* Bulk Text / Email bar above the Today cards */
+.bulksend { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px 16px; margin: -0.5rem 0 1.25rem; border: 1px solid var(--av-border); border-radius: 12px; background: var(--av-surface); }
+.bulksend__text { display: flex; flex-direction: column; gap: 2px; font-size: 13px; min-width: 0; }
+.bulksend__text span { color: var(--av-text-muted); font-size: 12px; }
+.bulksend__btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.bulksend__btn { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 10px; border: 0; background: var(--av-primary); color: var(--av-primary-text); font-size: 13px; font-weight: 500; cursor: pointer; }
+.bulksend__btn:hover:not(:disabled) { opacity: .88; }
+.bulksend__btn:disabled { opacity: .4; cursor: not-allowed; }
+.bulksend__btn:focus-visible { outline: 2px solid var(--av-text); outline-offset: 2px; }
+.bulksend__count { background: rgba(255,255,255,.22); border-radius: 999px; padding: 1px 8px; font-size: 12px; }
+.bulksend__checks { margin: 14px 0 0; padding-left: 18px; font-size: 13px; color: var(--av-text-muted); line-height: 1.7; }
+.bulkbar__clear:disabled { opacity: .4; cursor: not-allowed; }
+
+/* Multi-channel cards */
+.note__tick { display: inline-block; width: 12px; text-align: center; font-size: 11px; opacity: .8; }
+.note__drafts { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.note__drafts .note__preview { margin-bottom: 0; }
+.note__pill { display: inline-block; font-style: normal; font-size: 10px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; padding: 1px 7px; border-radius: 999px; background: rgba(0,0,0,.07); color: var(--note-standard-muted); margin-bottom: 6px; }
+.note__clamp { display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden; }
+.note__link { display: block; margin-top: 6px; padding: 0; border: 0; background: none; font-size: 12px; text-decoration: underline; color: var(--note-standard-muted); cursor: pointer; font-style: normal; }
+.note__link:focus-visible { outline: 2px solid var(--av-text); outline-offset: 2px; }

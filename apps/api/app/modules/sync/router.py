@@ -8,7 +8,7 @@ from app.core.db import get_db
 from app.core.jobs import run_job
 from app.core.security import Principal, require_owner
 from app.modules import audit
-from app.modules.connectors import Connection, is_syncing
+from app.modules.connectors import Connection, get_provider, is_syncing
 
 router = APIRouter(prefix="/sync", tags=["sync"])
 
@@ -19,6 +19,8 @@ def sync_now(connection_id: uuid.UUID, p: Principal = Depends(require_owner), db
     conn = db.get(Connection, connection_id)
     if conn is None or conn.tenant_id != p.tenant_id:
         raise HTTPException(404)
+    if get_provider(conn.provider).poller is None:
+        raise HTTPException(400, "This platform has no API sync; it sends data by webhook or CSV")
     if is_syncing(conn):
         raise HTTPException(409, "A sync is already running")
     audit.record(db, p.tenant_id, "sync_requested", "Manual sync requested", actor_type="user", actor_id=p.email)

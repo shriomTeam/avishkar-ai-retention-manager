@@ -1,4 +1,4 @@
-"""Cloud Run Job entry: `python -m app.jobs sync|rules`."""
+"""Cloud Run Job entry: `python -m app.jobs sync|rules|bootstrap|demo` (demo is local only)."""
 
 import logging
 import os
@@ -47,7 +47,11 @@ def main() -> int:
         return 0
     if name == "bootstrap":
         return bootstrap_tenant()
-    logging.error("unknown job %r (use sync, rules or bootstrap)", name)
+    if name == "demo":  # local only: fake outreach history so every page has data
+        from app.demo import run as run_demo
+
+        return run_demo()
+    logging.error("unknown job %r (use sync, rules, bootstrap or demo)", name)
     return 2
 
 

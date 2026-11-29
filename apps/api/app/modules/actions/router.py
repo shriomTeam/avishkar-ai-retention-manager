@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.db import get_db
 from app.core.security import Principal, current_principal
-from app.modules import patients, reports
+from app.modules import ai_agent, outreach, patients, reports
 from app.modules.actions import service
 from app.modules.actions.models import Action
 from app.modules.tenancy import get_tenant, tenant_setting
@@ -26,6 +26,19 @@ class ApproveBody(BaseModel):
 
 class BulkBody(BaseModel):
     ids: list[uuid.UUID] = Field(max_length=50)
+
+
+class ChannelBody(BaseModel):
+    channel: str = Field(pattern="^(sms|email|call)$")
+
+
+class ChannelsBody(BaseModel):
+    channels: list[str] = Field(min_length=1, max_length=3)
+
+
+class BulkSendBody(BaseModel):
+    channel: str = Field(pattern="^(sms|email|both)$")
+    ids: list[uuid.UUID] | None = Field(default=None, max_length=200)  # None = everyone waiting
 
 
 class CalledBody(BaseModel):
@@ -67,7 +80,27 @@ def _card(a: Action, p) -> dict:
         "secondary_label": "Script" if is_call else "Edit",
         "ready": a.draft_body is not None, "ai_fallback": a.ai_fallback, "edited": a.edited,
         "block_reason": a.block_reason,
+        # Text / Email / Call picker (tick any mix). in_person talking points stay as they are.
+        "channels": service.channel_options(p) if a.channel in service.SWITCHABLE else [],
+        "selected": service.selected_channels(a) if a.channel in service.SWITCHABLE else [a.channel],
+        "previews": _previews(a),
     }
+
+
+def _previews(a: Action) -> list[dict]:
+    """The AI draft for each ticked channel, so staff see exactly what goes out."""
+    out = []
+    for ch in service.selected_channels(a) if a.channel in service.SWITCHABLE else []:
+        d = (a.drafts or {}).get(ch) or {}
+        if ch == a.channel:  # the main channel may hold staff edits
+            d = {"body": a.draft_body, "subject": a.draft_subject, "summary": a.draft_body, "script": a.call_script}
+        if ch == "sms":
+            out.append({"channel": ch, "label": "Text", "text": d.get("body") or ""})
+        elif ch == "email":
+            out.append({"channel": ch, "label": "Email", "subject": d.get("subject"), "text": d.get("body") or ""})
+        else:
+            out.append({"channel": ch, "label": "Call", "text": d.get("summary") or a.context, "script": d.get("script")})
+    return out
 
 
 POSITIVE_KINDS = ("review_request", "membership_upsell")  # lower priority, but the digest must show them
@@ -127,17 +160,71 @@ def today(view: str = "today", p: Principal = Depends(current_principal), db: Se
         "counts": {"today": today_n, "awaiting": awaiting_n, "sent": sent_n, "done": done_n},
         "cards": [_card(a, by_id.get(a.patient_id)) for a in rows],
         "footer": {"completed_today": done_n, "bookings_revenue": float(day_rev)},
+        # Bulk Text / Email buttons: how many waiting patients each would reach.
+        "bulk": {**service.bulk_preview(db, p.tenant_id), "email_problem": outreach.email_setup_problem(tenant)},
     }
+
+
+def _set(db: Session, p: Principal, action_id: uuid.UUID, channels: list[str]) -> dict:
+    try:
+        a = service.set_channels(db, p.tenant_id, action_id, channels, p.email)
+    except LookupError as exc:
+        if str(exc) != "no draft":
+            raise HTTPException(404, "Action not found") from None
+        a = _handle(service.get_action_for_tenant, db, p.tenant_id, action_id)
+        ai_agent.rewrite_action(db, a)  # older card without stored drafts: write all three now
+        a = _handle(service.set_channels, db, p.tenant_id, action_id, channels, p.email)
+    except service.ActionError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return _card(a, patients.get_patient(db, p.tenant_id, a.patient_id))
+
+
+@router.post("/actions/{action_id}/channels")
+def change_channels(action_id: uuid.UUID, body: ChannelsBody, p: Principal = Depends(current_principal),
+                    db: Session = Depends(get_db)):
+    """Staff ticked any mix of Text, Email and Call. Instant: the AI already wrote each version."""
+    return _set(db, p, action_id, body.channels)
+
+
+@router.post("/actions/{action_id}/channel")
+def change_channel(action_id: uuid.UUID, body: ChannelBody, p: Principal = Depends(current_principal),
+                   db: Session = Depends(get_db)):
+    """One channel only."""
+    return _set(db, p, action_id, [body.channel])
+
+
+@router.post("/actions/{action_id}/rewrite")
+def rewrite(action_id: uuid.UUID, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    """A fresh AI version of all three drafts. The card keeps its channel."""
+    a = _handle(service.get_action_for_tenant, db, p.tenant_id, action_id)
+    if a.status != "awaiting_approval":
+        raise HTTPException(409, f"Action is {a.status}, not awaiting approval")
+    result = ai_agent.rewrite_action(db, a)
+    return {**_card(a, patients.get_patient(db, p.tenant_id, a.patient_id)), "rewrite": result}
+
+
+@router.post("/actions/bulk-send")
+def bulk_send(body: BulkSendBody, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    """Send everyone waiting (or the ticked cards) as text or as email. No consent, no send."""
+    if body.channel == "email":
+        problem = outreach.email_setup_problem(get_tenant(db, p.tenant_id))
+        if problem:
+            raise HTTPException(409, problem)
+    result = _handle(service.bulk_send, db, p.tenant_id, body.channel, p.email, ids=body.ids,
+                     write_draft=lambda a: ai_agent.rewrite_action(db, a))
+    db.commit()  # approvals and outbox rows first; then hand off to the senders
+    service.dispatch_outbox(db)
+    return result
 
 
 @router.post("/actions/{action_id}/approve")
 def approve(action_id: uuid.UUID, body: ApproveBody | None = None, p: Principal = Depends(current_principal),
             db: Session = Depends(get_db)):
     body = body or ApproveBody()
-    _handle(service.approve, db, p.tenant_id, action_id, p.email, body.body, body.subject)
-    db.commit()  # approval and outbox row are one transaction; then hand off
+    result = _handle(service.send_card, db, p.tenant_id, action_id, p.email, body.body, body.subject)
+    db.commit()  # approvals and outbox rows are one transaction; then hand off
     service.dispatch_outbox(db)
-    return {"ok": True}
+    return {"ok": True, **result}
 
 
 @router.post("/actions/approve-bulk")
@@ -146,7 +233,7 @@ def approve_bulk(body: BulkBody, p: Principal = Depends(current_principal), db: 
     for aid in body.ids:
         try:
             with db.begin_nested():
-                service.approve(db, p.tenant_id, aid, p.email)
+                service.send_card(db, p.tenant_id, aid, p.email)  # every channel ticked on the card
             ok += 1
         except (LookupError, service.ActionError) as exc:
             failed.append({"id": str(aid), "error": str(exc)})

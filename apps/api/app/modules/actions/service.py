@@ -75,6 +75,191 @@ def create_action(db: Session, patient: Patient, kind: str, *, source: str = "ru
     return a
 
 
+CHANNEL_NAMES = {"sms": "text message", "email": "email", "call": "phone call"}
+SWITCHABLE = ("sms", "email", "call")
+
+
+def channel_options(p: Patient | None) -> list[dict]:
+    """Which ways staff can reach this patient, and why a way is not available (consent first)."""
+    if p is None:
+        return []
+    sms_reason = ("Patient opted out of texts" if p.sms_opted_out_at else
+                  "No text-message consent" if not p.sms_opt_in else "No mobile number" if not p.phone else None)
+    email_reason = "No email consent" if not p.email_opt_in else "No email address" if not p.email else None
+    call_reason = None if p.phone else "No phone number"
+    return [{"key": "sms", "label": "Text", "available": sms_reason is None, "reason": sms_reason},
+            {"key": "email", "label": "Email", "available": email_reason is None, "reason": email_reason},
+            {"key": "call", "label": "Call", "available": call_reason is None, "reason": call_reason}]
+
+
+def use_draft(action: Action, channel: str) -> bool:
+    """Show the stored draft for `channel` on the card. False when that draft was never written."""
+    d = (action.drafts or {}).get(channel)
+    if not d:
+        return False
+    if channel == "sms":
+        action.draft_body, action.draft_subject, action.call_script = d.get("body"), None, None
+    elif channel == "email":
+        action.draft_body, action.draft_subject, action.call_script = d.get("body"), d.get("subject"), None
+    else:
+        action.draft_body, action.draft_subject, action.call_script = d.get("summary"), None, d.get("script")
+    action.channel = channel
+    return True
+
+
+ORDER = ("sms", "email", "call")
+MESSAGE_CHANNELS = ("sms", "email")
+
+
+def selected_channels(a: Action) -> list[str]:
+    return [c for c in ORDER if c in (a.channels or [a.channel])]
+
+
+def set_channels(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, channels: list[str],
+                 user_email: str) -> Action:
+    """Staff ticked one or more of Text / Email / Call on a card. Uses the AI drafts already written.
+
+    Raises LookupError("no draft") when there is no stored draft yet (older cards); the caller then asks the
+    AI to write one and calls again.
+    """
+    a = _load(db, tenant_id, action_id, lock=True)
+    if a.status != "awaiting_approval":
+        raise ActionError(f"Action is {a.status}, not awaiting approval")
+    wanted = [c for c in ORDER if c in set(channels)]
+    if not wanted or a.channel not in SWITCHABLE or len(wanted) != len(set(channels)):
+        raise ActionError("Pick at least one of text, email or call")
+    patient = db.get(Patient, a.patient_id)
+    options = {o["key"]: o for o in channel_options(patient)}
+    for c in wanted:
+        if not options[c]["available"]:
+            raise ActionError(options[c]["reason"])
+    if not all((a.drafts or {}).get(c) for c in wanted):
+        raise LookupError("no draft")
+    primary = next((c for c in wanted if c in MESSAGE_CHANNELS), "call")
+    if wanted == selected_channels(a) and primary == a.channel:
+        return a
+    use_draft(a, primary)
+    a.channels, a.edited = wanted, False
+    a.action_text = f"{KIND_LABELS.get(a.kind, a.kind)} by {' + '.join(CHANNEL_NAMES[c] for c in wanted)}"
+    audit.record(db, tenant_id, "channel_changed", f"{patient.full_name} - {' + '.join(CHANNEL_NAMES[c] for c in wanted)}",
+                 actor_type="user", actor_id=user_email, patient_id=patient.id, action_id=a.id)
+    db.flush()
+    return a
+
+
+def switch_channel(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, channel: str, user_email: str) -> Action:
+    """One channel only (the single-choice form of set_channels)."""
+    return set_channels(db, tenant_id, action_id, [channel], user_email)
+
+
+def _linked_copy(db: Session, a: Action, channel: str, user_email: str, *, approved: bool) -> Action:
+    """The same outreach on another channel. It goes through the normal send checks (consent, quiet hours)."""
+    c = Action(tenant_id=a.tenant_id, patient_id=a.patient_id, kind=a.kind, source=a.source, variant=a.variant,
+               badge_type=a.badge_type, badge_label=a.badge_label, channel=channel, priority=a.priority,
+               context=a.context, action_text=f"{KIND_LABELS.get(a.kind, a.kind)} by {CHANNEL_NAMES[channel]}",
+               drafts=a.drafts, channels=[channel], sentiment=a.sentiment, ai_model=a.ai_model,
+               ai_fallback=a.ai_fallback, status="awaiting_approval")
+    use_draft(c, channel)
+    try:
+        with db.begin_nested():
+            db.add(c)
+            db.flush()
+    except IntegrityError:
+        raise ActionError(f"An open {CHANNEL_NAMES[channel]} for this patient already exists") from None
+    if approved:
+        c.status, c.approved_by, c.approved_at = "approved", user_email, datetime.now(timezone.utc)
+        db.add(Outbox(tenant_id=c.tenant_id, action_id=c.id, kind="send"))
+    return c
+
+
+def send_card(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email: str,
+              body: str | None = None, subject: str | None = None) -> dict:
+    """Send a card on every message channel ticked on it; a ticked Call becomes a call task for staff."""
+    a = _load(db, tenant_id, action_id, lock=True)
+    chosen = selected_channels(a)
+    messages = [c for c in chosen if c in MESSAGE_CHANNELS]
+    if not messages:
+        raise ActionError("Calls are completed with 'Mark as called'")
+    if a.channel != messages[0]:
+        use_draft(a, messages[0])
+    approve(db, tenant_id, action_id, user_email, body, subject)
+    for extra in messages[1:]:
+        _linked_copy(db, a, extra, user_email, approved=True)
+    call_task = "call" in chosen
+    if call_task:
+        _linked_copy(db, a, "call", user_email, approved=False)
+    a.channels = [messages[0]]
+    db.flush()
+    return {"sent": messages, "call_task": call_task}
+
+
+BULK_LIMIT = 200
+
+
+def _awaiting(db: Session, tenant_id: uuid.UUID, ids: list[uuid.UUID] | None) -> list[Action]:
+    stmt = select(Action).where(Action.tenant_id == tenant_id, Action.status == "awaiting_approval")
+    if ids:
+        stmt = stmt.where(Action.id.in_(ids))
+    return list(db.scalars(stmt.order_by(Action.priority.desc(), Action.created_at).limit(BULK_LIMIT)))
+
+
+def bulk_preview(db: Session, tenant_id: uuid.UUID, ids: list[uuid.UUID] | None = None) -> dict:
+    """How many waiting patients each bulk button would reach (consent checked)."""
+    rows = _awaiting(db, tenant_id, ids)
+    pats = {p.id: p for p in db.scalars(select(Patient).where(Patient.id.in_([a.patient_id for a in rows])))}
+    out = {"total": len(rows), "sms": 0, "email": 0, "both": 0}
+    for a in rows:
+        if a.channel not in SWITCHABLE:
+            continue
+        ok = [o["key"] for o in channel_options(pats.get(a.patient_id)) if o["available"] and o["key"] in MESSAGE_CHANNELS]
+        for k in ok:
+            out[k] += 1
+        out["both"] += 1 if ok else 0
+    return out
+
+
+def bulk_send(db: Session, tenant_id: uuid.UUID, channel: str, user_email: str, *,
+              ids: list[uuid.UUID] | None = None, write_draft=None) -> dict:
+    """Send every waiting card (or the ticked ones) as text, email, or both. `both` sends each patient every
+    message channel they allow. Patients without consent are skipped and stay on the list.
+    `write_draft(action)` writes the missing drafts of an older card."""
+    if channel not in ("sms", "email", "both"):
+        raise ActionError("Bulk send is for text, email or both")
+    sent, messages, skipped = 0, 0, {}
+    for a in _awaiting(db, tenant_id, ids):
+        try:
+            with db.begin_nested():
+                if a.channel not in SWITCHABLE:
+                    raise ActionError("Talking point for staff, not a message")
+                patient = db.get(Patient, a.patient_id)
+                ok = [o for o in channel_options(patient) if o["key"] in MESSAGE_CHANNELS]
+                if channel == "both":
+                    wanted = [o["key"] for o in ok if o["available"]]
+                    if not wanted:
+                        raise ActionError("No text or email consent")
+                else:
+                    o = next(o for o in ok if o["key"] == channel)
+                    if not o["available"]:
+                        raise ActionError(o["reason"])
+                    wanted = [channel]
+                try:
+                    set_channels(db, tenant_id, a.id, wanted, user_email)
+                except LookupError:
+                    if write_draft is None:
+                        raise ActionError("No draft yet") from None
+                    write_draft(a)
+                    set_channels(db, tenant_id, a.id, wanted, user_email)
+                messages += len(send_card(db, tenant_id, a.id, user_email)["sent"])
+            sent += 1
+        except ActionError as exc:
+            skipped[str(exc)] = skipped.get(str(exc), 0) + 1
+    if sent:
+        audit.record(db, tenant_id, "bulk_send", f"{messages} messages to {sent} patients approved in bulk",
+                     status="sent", actor_type="user", actor_id=user_email, meta={"channel": channel, "skipped": skipped})
+    return {"sent": sent, "messages": messages,
+            "skipped": [{"reason": r, "count": n} for r, n in sorted(skipped.items(), key=lambda x: -x[1])]}
+
+
 def request_analysis(action_ids: list[uuid.UUID]) -> None:
     """Ask the AI worker to draft each action. Call after the transaction has committed."""
     for aid in action_ids:
@@ -82,9 +267,12 @@ def request_analysis(action_ids: list[uuid.UUID]) -> None:
 
 
 def apply_draft(db: Session, action: Action, *, action_text: str, body: str | None, subject: str | None,
-                call_script: str | None, sentiment: str | None, channel: str | None, model: str, fallback: bool) -> None:
+                call_script: str | None, sentiment: str | None, channel: str | None, model: str, fallback: bool,
+                drafts: dict | None = None) -> None:
     action.action_text = action_text
     action.draft_body, action.draft_subject, action.call_script = body, subject, call_script
+    if drafts is not None:
+        action.drafts = drafts
     action.sentiment, action.ai_model, action.ai_fallback = sentiment, model, fallback
     if channel in ("sms", "email", "call"):
         action.channel = channel
@@ -101,6 +289,10 @@ def _load(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, lock: bool = 
     if a is None:
         raise LookupError("action not found")
     return a
+
+
+def get_action_for_tenant(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID) -> Action:
+    return _load(db, tenant_id, action_id, lock=True)
 
 
 def approve(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email: str,

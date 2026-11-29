@@ -101,3 +101,68 @@ class RiskSnapshot(Base):
     high: Mapped[int] = mapped_column(Integer, default=0)
     watch: Mapped[int] = mapped_column(Integer, default=0)
     dormant: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class Sale(Base):
+    """A closed invoice from the platform. Real revenue: LTV and spend use it when present."""
+
+    __tablename__ = "sales"
+    __table_args__ = (UniqueConstraint("tenant_id", "source", "external_id"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    patient_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.patients.id"),
+                                                         index=True)  # None for walk-in sales
+    source: Mapped[str] = mapped_column(String(32))
+    external_id: Mapped[str] = mapped_column(String(64))
+    number: Mapped[str | None] = mapped_column(String(64))
+    sold_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    total: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=0)
+    status: Mapped[str] = mapped_column(String(16), default="closed")  # open | closed | refunded | void
+    lines: Mapped[list] = mapped_column(JSONB, default=list)  # [{name, item_type, quantity, amount, staff_name}]
+
+
+class StaffMember(Base):
+    __tablename__ = "staff_members"
+    __table_args__ = (UniqueConstraint("tenant_id", "source", "external_id"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    source: Mapped[str] = mapped_column(String(32))
+    external_id: Mapped[str] = mapped_column(String(64))
+    first_name: Mapped[str] = mapped_column(String(100), default="")
+    last_name: Mapped[str] = mapped_column(String(100), default="")
+    role: Mapped[str | None] = mapped_column(String(120))
+    email: Mapped[str | None] = mapped_column(String(320))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class CatalogService(Base):
+    """A treatment or service the clinic sells."""
+
+    __tablename__ = "catalog_services"
+    __table_args__ = (UniqueConstraint("tenant_id", "source", "external_id"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    source: Mapped[str] = mapped_column(String(32))
+    external_id: Mapped[str] = mapped_column(String(64))
+    name: Mapped[str] = mapped_column(String(200), default="")
+    category: Mapped[str | None] = mapped_column(String(120))
+    duration_minutes: Mapped[int | None] = mapped_column(Integer)
+    price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class InventoryItem(Base):
+    __tablename__ = "inventory_items"
+    __table_args__ = (UniqueConstraint("tenant_id", "source", "external_id"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    source: Mapped[str] = mapped_column(String(32))
+    external_id: Mapped[str] = mapped_column(String(64))
+    name: Mapped[str] = mapped_column(String(200), default="")
+    category: Mapped[str | None] = mapped_column(String(120))
+    quantity: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    as_of: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -9,11 +9,12 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.db import get_db
-from app.modules import outreach
+from app.modules import connectors, outreach, sync
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
+MAX_WEBHOOK_BYTES = 2 * 1024 * 1024
 TWIML_EMPTY = '<?xml version="1.0" encoding="UTF-8"?><Response></Response>'
 TWILIO_STATUS = {"queued": "queued", "sent": "sent", "delivered": "delivered", "undelivered": "failed", "failed": "failed"}
 
@@ -80,3 +81,24 @@ async def sendgrid_events(request: Request, db: Session = Depends(get_db)):
         elif kind in ("unsubscribe", "spamreport"):
             outreach.record_email_unsubscribe(db, mid)
     return Response(status_code=204)
+
+
+@router.post("/pms/{token}")
+async def pms_event(token: str, request: Request, db: Session = Depends(get_db)):
+    """Webhook pipe for every platform (Zenoti, later Mangomint, Boulevard, ...).
+
+    The random token in the URL picks the clinic's connection; the platform's receiver checks a signature too
+    when the clinic gave us the signing secret. Duplicates are answered 200 and ignored.
+    """
+    conn = connectors.find_by_webhook_token(db, token)
+    if conn is None:
+        raise HTTPException(404)
+    raw = await request.body()
+    if len(raw) > MAX_WEBHOOK_BYTES:
+        raise HTTPException(413)
+    try:
+        result = sync.ingest_webhook(db, conn, dict(request.headers), raw)
+    except connectors.WebhookAuthError:
+        raise HTTPException(401, "Bad signature") from None
+    log.info("pms webhook %s for connection %s: %s", conn.provider, conn.id, result.get("status"))
+    return {"ok": True, "status": result["status"]}

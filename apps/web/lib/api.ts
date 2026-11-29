@@ -11,7 +11,8 @@ export async function api<T = unknown>(path: string, init: RequestInit = {}): Pr
   const r = await fetch(`/api${path}`, {
     credentials: "same-origin",
     ...init,
-    headers: { "content-type": "application/json", ...(init.headers || {}) },
+    // FormData (file uploads) sets its own multipart content type with the boundary.
+    headers: init.body instanceof FormData ? { ...(init.headers || {}) } : { "content-type": "application/json", ...(init.headers || {}) },
   });
   if (r.status === 401 && typeof window !== "undefined") {
     const admin = path.startsWith("/admin");

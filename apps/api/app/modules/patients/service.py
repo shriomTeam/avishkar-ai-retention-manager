@@ -8,7 +8,18 @@ from decimal import Decimal
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from app.modules.patients.models import Appointment, Patient, PatientPackage
+from app.core.db import Base
+from app.modules.patients.models import (
+    Appointment,
+    CatalogService,
+    InventoryItem,
+    Patient,
+    PatientPackage,
+    Sale,
+    StaffMember,
+)
+
+REVENUE_STATUSES = ("closed", "refunded")
 
 
 @dataclass
@@ -84,6 +95,56 @@ def upsert_package(db: Session, tenant_id: uuid.UUID, source: str, external_id: 
     return pk
 
 
+def upsert_record(db: Session, model: type[Base], tenant_id: uuid.UUID, source: str, external_id: str, **fields):
+    """Generic upsert by (tenant, source, external_id) for the canonical tables."""
+    row = db.scalar(select(model).where(
+        model.tenant_id == tenant_id, model.source == source, model.external_id == external_id))
+    if row is None:
+        row = model(tenant_id=tenant_id, source=source, external_id=external_id)
+        db.add(row)
+    for k, v in fields.items():
+        setattr(row, k, v)
+    db.flush()
+    return row
+
+
+def upsert_sale(db: Session, tenant_id: uuid.UUID, source: str, external_id: str, **fields) -> Sale:
+    return upsert_record(db, Sale, tenant_id, source, external_id, **fields)
+
+
+def upsert_staff(db: Session, tenant_id: uuid.UUID, source: str, external_id: str, **fields) -> StaffMember:
+    return upsert_record(db, StaffMember, tenant_id, source, external_id, **fields)
+
+
+def upsert_service(db: Session, tenant_id: uuid.UUID, source: str, external_id: str, **fields) -> CatalogService:
+    return upsert_record(db, CatalogService, tenant_id, source, external_id, **fields)
+
+
+def upsert_inventory(db: Session, tenant_id: uuid.UUID, source: str, external_id: str, **fields) -> InventoryItem:
+    return upsert_record(db, InventoryItem, tenant_id, source, external_id, **fields)
+
+
+def find_appointment_by_external(db: Session, tenant_id: uuid.UUID, source: str, external_id: str) -> Appointment | None:
+    return db.scalar(select(Appointment).where(
+        Appointment.tenant_id == tenant_id, Appointment.source == source, Appointment.external_id == external_id))
+
+
+def deactivate_record(db: Session, entity: str, tenant_id: uuid.UUID, source: str, external_id: str) -> bool:
+    """A platform deleted something. History stays; the row is marked inactive or cancelled."""
+    model, field_values = {
+        "appointment": (Appointment, {"status": "cancelled"}),
+        "package": (PatientPackage, {"active": False}),
+        "staff": (StaffMember, {"active": False}),
+        "service": (CatalogService, {"active": False}),
+        "sale": (Sale, {"status": "void"}),
+    }.get(entity, (None, None))
+    if model is None:
+        return False  # clients are never deleted from history: retention needs them
+    res = db.execute(update(model).where(model.tenant_id == tenant_id, model.source == source,
+                                         model.external_id == external_id).values(**field_values))
+    return res.rowcount > 0
+
+
 def mark_sms_opted_out(db: Session, patient_id: uuid.UUID) -> None:
     db.execute(update(Patient).where(Patient.id == patient_id).values(
         sms_opt_in=False, sms_opted_out_at=datetime.now(timezone.utc)))
@@ -94,21 +155,48 @@ def mark_sms_opted_in(db: Session, patient_id: uuid.UUID) -> None:
         sms_opt_in=True, sms_opted_out_at=None))
 
 
-def recompute_stats(db: Session, tenant_id: uuid.UUID, now: datetime | None = None) -> int:
-    """Refresh visit_count, last_visit_at, ltv, cadence and the like from appointments."""
+def _sales_by_patient(db: Session, tenant_id: uuid.UUID, patient_ids=None) -> dict[uuid.UUID, list[Sale]]:
+    stmt = select(Sale).where(Sale.tenant_id == tenant_id, Sale.patient_id.is_not(None),
+                              Sale.status.in_(REVENUE_STATUSES))
+    if patient_ids is not None:
+        stmt = stmt.where(Sale.patient_id.in_(patient_ids))
+    out: dict[uuid.UUID, list[Sale]] = defaultdict(list)
+    for s in db.scalars(stmt):
+        out[s.patient_id].append(s)
+    return out
+
+
+def recompute_stats(db: Session, tenant_id: uuid.UUID, now: datetime | None = None,
+                    patient_ids: set[uuid.UUID] | None = None) -> int:
+    """Refresh visit_count, last_visit_at, ltv, cadence and the like from appointments (and sales).
+
+    `patient_ids` limits the work to some patients (webhooks change a few at a time).
+    """
     now = now or datetime.now(timezone.utc)
+    ids = list(patient_ids) if patient_ids is not None else None
+    if ids is not None and not ids:
+        return 0
+    appt_stmt = select(Appointment).where(Appointment.tenant_id == tenant_id).order_by(Appointment.start_at)
+    pat_stmt = select(Patient).where(Patient.tenant_id == tenant_id)
+    if ids is not None:
+        appt_stmt = appt_stmt.where(Appointment.patient_id.in_(ids))
+        pat_stmt = pat_stmt.where(Patient.id.in_(ids))
     by_patient: dict[uuid.UUID, list[Appointment]] = defaultdict(list)
-    for a in db.scalars(select(Appointment).where(Appointment.tenant_id == tenant_id).order_by(Appointment.start_at)):
+    for a in db.scalars(appt_stmt):
         by_patient[a.patient_id].append(a)
+    sales = _sales_by_patient(db, tenant_id, ids)
     count = 0
-    for p in db.scalars(select(Patient).where(Patient.tenant_id == tenant_id)):
+    for p in db.scalars(pat_stmt):
         appts = by_patient.get(p.id, [])
         closed = [a for a in appts if a.status == "closed" and a.start_at <= now]
         future = [a for a in appts if a.status == "booked" and a.start_at > now]
         p.visit_count = len(closed)
         p.last_visit_at = closed[-1].start_at if closed else None
         p.next_appt_at = min((a.start_at for a in future), default=None)
-        p.ltv = sum((a.price or Decimal(0) for a in closed), Decimal(0))
+        if sales.get(p.id):  # invoices are the real revenue; appointment prices are list prices
+            p.ltv = sum((s.total for s in sales[p.id] if s.sold_at <= now), Decimal(0))
+        else:
+            p.ltv = sum((a.price or Decimal(0) for a in closed), Decimal(0))
         p.main_treatment = _mode([a.service_name for a in closed if a.service_name])
         p.primary_provider = _mode([a.provider_name for a in closed if a.provider_name])
         gaps = [(b.start_at - a.start_at).days for a, b in zip(closed, closed[1:], strict=False)]
@@ -134,6 +222,8 @@ def iter_features(db: Session, tenant_id: uuid.UUID, now: datetime | None = None
     for pk in db.scalars(select(PatientPackage).where(PatientPackage.tenant_id == tenant_id, PatientPackage.active.is_(True))):
         pkgs[pk.patient_id].append(pk)
 
+    sales = _sales_by_patient(db, tenant_id)
+
     out: list[Features] = []
     for p in db.scalars(select(Patient).where(Patient.tenant_id == tenant_id)):
         past = [a for a in appts.get(p.id, []) if a.start_at <= now]
@@ -144,9 +234,10 @@ def iter_features(db: Session, tenant_id: uuid.UUID, now: datetime | None = None
             elif a.status == "closed":
                 break
         closed = [a for a in past if a.status == "closed"]
-        recent = sum((a.price or Decimal(0) for a in closed if a.start_at > now - timedelta(days=180)), Decimal(0))
-        prior = sum((a.price or Decimal(0) for a in closed
-                     if now - timedelta(days=360) < a.start_at <= now - timedelta(days=180)), Decimal(0))
+        spend = [(s.sold_at, s.total) for s in sales[p.id]] if sales.get(p.id) \
+            else [(a.start_at, a.price or Decimal(0)) for a in closed]
+        recent = sum((v for t, v in spend if now - timedelta(days=180) < t <= now), Decimal(0))
+        prior = sum((v for t, v in spend if now - timedelta(days=360) < t <= now - timedelta(days=180)), Decimal(0))
         f = Features(
             patient_id=p.id, visit_count=p.visit_count,
             days_since_last_visit=(now - p.last_visit_at).days if p.last_visit_at else None,

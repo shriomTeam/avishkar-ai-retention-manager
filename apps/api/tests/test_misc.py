@@ -1,4 +1,4 @@
-from app.modules.connectors.zenoti import STATUS_MAP, ZenotiConnector
+from app.modules.connectors.zenoti import STATUS_MAP, appointment_dto
 from app.modules.patients import normalize_us_phone
 
 
@@ -14,4 +14,4 @@ def test_zenoti_status_enum_mapping():
 
 
 def test_zenoti_ignores_block_out_times():
-    assert ZenotiConnector._appointment({"appointment_id": "x", "start_time_utc": "2026-01-01T10:00:00", "guest": {}}) is None
+    assert appointment_dto({"appointment_id": "x", "start_time_utc": "2026-01-01T10:00:00", "guest": {}}) is None

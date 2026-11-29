@@ -131,6 +131,28 @@ def fallback_draft(facts: dict) -> Draft:
     )
 
 
+def _all_drafts(d: Draft) -> dict:
+    """Every channel's version, so staff can switch Text / Email / Call on the card without waiting."""
+    return {
+        "sms": {"body": _clean(d.sms, 300)},
+        "email": {"subject": _clean(d.email_subject, 80), "body": d.email_body.strip()[:2000]},
+        "call": {"summary": _clean(d.call_summary, 400), "script": d.call_script.strip()[:2000]},
+    }
+
+
+def _write(db: Session, action, d: Draft, model: str, fallback: bool) -> None:
+    drafts = _all_drafts(d)
+    if action.channel == "sms":
+        body, subject, script = drafts["sms"]["body"], None, None
+    elif action.channel == "email":
+        body, subject, script = drafts["email"]["body"], drafts["email"]["subject"], None
+    else:  # call, or in_person talking points for staff
+        body, subject, script = drafts["call"]["summary"], None, drafts["call"]["script"]
+    actions.apply_draft(db, action, action_text=_clean(d.action_text, 120), body=body, subject=subject,
+                        call_script=script, sentiment=d.sentiment, channel=None, model=model, fallback=fallback,
+                        drafts=drafts)
+
+
 def analyze_action(db: Session, action_id: uuid.UUID, final_attempt: bool = False) -> str:
     """Write the AI draft onto the action. Idempotent. Raises on AI failure until the final attempt."""
     action = actions.get_action(db, action_id)
@@ -150,15 +172,28 @@ def analyze_action(db: Session, action_id: uuid.UUID, final_attempt: bool = Fals
             raise  # let the queue retry with back-off
         log.warning("using fallback draft for action %s: %s", action_id, exc)
         d, model, fallback = fallback_draft(facts), "template", True
+    _write(db, action, d, model, fallback)
+    return "fallback" if fallback else "ok"
 
-    if action.channel == "sms":
-        body, subject, script = _clean(d.sms, 300), None, None
-    elif action.channel == "email":
-        body, subject, script = d.email_body.strip()[:2000], _clean(d.email_subject, 80), None
-    else:
-        body, subject, script = _clean(d.call_summary, 400), None, d.call_script.strip()[:2000]
-    actions.apply_draft(db, action, action_text=_clean(d.action_text, 120), body=body, subject=subject,
-                        call_script=script, sentiment=d.sentiment, channel=None, model=model, fallback=fallback)
+
+def rewrite_action(db: Session, action) -> str:
+    """Staff asked for a fresh version (or picked a channel with no draft yet). Runs now, in the request.
+
+    Never raises for AI trouble: falls back to the template so the card always has something to approve.
+    """
+    facts = _facts(db, action)
+    facts["note"] = "Write a fresh version, different in wording from a typical first draft."
+    s = get_settings()
+    model, fallback = s.gemini_model, False
+    try:
+        if not s.ai_enabled or not s.gcp_project:
+            raise RuntimeError("AI disabled")
+        d = _generate(Draft, SYSTEM, facts)
+    except Exception as exc:
+        log.warning("rewrite fell back to the template for action %s: %s", action.id, exc)
+        d, model, fallback = fallback_draft(facts), "template", True
+    _write(db, action, d, model, fallback)
+    action.edited = False  # a new draft has no staff edits
     return "fallback" if fallback else "ok"
 
 

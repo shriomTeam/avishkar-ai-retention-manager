@@ -13,7 +13,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base, created_col, uuid_pk
@@ -27,7 +27,8 @@ class Action(Base):
     __tablename__ = "actions"
     __table_args__ = (
         # One open action per patient and kind. Makes the rule engine safe to run twice or in parallel.
-        Index("uq_actions_open", "tenant_id", "patient_id", "kind", unique=True,
+        # Per channel, so one card can go out as text and email (and a call task) for the same patient.
+        Index("uq_actions_open", "tenant_id", "patient_id", "kind", "channel", unique=True,
               postgresql_where=text("status in ('pending_ai','awaiting_approval','approved','sent')")),
     )
 
@@ -49,6 +50,11 @@ class Action(Base):
     draft_subject: Mapped[str | None] = mapped_column(String(200))
     draft_body: Mapped[str | None] = mapped_column(Text)
     call_script: Mapped[str | None] = mapped_column(Text)
+    # Every channel's AI draft, so staff can switch Text / Email / Call without waiting:
+    # {"sms": {"body"}, "email": {"subject", "body"}, "call": {"summary", "script"}}
+    drafts: Mapped[dict] = mapped_column(JSONB, default=dict)
+    # Channels staff ticked on the card, e.g. ["sms", "email", "call"]. Empty = just `channel`.
+    channels: Mapped[list] = mapped_column(JSONB, default=list)
     sentiment: Mapped[str | None] = mapped_column(String(16))
     ai_model: Mapped[str | None] = mapped_column(String(64))
     ai_fallback: Mapped[bool] = mapped_column(Boolean, default=False)
