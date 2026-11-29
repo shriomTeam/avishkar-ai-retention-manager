@@ -1,0 +1,103 @@
+import uuid
+from datetime import datetime
+from decimal import Decimal
+
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, UniqueConstraint
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.db import Base, created_col, uuid_pk
+
+
+def _tenant_fk() -> Mapped[uuid.UUID]:
+    return mapped_column(UUID(as_uuid=True), ForeignKey("retention.tenants.id"), index=True)
+
+
+class Patient(Base):
+    __tablename__ = "patients"
+    __table_args__ = (UniqueConstraint("tenant_id", "source", "external_id"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    source: Mapped[str] = mapped_column(String(32))  # zenoti, csv, ...
+    external_id: Mapped[str] = mapped_column(String(64))
+    first_name: Mapped[str] = mapped_column(String(100), default="")
+    last_name: Mapped[str] = mapped_column(String(100), default="")
+    email: Mapped[str | None] = mapped_column(String(320))
+    phone: Mapped[str | None] = mapped_column(String(32))  # E.164
+    sms_opt_in: Mapped[bool] = mapped_column(Boolean, default=False)
+    email_opt_in: Mapped[bool] = mapped_column(Boolean, default=False)
+    sms_opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    source_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    # Derived by sync (recompute_stats)
+    visit_count: Mapped[int] = mapped_column(Integer, default=0)
+    last_visit_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_appt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ltv: Mapped[Decimal] = mapped_column(Numeric(12, 2), default=0)
+    main_treatment: Mapped[str | None] = mapped_column(String(120))
+    primary_provider: Mapped[str | None] = mapped_column(String(120))
+    cadence_days: Mapped[int | None] = mapped_column(Integer)
+
+    # Derived by rules (apply_assessment)
+    segment: Mapped[str] = mapped_column(String(16), default="new", index=True)  # new | active | at_risk | dormant
+    risk_score: Mapped[int] = mapped_column(Integer, default=0)
+    risk_level: Mapped[str | None] = mapped_column(String(16))  # critical | high | watch
+    signals: Mapped[list] = mapped_column(JSONB, default=list)
+    predicted_lapse_days: Mapped[int | None] = mapped_column(Integer)
+    scored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = created_col()
+
+    @property
+    def full_name(self) -> str:
+        return f"{self.first_name} {self.last_name}".strip() or "Unknown patient"
+
+
+class Appointment(Base):
+    __tablename__ = "appointments"
+    __table_args__ = (UniqueConstraint("tenant_id", "source", "external_id"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    patient_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.patients.id"), index=True)
+    source: Mapped[str] = mapped_column(String(32))
+    external_id: Mapped[str] = mapped_column(String(64))
+    service_name: Mapped[str] = mapped_column(String(200), default="")
+    provider_name: Mapped[str | None] = mapped_column(String(120))
+    start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    booked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status: Mapped[str] = mapped_column(String(16))  # booked | closed | no_show | cancelled | other
+    price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+
+
+class PatientPackage(Base):
+    """Series packages and memberships with remaining sessions and an expiry."""
+
+    __tablename__ = "patient_packages"
+    __table_args__ = (UniqueConstraint("tenant_id", "source", "external_id"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    patient_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.patients.id"), index=True)
+    source: Mapped[str] = mapped_column(String(32))
+    external_id: Mapped[str] = mapped_column(String(64))
+    kind: Mapped[str] = mapped_column(String(16))  # package | membership
+    name: Mapped[str] = mapped_column(String(200), default="")
+    sessions_remaining: Mapped[int] = mapped_column(Integer, default=0)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class RiskSnapshot(Base):
+    """Daily counts, so the At-risk page can show change since last week."""
+
+    __tablename__ = "risk_snapshots"
+    __table_args__ = (UniqueConstraint("tenant_id", "day"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    day: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    critical: Mapped[int] = mapped_column(Integer, default=0)
+    high: Mapped[int] = mapped_column(Integer, default=0)
+    watch: Mapped[int] = mapped_column(Integer, default=0)
+    dormant: Mapped[int] = mapped_column(Integer, default=0)

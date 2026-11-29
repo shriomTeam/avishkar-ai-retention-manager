@@ -1,0 +1,85 @@
+from functools import lru_cache
+from typing import Literal
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    # Run mode: the same image starts as api, worker or job.
+    app_mode: Literal["api", "worker", "job"] = "api"
+    env: str = "local"
+
+    database_url: str = "postgresql+psycopg://retention:retention@localhost:5432/retention"
+
+    # Auth
+    auth_mode: Literal["dev", "google"] = "dev"
+    google_client_id: str = ""
+    session_secret: str = "dev-session-secret-change-me"
+    session_hours: int = 12
+    # Platform admins (you, not clinics). Comma-separated Google emails allowed to open /admin.
+    platform_admin_emails: str = ""
+    admin_session_hours: int = 8
+    cookie_secure: bool = False
+    # Fernet key (urlsafe base64, 32 bytes). Encrypts PMS API keys in the database.
+    secrets_key: str = "ZGV2LW9ubHkta2V5LWRldi1vbmx5LWtleS0xMjM0NTY="
+    allowed_origin: str = "http://localhost:3000"
+
+    # GCP and Gemini
+    gcp_project: str = ""
+    gemini_model: str = "gemini-3.1-flash-lite"
+    gemini_location: str = "global"
+    ai_enabled: bool = True
+
+    # Queues
+    queue_backend: Literal["local", "cloudtasks"] = "local"
+    cloud_tasks_location: str = "us-east1"
+    queue_ai: str = "retention-dev-ai"
+    queue_outreach: str = "retention-dev-outreach"
+    job_sync_name: str = "retention-dev-sync"
+    job_rules_name: str = "retention-dev-rules"
+    worker_url: str = "http://worker:8080"
+    tasks_service_account: str = ""
+    internal_token: str = ""
+
+    # Outreach providers
+    sms_provider: Literal["mock", "twilio"] = "mock"
+    email_provider: Literal["mock", "sendgrid"] = "mock"
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    # Optional. A Messaging Service that holds the registered US A2P 10DLC campaign. New numbers join it.
+    twilio_messaging_service_sid: str = ""
+    # Clinics may use only numbers whose Twilio friendly name starts with this text (or numbers they buy in the app).
+    # Use "*" to offer every number in the Twilio account.
+    twilio_pool_prefix: str = "retention"
+    sendgrid_api_key: str = ""
+    sendgrid_from_email: str = "noreply@example.com"
+    sendgrid_webhook_public_key: str = ""
+    public_base_url: str = "http://localhost:8000"
+
+    # PMS
+    zenoti_base_url: str = "https://api.zenoti.com"
+    zenoti_calls_per_minute: int = 55  # Zenoti allows 60 per minute per organization
+
+    # Business defaults (tenants may override in tenants.settings)
+    dormant_days: int = 60
+    risk_critical: int = 80
+    risk_high: int = 60
+    risk_watch: int = 40
+    daily_new_actions_limit: int = 25
+    today_digest_size: int = 8
+    max_messages_per_patient_per_7d: int = 1
+    action_cooldown_days: int = 30
+    reactivation_rate: float = 0.15
+    booking_url: str = ""
+    review_url: str = ""
+    email_from_name: str = ""
+    email_from_address: str = ""
+    email_reply_to: str = ""
+    email_postal_address: str = ""
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

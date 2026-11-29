@@ -1,0 +1,38 @@
+[project]
+name = "retention-api"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi==0.115.6",
+  "uvicorn[standard]==0.34.0",
+  "sqlalchemy==2.0.36",
+  "psycopg[binary]==3.2.3",
+  "alembic==1.14.0",
+  "pydantic==2.10.4",
+  "pydantic-settings==2.7.0",
+  "httpx==0.28.1",
+  "pyjwt==2.10.1",
+  "cryptography==44.0.0",
+  "google-auth==2.37.0",
+  "google-genai==1.2.0",
+  "google-cloud-tasks==2.18.0",
+  "twilio==9.4.1",
+  "sendgrid==6.11.0",
+  "reportlab==4.2.5",
+  "python-multipart==0.0.20",
+  "email-validator==2.2.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest==8.3.4", "ruff==0.8.4"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]
+ignore = ["E501", "B008"]  # long lines are fine; B008: FastAPI Depends() in defaults
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

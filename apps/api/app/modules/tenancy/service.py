@@ -1,0 +1,171 @@
+import uuid
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.modules.tenancy.models import Tenant, User
+
+
+def get_user_by_email(db: Session, email: str) -> User | None:
+    return db.scalar(select(User).where(User.email == email.lower()))
+
+
+def get_tenant(db: Session, tenant_id: uuid.UUID) -> Tenant:
+    t = db.get(Tenant, tenant_id)
+    if t is None:
+        raise LookupError("tenant not found")
+    return t
+
+
+def list_tenants(db: Session) -> list[Tenant]:
+    return list(db.scalars(select(Tenant)))
+
+
+def get_tenant_by_sms_number(db: Session, number: str) -> Tenant | None:
+    return db.scalar(select(Tenant).where(Tenant.sms_from_number == number))
+
+
+def list_users(db: Session, tenant_id: uuid.UUID) -> list[User]:
+    return list(db.scalars(select(User).where(User.tenant_id == tenant_id).order_by(User.created_at)))
+
+
+def add_user(db: Session, tenant_id: uuid.UUID, email: str, name: str, role: str) -> User:
+    if role not in ("owner", "staff"):
+        raise ValueError("role must be owner or staff")
+    email = email.lower().strip()
+    if get_user_by_email(db, email):
+        raise ValueError("user already exists")
+    u = User(tenant_id=tenant_id, email=email, name=name, role=role)
+    db.add(u)
+    db.flush()
+    return u
+
+
+def create_tenant_with_owner(db: Session, name: str, location: str, owner_email: str, owner_name: str) -> Tenant:
+    t = Tenant(name=name, location=location)
+    db.add(t)
+    db.flush()
+    add_user(db, t.id, owner_email, owner_name, "owner")
+    return t
+
+
+def tenant_setting(tenant: Tenant, key: str):
+    """Tenant override first, then the global default from Settings."""
+    if key in (tenant.settings or {}):
+        return tenant.settings[key]
+    return getattr(get_settings(), key)
+
+
+class TeamError(Exception):
+    """A rule about team members was broken. The API turns it into a 400 or 409 answer."""
+
+
+def _owner_count(db: Session, tenant_id: uuid.UUID) -> int:
+    return len([u for u in list_users(db, tenant_id) if u.role == "owner"])
+
+
+def change_role(db: Session, tenant_id: uuid.UUID, user_id: uuid.UUID, role: str) -> User:
+    if role not in ("owner", "staff"):
+        raise TeamError("Role must be owner or staff")
+    u = db.get(User, user_id)
+    if u is None or u.tenant_id != tenant_id:
+        raise LookupError("user not found")
+    if u.role == "owner" and role != "owner" and _owner_count(db, tenant_id) <= 1:
+        raise TeamError("A clinic needs at least one owner")
+    u.role = role
+    return u
+
+
+def remove_user(db: Session, tenant_id: uuid.UUID, user_id: uuid.UUID, acting_user_id: uuid.UUID) -> User:
+    u = db.get(User, user_id)
+    if u is None or u.tenant_id != tenant_id:
+        raise LookupError("user not found")
+    if u.id == acting_user_id:
+        raise TeamError("You cannot remove yourself")
+    if u.role == "owner" and _owner_count(db, tenant_id) <= 1:
+        raise TeamError("A clinic needs at least one owner")
+    db.delete(u)
+    return u
+
+
+# ---------- clinic settings ----------
+
+# Rule settings that a clinic may change, with allowed ranges. Stored in tenants.settings (JSON).
+RULE_SETTINGS = {
+    "dormant_days": (14, 365),
+    "daily_new_actions_limit": (1, 200),
+    "today_digest_size": (1, 50),
+    "max_messages_per_patient_per_7d": (1, 5),
+}
+
+
+def read_settings(tenant: Tenant) -> dict:
+    out = {k: int(tenant_setting(tenant, k)) for k in RULE_SETTINGS}
+    out["booking_url"] = tenant_setting(tenant, "booking_url") or ""
+    out["review_url"] = tenant_setting(tenant, "review_url") or ""
+    return out
+
+
+def update_settings(db: Session, tenant: Tenant, *, name: str, location: str, timezone: str,
+                    sms_from_number: str | None, hipaa_baa_signed_at, rules: dict) -> list[str]:
+    """Apply changes. Returns the names of the fields that changed (for the audit log)."""
+    changed = []
+
+    def set_attr(field, value):
+        if getattr(tenant, field) != value:
+            setattr(tenant, field, value)
+            changed.append(field)
+
+    set_attr("name", name)
+    set_attr("location", location)
+    set_attr("timezone", timezone)
+    set_attr("sms_from_number", sms_from_number or None)
+    set_attr("hipaa_baa_signed_at", hipaa_baa_signed_at)
+    before = read_settings(tenant)  # effective values, including defaults
+    current = dict(tenant.settings or {})
+    merged = {**current, **rules}
+    if merged != current:
+        tenant.settings = merged  # new dict: SQLAlchemy does not see in-place changes to JSON
+        changed += [k for k in rules if before.get(k) != rules[k]]
+    db.flush()
+    return changed
+
+
+def validate_timezone(value: str) -> str:
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError("Unknown time zone. Use a name like America/Phoenix") from None
+    return value
+
+
+def normalize_sms_number(value: str | None) -> str | None:
+    import re
+
+    v = (value or "").strip()
+    if v and not re.fullmatch(r"\+[1-9]\d{7,14}", v):
+        raise ValueError("Phone number must be in international format, for example +16025550100")
+    return v or None
+
+
+def merge_settings(db: Session, tenant: Tenant, values: dict) -> list[str]:
+    """Save more clinic settings (for example the email sender). Returns the keys that changed."""
+    current = dict(tenant.settings or {})
+    changed = [k for k, v in values.items() if tenant_setting(tenant, k) != v]
+    if changed:
+        tenant.settings = {**current, **values}
+        db.flush()
+    return changed
+
+
+def set_sms_number(db: Session, tenant: Tenant, number: str | None) -> None:
+    """Set the clinic's Twilio number. A number belongs to one clinic only."""
+    if number:
+        other = get_tenant_by_sms_number(db, number)
+        if other is not None and other.id != tenant.id:
+            raise ValueError("This number is already used by another clinic")
+    tenant.sms_from_number = number or None
+    db.flush()

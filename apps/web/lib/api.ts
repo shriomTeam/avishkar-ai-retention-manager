@@ -1,0 +1,76 @@
+"use client";
+import { useCallback, useEffect, useState } from "react";
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+export async function api<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
+  const r = await fetch(`/api${path}`, {
+    credentials: "same-origin",
+    ...init,
+    headers: { "content-type": "application/json", ...(init.headers || {}) },
+  });
+  if (r.status === 401 && typeof window !== "undefined") {
+    const admin = path.startsWith("/admin");
+    const login = admin ? "/admin/login" : "/login";
+    if (!window.location.pathname.startsWith(login) && !path.includes("/auth/")) window.location.href = login;
+  }
+  if (!r.ok) {
+    let msg = `Request failed (${r.status})`;
+    try {
+      const j = await r.json();
+      if (typeof j.detail === "string") msg = j.detail;
+      else if (Array.isArray(j.detail) && j.detail.length) {
+        // FastAPI validation errors: show the first one in plain words
+        const d = j.detail[0];
+        const field = Array.isArray(d.loc) ? String(d.loc[d.loc.length - 1]).replace(/_/g, " ") : "";
+        msg = `${field ? field[0].toUpperCase() + field.slice(1) + ": " : ""}${String(d.msg).replace(/^Value error, /, "")}`;
+      }
+    } catch {
+      /* keep the default message */
+    }
+    throw new ApiError(r.status, msg);
+  }
+  return (r.status === 204 ? null : await r.json()) as T;
+}
+
+export function post<T = unknown>(path: string, body?: unknown) {
+  return api<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
+}
+
+/** Load data from the API. reload() fetches again. A null path means "do not load". */
+export function useApi<T>(path: string | null) {
+  const [data, setData] = useState<T | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(path !== null);
+  const load = useCallback(async () => {
+    if (path === null) return;
+    setLoading(true);
+    try {
+      setData(await api<T>(path));
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Something went wrong");
+    } finally {
+      setLoading(false);
+    }
+  }, [path]);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  return { data, error, loading, reload: load };
+}
+
+export const money = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
+
+export function ago(iso: string | null | undefined): string {
+  if (!iso) return "never";
+  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return `${Math.floor(s / 86400)} d ago`;
+}

@@ -1,0 +1,27 @@
+import uuid
+from datetime import datetime
+
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Identity, String, Text
+from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.db import Base, now_utc
+
+
+class AuditEvent(Base):
+    """Append-only. A database trigger blocks UPDATE and DELETE (see the first migration)."""
+
+    __tablename__ = "audit_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.tenants.id"), index=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, index=True)
+    actor_type: Mapped[str] = mapped_column(String(16))  # user | system | patient
+    actor_id: Mapped[str | None] = mapped_column(String(64))
+    event_type: Mapped[str] = mapped_column(String(48), index=True)
+    # UI status chip: sent | queued | escalated | replied
+    status: Mapped[str] = mapped_column(String(16), default="queued")
+    summary: Mapped[str] = mapped_column(Text)
+    patient_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
+    action_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
+    meta: Mapped[dict] = mapped_column(JSONB, default=dict)

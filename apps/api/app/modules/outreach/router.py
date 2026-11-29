@@ -1,0 +1,158 @@
+"""Channel setup for the Connections page: SMS (Twilio number) and email (sender). Sending only."""
+
+import logging
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.core.db import get_db
+from app.core.security import Principal, current_principal, require_owner
+from app.modules import audit
+from app.modules.outreach import email_config, numbers
+from app.modules.outreach.service import send_test_email
+from app.modules.tenancy import get_tenant, get_tenant_by_sms_number, merge_settings, set_sms_number
+
+log = logging.getLogger(__name__)
+router = APIRouter(tags=["channels"])
+
+
+def _twilio_call(fn, *args):
+    try:
+        return fn(*args)
+    except numbers.TwilioUnavailable as exc:
+        raise HTTPException(409, str(exc)) from None
+    except numbers.NumberError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+# ---------------- SMS (Twilio) ----------------
+
+class UseNumber(BaseModel):
+    sid: str = Field(pattern=r"^PN[0-9a-f]{32}$")
+
+
+class BuyNumber(BaseModel):
+    phone_number: str = Field(pattern=r"^\+1\d{10}$")
+    confirm_monthly_charge: bool = False
+    replace: bool = False  # the clinic already has a number: buying another costs more money
+
+
+@router.get("/sms")
+def sms_status(p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    tenant = get_tenant(db, p.tenant_id)
+    live = numbers.enabled()
+    return {
+        "mode": "twilio" if live else "mock",
+        "number": tenant.sms_from_number,
+        "account": numbers.account_info() if live else None,
+        # False means the saved number is not in the Twilio account, so every message would fail.
+        "number_in_account": numbers.owns_number(tenant.sms_from_number) if live and tenant.sms_from_number else None,
+        "messaging_service": bool(get_settings().twilio_messaging_service_sid),
+    }
+
+
+@router.get("/sms/numbers")
+def sms_numbers(p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+    """Numbers the clinic may take: free ones meant for clinics."""
+    free = []
+    for n in _twilio_call(numbers.list_pool_numbers):
+        owner = get_tenant_by_sms_number(db, n["number"])
+        if owner is None:
+            free.append(n)
+    return {"numbers": free}
+
+
+@router.get("/sms/available")
+def sms_available(area_code: str, p: Principal = Depends(require_owner)):
+    found = _twilio_call(numbers.search_available, area_code)
+    return {"numbers": found, "monthly_price": _twilio_call(numbers.monthly_price)}
+
+
+@router.post("/sms/use")
+def sms_use(body: UseNumber, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+    tenant = get_tenant(db, p.tenant_id)
+    pool = {n["sid"]: n["number"] for n in _twilio_call(numbers.list_pool_numbers)}
+    if body.sid not in pool:
+        raise HTTPException(400, "That number is not available for clinics")
+    try:
+        set_sms_number(db, tenant, pool[body.sid])  # checks that no other clinic has it
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    result = _twilio_call(numbers.take_pool_number, body.sid, tenant.name)
+    audit.record(db, p.tenant_id, "sms_number_set", f"{p.email} set the SMS number to {result['number']}",
+                 actor_type="user", actor_id=p.email)
+    return result
+
+
+@router.post("/sms/buy", status_code=201)
+def sms_buy(body: BuyNumber, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+    """Buy a new Twilio number. Costs money every month, so two guards: explicit confirmation, and no second number by accident."""
+    if not body.confirm_monthly_charge:
+        raise HTTPException(400, "Confirm that Twilio will charge a monthly fee for this number")
+    tenant = get_tenant(db, p.tenant_id)
+    if tenant.sms_from_number and not body.replace:
+        raise HTTPException(409, "This clinic already has a number. Confirm that you want to buy another one.")
+    result = _twilio_call(numbers.buy_number, body.phone_number, tenant.name)
+    audit.record(db, p.tenant_id, "sms_number_bought", f"{p.email} bought the number {result['number']} (monthly charge)",
+                 status="sent", actor_type="user", actor_id=p.email)
+    try:
+        set_sms_number(db, tenant, result["number"])
+    except ValueError:  # cannot happen for a new number. If it does, the money is spent: say so clearly.
+        log.error("bought number %s but could not save it", result["number"])
+        raise HTTPException(500, f"The number {result['number']} was bought but could not be saved. Contact support.") from None
+    return result
+
+
+# ---------------- Email (SendGrid) ----------------
+
+class EmailBody(BaseModel):
+    from_name: str = Field(min_length=1, max_length=100)
+    from_email: EmailStr
+    postal_address: str = Field(min_length=10, max_length=300)
+
+
+def _email_out(tenant) -> dict:
+    es = email_config.email_settings(tenant)
+    check = email_config.check_from_address(es["from_email"])
+    live = email_config.live()
+    return {
+        "mode": "sendgrid" if live else "mock", **es,
+        "from_check": check,
+        "ready": (not live) or (check["ok"] is not False and bool(es["postal_address"])),
+        "domains": email_config.verified_domains() if live else None,
+    }
+
+
+@router.get("/email")
+def email_status(p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    return _email_out(get_tenant(db, p.tenant_id))
+
+
+@router.put("/email")
+def email_save(body: EmailBody, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+    tenant = get_tenant(db, p.tenant_id)
+    check = email_config.check_from_address(body.from_email)
+    if check["ok"] is False:
+        raise HTTPException(400, check["reason"])
+    changed = merge_settings(db, tenant, {
+        "email_from_name": body.from_name.strip(), "email_from_address": body.from_email.strip(),
+        "email_postal_address": body.postal_address.strip(),
+    })
+    if changed:
+        audit.record(db, p.tenant_id, "settings_changed", f"{p.email} changed the email sender",
+                     actor_type="user", actor_id=p.email, meta={"fields": changed})
+    return _email_out(tenant)
+
+
+@router.post("/email/test")
+def email_test(p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+    """Send one sample email to the signed-in owner (only to their own address)."""
+    tenant = get_tenant(db, p.tenant_id)
+    try:
+        provider = send_test_email(tenant, p.email)
+    except Exception as exc:  # provider errors: show a short reason, log the detail
+        log.warning("test email failed: %s", type(exc).__name__)
+        raise HTTPException(502, "The email provider rejected the test email. Check the from address and the SendGrid key.") from None
+    return {"sent_to": p.email, "provider": provider}

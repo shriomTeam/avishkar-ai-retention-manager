@@ -1,0 +1,264 @@
+import statistics
+import uuid
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+
+from sqlalchemy import func, select, update
+from sqlalchemy.orm import Session
+
+from app.modules.patients.models import Appointment, Patient, PatientPackage
+
+
+@dataclass
+class Features:
+    """Inputs for the rule engine. Plain data so the rules stay pure and easy to test."""
+
+    patient_id: uuid.UUID
+    visit_count: int
+    days_since_last_visit: int | None
+    cadence_days: int | None
+    consecutive_misses: int
+    spend_recent_180: Decimal
+    spend_prior_180: Decimal
+    has_future_appt: bool
+    ltv: Decimal
+    main_treatment: str | None
+    expiring_package_name: str | None = None
+    expiring_package_days: int | None = None
+    expiring_package_sessions: int = 0
+    has_active_membership: bool = False
+    visits_12m: int = 0
+    days_to_next_appt: int | None = None
+
+
+def normalize_us_phone(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    if len(digits) == 11 and digits.startswith("1"):
+        digits = digits[1:]
+    return f"+1{digits}" if len(digits) == 10 else None
+
+
+# ---------- writes used by sync ----------
+
+def upsert_patient(db: Session, tenant_id: uuid.UUID, source: str, external_id: str, **fields) -> Patient:
+    p = db.scalar(select(Patient).where(
+        Patient.tenant_id == tenant_id, Patient.source == source, Patient.external_id == external_id))
+    if p is None:
+        p = Patient(tenant_id=tenant_id, source=source, external_id=external_id)
+        db.add(p)
+    for k, v in fields.items():
+        # A patient who texted STOP stays opted out even if the PMS flag is stale.
+        if k == "sms_opt_in" and p.sms_opted_out_at is not None:
+            v = False
+        setattr(p, k, v)
+    db.flush()
+    return p
+
+
+def upsert_appointment(db: Session, tenant_id: uuid.UUID, source: str, external_id: str, **fields) -> Appointment:
+    a = db.scalar(select(Appointment).where(
+        Appointment.tenant_id == tenant_id, Appointment.source == source, Appointment.external_id == external_id))
+    if a is None:
+        a = Appointment(tenant_id=tenant_id, source=source, external_id=external_id)
+        db.add(a)
+    for k, v in fields.items():
+        setattr(a, k, v)
+    db.flush()
+    return a
+
+
+def upsert_package(db: Session, tenant_id: uuid.UUID, source: str, external_id: str, **fields) -> PatientPackage:
+    pk = db.scalar(select(PatientPackage).where(
+        PatientPackage.tenant_id == tenant_id, PatientPackage.source == source,
+        PatientPackage.external_id == external_id))
+    if pk is None:
+        pk = PatientPackage(tenant_id=tenant_id, source=source, external_id=external_id)
+        db.add(pk)
+    for k, v in fields.items():
+        setattr(pk, k, v)
+    db.flush()
+    return pk
+
+
+def mark_sms_opted_out(db: Session, patient_id: uuid.UUID) -> None:
+    db.execute(update(Patient).where(Patient.id == patient_id).values(
+        sms_opt_in=False, sms_opted_out_at=datetime.now(timezone.utc)))
+
+
+def mark_sms_opted_in(db: Session, patient_id: uuid.UUID) -> None:
+    db.execute(update(Patient).where(Patient.id == patient_id).values(
+        sms_opt_in=True, sms_opted_out_at=None))
+
+
+def recompute_stats(db: Session, tenant_id: uuid.UUID, now: datetime | None = None) -> int:
+    """Refresh visit_count, last_visit_at, ltv, cadence and the like from appointments."""
+    now = now or datetime.now(timezone.utc)
+    by_patient: dict[uuid.UUID, list[Appointment]] = defaultdict(list)
+    for a in db.scalars(select(Appointment).where(Appointment.tenant_id == tenant_id).order_by(Appointment.start_at)):
+        by_patient[a.patient_id].append(a)
+    count = 0
+    for p in db.scalars(select(Patient).where(Patient.tenant_id == tenant_id)):
+        appts = by_patient.get(p.id, [])
+        closed = [a for a in appts if a.status == "closed" and a.start_at <= now]
+        future = [a for a in appts if a.status == "booked" and a.start_at > now]
+        p.visit_count = len(closed)
+        p.last_visit_at = closed[-1].start_at if closed else None
+        p.next_appt_at = min((a.start_at for a in future), default=None)
+        p.ltv = sum((a.price or Decimal(0) for a in closed), Decimal(0))
+        p.main_treatment = _mode([a.service_name for a in closed if a.service_name])
+        p.primary_provider = _mode([a.provider_name for a in closed if a.provider_name])
+        gaps = [(b.start_at - a.start_at).days for a, b in zip(closed, closed[1:], strict=False)]
+        gaps = [g for g in gaps if g > 0][-6:]
+        p.cadence_days = int(statistics.median(gaps)) if gaps else None
+        count += 1
+    db.flush()
+    return count
+
+
+def _mode(values: list[str]) -> str | None:
+    return Counter(values).most_common(1)[0][0] if values else None
+
+
+# ---------- reads used by rules ----------
+
+def iter_features(db: Session, tenant_id: uuid.UUID, now: datetime | None = None) -> list[Features]:
+    now = now or datetime.now(timezone.utc)
+    appts: dict[uuid.UUID, list[Appointment]] = defaultdict(list)
+    for a in db.scalars(select(Appointment).where(Appointment.tenant_id == tenant_id).order_by(Appointment.start_at)):
+        appts[a.patient_id].append(a)
+    pkgs: dict[uuid.UUID, list[PatientPackage]] = defaultdict(list)
+    for pk in db.scalars(select(PatientPackage).where(PatientPackage.tenant_id == tenant_id, PatientPackage.active.is_(True))):
+        pkgs[pk.patient_id].append(pk)
+
+    out: list[Features] = []
+    for p in db.scalars(select(Patient).where(Patient.tenant_id == tenant_id)):
+        past = [a for a in appts.get(p.id, []) if a.start_at <= now]
+        misses = 0
+        for a in reversed(past):  # newest first: count the unbroken run of no-shows and cancellations
+            if a.status in ("no_show", "cancelled"):
+                misses += 1
+            elif a.status == "closed":
+                break
+        closed = [a for a in past if a.status == "closed"]
+        recent = sum((a.price or Decimal(0) for a in closed if a.start_at > now - timedelta(days=180)), Decimal(0))
+        prior = sum((a.price or Decimal(0) for a in closed
+                     if now - timedelta(days=360) < a.start_at <= now - timedelta(days=180)), Decimal(0))
+        f = Features(
+            patient_id=p.id, visit_count=p.visit_count,
+            days_since_last_visit=(now - p.last_visit_at).days if p.last_visit_at else None,
+            cadence_days=p.cadence_days, consecutive_misses=misses,
+            spend_recent_180=recent, spend_prior_180=prior,
+            has_future_appt=p.next_appt_at is not None, ltv=p.ltv, main_treatment=p.main_treatment,
+            visits_12m=sum(1 for a in closed if a.start_at > now - timedelta(days=365)),
+            days_to_next_appt=(p.next_appt_at - now).days if p.next_appt_at else None,
+        )
+        best = None
+        for pk in pkgs.get(p.id, []):
+            if pk.kind == "membership":
+                f.has_active_membership = True
+            if pk.kind == "package" and pk.sessions_remaining > 0 and pk.expires_at and pk.expires_at > now:
+                if best is None or pk.expires_at < best.expires_at:
+                    best = pk
+        if best:
+            f.expiring_package_name = best.name
+            f.expiring_package_days = (best.expires_at - now).days
+            f.expiring_package_sessions = best.sessions_remaining
+        out.append(f)
+    return out
+
+
+def apply_assessment(db: Session, patient_id: uuid.UUID, *, segment: str, score: int, level: str | None,
+                     signals: list[str], predicted_lapse_days: int | None) -> None:
+    db.execute(update(Patient).where(Patient.id == patient_id).values(
+        segment=segment, risk_score=score, risk_level=level, signals=signals,
+        predicted_lapse_days=predicted_lapse_days, scored_at=datetime.now(timezone.utc)))
+
+
+def get_patient(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID) -> Patient | None:
+    p = db.get(Patient, patient_id)
+    return p if p and p.tenant_id == tenant_id else None
+
+
+def get_patients(db: Session, tenant_id: uuid.UUID, ids: list[uuid.UUID]) -> dict[uuid.UUID, Patient]:
+    if not ids:
+        return {}
+    rows = db.scalars(select(Patient).where(Patient.tenant_id == tenant_id, Patient.id.in_(ids)))
+    return {p.id: p for p in rows}
+
+
+def count_opted_in_sms(db: Session, tenant_id: uuid.UUID) -> int:
+    return db.scalar(select(func.count()).select_from(Patient).where(
+        Patient.tenant_id == tenant_id, Patient.sms_opt_in.is_(True))) or 0
+
+
+def find_patient_by_phone(db: Session, tenant_id: uuid.UUID, phone: str) -> Patient | None:
+    return db.scalar(select(Patient).where(Patient.tenant_id == tenant_id, Patient.phone == phone).limit(1))
+
+
+def find_patient_by_email(db: Session, tenant_id: uuid.UUID, email: str) -> Patient | None:
+    return db.scalar(select(Patient).where(Patient.tenant_id == tenant_id, func.lower(Patient.email) == email.lower()).limit(1))
+
+
+def list_segment(db: Session, tenant_id: uuid.UUID, segment: str, *, level: str | None = None,
+                 min_days: int | None = None, max_days: int | None = None, now: datetime | None = None,
+                 limit: int = 200) -> list[Patient]:
+    now = now or datetime.now(timezone.utc)
+    stmt = select(Patient).where(Patient.tenant_id == tenant_id, Patient.segment == segment)
+    if level:
+        stmt = stmt.where(Patient.risk_level == level)
+    if min_days is not None:
+        stmt = stmt.where(Patient.last_visit_at <= now - timedelta(days=min_days))
+    if max_days is not None:
+        stmt = stmt.where(Patient.last_visit_at > now - timedelta(days=max_days))
+    order = Patient.risk_score.desc() if segment == "at_risk" else Patient.ltv.desc()
+    return list(db.scalars(stmt.order_by(order).limit(limit)))
+
+
+def segment_counts(db: Session, tenant_id: uuid.UUID) -> dict:
+    rows = db.execute(select(Patient.segment, Patient.risk_level, func.count(), func.coalesce(func.sum(Patient.ltv), 0))
+                      .where(Patient.tenant_id == tenant_id).group_by(Patient.segment, Patient.risk_level)).all()
+    total = sum(r[2] for r in rows)
+    out = {"total": total, "critical": 0, "high": 0, "watch": 0, "dormant": 0, "dormant_ltv": Decimal(0)}
+    for seg, level, n, ltv in rows:
+        if seg == "at_risk" and level in out:
+            out[level] += n
+        if seg == "dormant":
+            out["dormant"] += n
+            out["dormant_ltv"] += ltv
+    return out
+
+
+def save_snapshot(db: Session, tenant_id: uuid.UUID, now: datetime | None = None) -> None:
+    from app.modules.patients.models import RiskSnapshot
+
+    now = now or datetime.now(timezone.utc)
+    day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    c = segment_counts(db, tenant_id)
+    snap = db.scalar(select(RiskSnapshot).where(RiskSnapshot.tenant_id == tenant_id, RiskSnapshot.day == day))
+    if snap is None:
+        snap = RiskSnapshot(tenant_id=tenant_id, day=day)
+        db.add(snap)
+    snap.critical, snap.high, snap.watch, snap.dormant = c["critical"], c["high"], c["watch"], c["dormant"]
+
+
+def snapshot_before(db: Session, tenant_id: uuid.UUID, days: int = 7, now: datetime | None = None) -> dict | None:
+    from app.modules.patients.models import RiskSnapshot
+
+    now = now or datetime.now(timezone.utc)
+    s = db.scalar(select(RiskSnapshot).where(RiskSnapshot.tenant_id == tenant_id,
+                                             RiskSnapshot.day <= now - timedelta(days=days))
+                  .order_by(RiskSnapshot.day.desc()).limit(1))
+    return None if s is None else {"critical": s.critical, "high": s.high, "watch": s.watch, "dormant": s.dormant}
+
+
+def find_patient_by_external(db: Session, tenant_id: uuid.UUID, source: str, external_id: str) -> Patient | None:
+    return db.scalar(select(Patient).where(
+        Patient.tenant_id == tenant_id, Patient.source == source, Patient.external_id == external_id))
+
+
+def mark_email_opted_out(db: Session, patient_id: uuid.UUID) -> None:
+    db.execute(update(Patient).where(Patient.id == patient_id).values(email_opt_in=False))

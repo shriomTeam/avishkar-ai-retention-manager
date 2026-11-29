@@ -1,0 +1,27 @@
+"""Tenancy module: clinics (tenants) and their users. Public interface only."""
+
+from app.modules.tenancy.models import Tenant, User
+from app.modules.tenancy.service import (
+    RULE_SETTINGS,
+    TeamError,
+    add_user,
+    change_role,
+    create_tenant_with_owner,
+    get_tenant,
+    get_tenant_by_sms_number,
+    list_tenants,
+    list_users,
+    merge_settings,
+    normalize_sms_number,
+    read_settings,
+    remove_user,
+    set_sms_number,
+    tenant_setting,
+    update_settings,
+    validate_timezone,
+)
+
+__all__ = [
+    "RULE_SETTINGS", "TeamError", "Tenant", "User", "add_user", "change_role", "read_settings", "remove_user", "update_settings", "normalize_sms_number", "validate_timezone", "create_tenant_with_owner", "get_tenant",
+    "get_tenant_by_sms_number", "list_tenants", "list_users", "tenant_setting", "merge_settings", "set_sms_number",
+]

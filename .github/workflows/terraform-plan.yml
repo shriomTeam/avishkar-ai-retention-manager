@@ -1,0 +1,64 @@
+name: Terraform plan
+
+# Shows what a pull request would change. Skips itself until GitHub variables are set.
+on:
+  pull_request:
+    paths: ["infra/**", ".github/workflows/terraform-*.yml"]
+
+permissions:
+  contents: read
+  id-token: write
+  pull-requests: write
+
+concurrency:
+  group: terraform-dev
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: ${{ vars.WIF_PROVIDER != '' && vars.CICD_SA != '' }}
+    runs-on: ubuntu-latest
+    environment: dev
+    timeout-minutes: 15
+    env:
+      TF_VAR_twilio_account_sid: ${{ secrets.TWILIO_ACCOUNT_SID }}
+      TF_VAR_twilio_auth_token: ${{ secrets.TWILIO_AUTH_TOKEN }}
+      TF_VAR_sendgrid_api_key: ${{ secrets.SENDGRID_API_KEY }}
+      TF_VAR_sendgrid_webhook_public_key: ${{ secrets.SENDGRID_WEBHOOK_PUBLIC_KEY }}
+    defaults:
+      run:
+        working-directory: infra/envs/dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.14.6
+          terraform_wrapper: false
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.CICD_SA }}
+      - name: Terraform fmt check
+        run: terraform fmt -check -recursive ../..
+      - name: Terraform init (connects to the GCS state backend)
+        run: terraform init -input=false
+      - name: Terraform validate
+        run: terraform validate
+      - name: Plan
+        id: plan
+        run: |
+          set -o pipefail
+          terraform plan -input=false -no-color -lock-timeout=120s -out=tfplan 2>&1 | tee plan.txt
+      - name: Comment the plan on the pull request
+        if: ${{ always() && steps.plan.outcome != 'skipped' }}
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let text = fs.readFileSync('infra/envs/dev/plan.txt', 'utf8');
+            if (text.length > 60000) text = text.slice(0, 60000) + '\n... (truncated)';
+            const body = `### Terraform plan (dev): ${{ steps.plan.outcome }}\n\n<details><summary>Show plan</summary>\n\n\`\`\`\n${text}\n\`\`\`\n</details>`;
+            await github.rest.issues.createComment({
+              owner: context.repo.owner, repo: context.repo.repo,
+              issue_number: context.issue.number, body,
+            });

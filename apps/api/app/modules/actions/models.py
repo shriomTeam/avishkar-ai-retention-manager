@@ -1,0 +1,87 @@
+import uuid
+from datetime import date, datetime
+
+from sqlalchemy import (
+    Boolean,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.db import Base, created_col, uuid_pk
+
+OPEN_STATUSES = ("pending_ai", "awaiting_approval", "approved", "sent")
+
+
+class Action(Base):
+    """One recommended retention step for one patient. PostgreSQL owns its state."""
+
+    __tablename__ = "actions"
+    __table_args__ = (
+        # One open action per patient and kind. Makes the rule engine safe to run twice or in parallel.
+        Index("uq_actions_open", "tenant_id", "patient_id", "kind", unique=True,
+              postgresql_where=text("status in ('pending_ai','awaiting_approval','approved','sent')")),
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.tenants.id"), index=True)
+    patient_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.patients.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(32))  # reactivation | recall | package_expiry | service_recovery
+    source: Mapped[str] = mapped_column(String(16), default="rules")  # rules | manual | reply
+    variant: Mapped[str] = mapped_column(String(16), default="standard")  # note colour: standard | recovery ...
+    badge_type: Mapped[str] = mapped_column(String(16), default="watch")
+    badge_label: Mapped[str] = mapped_column(String(32), default="Watch")
+    channel: Mapped[str] = mapped_column(String(16))  # sms | email | call | in_person
+    status: Mapped[str] = mapped_column(String(24), default="pending_ai", index=True)
+    priority: Mapped[int] = mapped_column(Integer, default=0)
+    context: Mapped[str] = mapped_column(Text, default="")
+    action_text: Mapped[str] = mapped_column(Text, default="")
+
+    # AI output
+    draft_subject: Mapped[str | None] = mapped_column(String(200))
+    draft_body: Mapped[str | None] = mapped_column(Text)
+    call_script: Mapped[str | None] = mapped_column(Text)
+    sentiment: Mapped[str | None] = mapped_column(String(16))
+    ai_model: Mapped[str | None] = mapped_column(String(64))
+    ai_fallback: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    # Human review
+    edited: Mapped[bool] = mapped_column(Boolean, default=False)
+    approved_by: Mapped[str | None] = mapped_column(String(320))
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    skipped_by: Mapped[str | None] = mapped_column(String(320))
+    call_outcome: Mapped[str | None] = mapped_column(String(32))
+
+    # Execution
+    block_reason: Mapped[str | None] = mapped_column(String(64))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    due_on: Mapped[date | None] = mapped_column(Date)
+    created_at: Mapped[datetime] = created_col()
+
+
+class Outbox(Base):
+    """Transactional outbox: written in the same transaction as the approval. The dispatcher submits the task."""
+
+    __tablename__ = "outbox"
+    __table_args__ = (UniqueConstraint("action_id", "kind"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    action_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.actions.id"))
+    kind: Mapped[str] = mapped_column(String(16), default="send")
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)  # pending | dispatched
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column(Text)
+    run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # optional: send later
+    dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = created_col()

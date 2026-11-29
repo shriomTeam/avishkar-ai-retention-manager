@@ -1,0 +1,48 @@
+name: Terraform apply (dev)
+
+# Runs after a merge to main that changes infra. Secrets come from the GitHub Environment "dev".
+on:
+  push:
+    branches: [main]
+    paths: ["infra/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: terraform-dev
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    if: ${{ vars.WIF_PROVIDER != '' && vars.CICD_SA != '' }}
+    runs-on: ubuntu-latest
+    environment: dev
+    timeout-minutes: 30
+    env:
+      TF_VAR_twilio_account_sid: ${{ secrets.TWILIO_ACCOUNT_SID }}
+      TF_VAR_twilio_auth_token: ${{ secrets.TWILIO_AUTH_TOKEN }}
+      TF_VAR_sendgrid_api_key: ${{ secrets.SENDGRID_API_KEY }}
+      TF_VAR_sendgrid_webhook_public_key: ${{ secrets.SENDGRID_WEBHOOK_PUBLIC_KEY }}
+    defaults:
+      run:
+        working-directory: infra/envs/dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.14.6
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.CICD_SA }}
+      - name: Terraform init (connects to the GCS state backend)
+        run: terraform init -input=false
+      - name: Terraform validate
+        run: terraform validate
+      - name: Plan
+        run: terraform plan -input=false -lock-timeout=300s -out=tfplan
+      - name: Apply the plan above
+        run: terraform apply -input=false -lock-timeout=300s tfplan

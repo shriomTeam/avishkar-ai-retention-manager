@@ -1,0 +1,76 @@
+# Local stack: Postgres, mock Zenoti, API, worker, web.
+# Gemini runs on Vertex AI with your own Application Default Credentials (gcloud auth application-default login).
+x-api-env: &api-env
+  DATABASE_URL: postgresql+psycopg://retention:retention@db:5432/retention
+  ENV: local
+  AUTH_MODE: ${AUTH_MODE:-dev}
+  PLATFORM_ADMIN_EMAILS: ${PLATFORM_ADMIN_EMAILS:-admin@radiance.test}
+  GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+  ALLOWED_ORIGIN: http://localhost:3000
+  GCP_PROJECT: ${GCP_PROJECT:-avishkar-market-intelligence}
+  GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.1-flash-lite}
+  GEMINI_LOCATION: ${GEMINI_LOCATION:-global}
+  AI_ENABLED: ${AI_ENABLED:-true}
+  QUEUE_BACKEND: local
+  WORKER_URL: http://worker:8080
+  ZENOTI_BASE_URL: http://mock-zenoti:9000
+  ZENOTI_CALLS_PER_MINUTE: "6000"
+  SMS_PROVIDER: ${SMS_PROVIDER:-mock}
+  EMAIL_PROVIDER: ${EMAIL_PROVIDER:-mock}
+  TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+  TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+  SENDGRID_API_KEY: ${SENDGRID_API_KEY:-}
+  SENDGRID_FROM_EMAIL: ${SENDGRID_FROM_EMAIL:-noreply@example.com}
+  SENDGRID_WEBHOOK_PUBLIC_KEY: ${SENDGRID_WEBHOOK_PUBLIC_KEY:-}
+  PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
+  GOOGLE_APPLICATION_CREDENTIALS: /adc/application_default_credentials.json
+
+x-adc: &adc
+  - ${HOME}/.config/gcloud/application_default_credentials.json:/adc/application_default_credentials.json:ro
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment: { POSTGRES_USER: retention, POSTGRES_PASSWORD: retention, POSTGRES_DB: retention }
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U retention"], interval: 3s, retries: 20 }
+
+  mock-zenoti:
+    build: ./apps/mock-zenoti
+    ports: ["9000:9000"]
+
+  migrate:
+    build: { context: ./apps/api, target: base }
+    environment: *api-env
+    command: sh -c "alembic upgrade head && python -m app.seed"
+    depends_on: { db: { condition: service_healthy }, mock-zenoti: { condition: service_started } }
+    profiles: ["tools"]
+
+  test:
+    build: { context: ./apps/api, target: test }
+    environment: { <<: *api-env }
+    depends_on: { db: { condition: service_healthy } }
+    profiles: ["tools"]
+
+  api:
+    build: { context: ./apps/api, target: base }
+    environment: { <<: *api-env, APP_MODE: api, PORT: "8000" }
+    ports: ["8000:8000"]
+    volumes: *adc
+    depends_on: { db: { condition: service_healthy } }
+
+  worker:
+    build: { context: ./apps/api, target: base }
+    environment: { <<: *api-env, APP_MODE: worker, PORT: "8080" }
+    volumes: *adc
+    depends_on: { db: { condition: service_healthy } }
+
+  web:
+    build: { context: ./apps/web }
+    environment: { API_URL: "http://api:8000", PORT: "3000" }
+    ports: ["3000:3000"]
+    depends_on: [api]
+
+volumes:
+  pgdata:

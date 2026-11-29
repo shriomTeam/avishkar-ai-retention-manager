@@ -1,0 +1,154 @@
+variable "project_id" {
+  type = string
+}
+
+variable "project_number" {
+  description = "Needed for the predictable Cloud Run URL form https://NAME-PROJECTNUMBER.REGION.run.app."
+  type        = string
+}
+
+variable "region" {
+  type = string
+}
+
+variable "env" {
+  description = "Environment name. All resources are named retention-ENV-*."
+  type        = string
+}
+
+variable "labels" {
+  type    = map(string)
+  default = {}
+}
+
+# ---- sign-in ----
+variable "google_client_id" {
+  description = "OAuth client id for Google sign-in. Empty until you create it."
+  type        = string
+  default     = ""
+}
+
+variable "platform_admin_emails" {
+  description = "Google emails that may open /admin to create clinics. Not clinic staff."
+  type        = list(string)
+  default     = []
+}
+
+variable "extra_allowed_origins" {
+  description = "More browser origins allowed to call the API, for example a custom domain."
+  type        = list(string)
+  default     = []
+}
+
+# ---- AI ----
+variable "gemini_model" {
+  type    = string
+  default = "gemini-3.1-flash-lite"
+}
+
+variable "gemini_location" {
+  type    = string
+  default = "global"
+}
+
+# ---- outreach ----
+variable "sms_provider" {
+  description = "mock or twilio. Set twilio after you add the Twilio secrets."
+  type        = string
+  default     = "mock"
+
+  validation {
+    condition     = contains(["mock", "twilio"], var.sms_provider)
+    error_message = "sms_provider must be mock or twilio."
+  }
+}
+
+variable "email_provider" {
+  description = "mock or sendgrid. Set sendgrid after you add the SendGrid secret."
+  type        = string
+  default     = "mock"
+
+  validation {
+    condition     = contains(["mock", "sendgrid"], var.email_provider)
+    error_message = "email_provider must be mock or sendgrid."
+  }
+}
+
+variable "sendgrid_from_email" {
+  type    = string
+  default = "noreply@example.com"
+}
+
+# ---- sizes: smallest by default ----
+variable "sql_tier" {
+  type    = string
+  default = "db-f1-micro"
+}
+
+variable "sql_deletion_protection" {
+  type    = bool
+  default = false
+}
+
+variable "sql_backups_enabled" {
+  type    = bool
+  default = false
+}
+
+variable "api_max_instances" {
+  type    = number
+  default = 2
+}
+
+variable "worker_max_instances" {
+  type    = number
+  default = 2
+}
+
+variable "web_max_instances" {
+  type    = number
+  default = 2
+}
+
+# ---- schedules ----
+variable "schedule_time_zone" {
+  type    = string
+  default = "America/Phoenix"
+}
+
+variable "sync_cron" {
+  description = "Nightly PMS sync."
+  type        = string
+  default     = "0 2 * * *"
+}
+
+variable "rules_cron" {
+  description = "Daily rules run, after the sync, before staff start work."
+  type        = string
+  default     = "30 6 * * *"
+}
+
+# ---- Provider credentials. They come from GitHub secrets (TF_VAR_*) and are stored in Secret Manager. ----
+variable "twilio_account_sid" {
+  type      = string
+  default   = ""
+  sensitive = true
+}
+
+variable "twilio_auth_token" {
+  type      = string
+  default   = ""
+  sensitive = true
+}
+
+variable "sendgrid_api_key" {
+  type      = string
+  default   = ""
+  sensitive = true
+}
+
+variable "sendgrid_webhook_public_key" {
+  type      = string
+  default   = ""
+  sensitive = true
+}

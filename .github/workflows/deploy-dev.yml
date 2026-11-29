@@ -1,0 +1,100 @@
+name: Deploy dev
+
+# On every merge to main: build both images, push them to Artifact Registry, run database
+# migrations, then roll out the worker, API, jobs and web. Skips itself until GitHub variables are set.
+on:
+  push:
+    branches: [main]
+    paths: ["apps/**", ".github/workflows/deploy-dev.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-dev
+  cancel-in-progress: false
+
+env:
+  PREFIX: retention-dev
+
+jobs:
+  test:
+    name: Tests before deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose run --rm --build test
+
+  deploy:
+    needs: test
+    if: ${{ vars.WIF_PROVIDER != '' && vars.CICD_SA != '' }}
+    runs-on: ubuntu-latest
+    environment: dev
+    timeout-minutes: 40
+    env:
+      PROJECT: ${{ vars.PROJECT_ID }}
+      REGION: ${{ vars.REGION }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.CICD_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Sign in to Artifact Registry
+        run: gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Image names
+        run: |
+          BASE="${REGION}-docker.pkg.dev/${PROJECT}/${PREFIX}-docker"
+          echo "API_IMAGE=${BASE}/api:${GITHUB_SHA}" >> "$GITHUB_ENV"
+          echo "WEB_IMAGE=${BASE}/web:${GITHUB_SHA}" >> "$GITHUB_ENV"
+
+      - name: Build and push API image
+        uses: docker/build-push-action@v6
+        with:
+          context: apps/api
+          target: base
+          push: true
+          tags: ${{ env.API_IMAGE }}
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,scope=api,mode=max
+
+      - name: Build and push web image
+        uses: docker/build-push-action@v6
+        with:
+          context: apps/web
+          push: true
+          tags: ${{ env.WEB_IMAGE }}
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,scope=web,mode=max
+
+      - name: Run database migrations
+        run: |
+          gcloud run jobs update "${PREFIX}-migrate" --region "$REGION" --project "$PROJECT" --image "$API_IMAGE" --quiet
+          gcloud run jobs execute "${PREFIX}-migrate" --region "$REGION" --project "$PROJECT" --wait
+
+      - name: Roll out worker, jobs, API and web
+        run: |
+          for svc in worker api; do
+            gcloud run services update "${PREFIX}-${svc}" --region "$REGION" --project "$PROJECT" --image "$API_IMAGE" --quiet
+          done
+          for job in sync rules; do
+            gcloud run jobs update "${PREFIX}-${job}" --region "$REGION" --project "$PROJECT" --image "$API_IMAGE" --quiet
+          done
+          gcloud run services update "${PREFIX}-web" --region "$REGION" --project "$PROJECT" --image "$WEB_IMAGE" --quiet
+
+      - name: Smoke test
+        run: |
+          API_URL=$(gcloud run services describe "${PREFIX}-api" --region "$REGION" --project "$PROJECT" --format='value(status.url)')
+          WEB_URL=$(gcloud run services describe "${PREFIX}-web" --region "$REGION" --project "$PROJECT" --format='value(status.url)')
+          curl --fail --silent --show-error --retry 5 --retry-delay 5 --retry-all-errors "${API_URL}/healthz"
+          echo
+          curl --fail --silent --show-error --retry 5 --retry-delay 5 --retry-all-errors -o /dev/null "${WEB_URL}/login"
+          echo "api and web are healthy: ${GITHUB_SHA}"

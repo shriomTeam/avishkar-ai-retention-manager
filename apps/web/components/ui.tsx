@@ -1,0 +1,114 @@
+"use client";
+import { useEffect, useRef, useState } from "react";
+
+export function Crumb({ items }: { items: string[] }) {
+  return (
+    <div className="crumb">
+      {items.map((t, i) => (
+        <span key={t}>
+          {i > 0 && <span className="crumb__sep">›</span>}
+          {t}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+export function Metric({ label, value, delta, down }: { label: string; value: string; delta?: string | null; down?: boolean }) {
+  return (
+    <div className="metric">
+      <div className="metric__label">{label}</div>
+      <div className="metric__value">{value}</div>
+      {delta ? <div className={`metric__delta${down ? " metric__delta--down" : ""}`}>{delta}</div> : null}
+    </div>
+  );
+}
+
+export function Chips<T extends string>({
+  items, value, onChange,
+}: { items: { key: T; label: string }[]; value: T; onChange: (k: T) => void }) {
+  return (
+    <div className="chips">
+      {items.map((c) => (
+        <button key={c.key} className={`chip${c.key === value ? " chip--active" : ""}`} onClick={() => onChange(c.key)}>
+          {c.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** A chip that opens a small menu, for the "By treatment ▾" style filters in the design. */
+export function MenuChip({
+  label, options, onPick, active,
+}: { label: string; options: { key: string; label: string }[]; onPick: (k: string) => void; active?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const close = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, []);
+  return (
+    <div className="menu-wrap" ref={ref}>
+      <button className={`chip${active ? " chip--active" : ""}`} onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open}>
+        {label} ▾
+      </button>
+      {open && (
+        <div className="menu" role="menu">
+          {options.map((o) => (
+            <button key={o.key} role="menuitem" onClick={() => { onPick(o.key); setOpen(false); }}>{o.label}</button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function Loading({ rows = 3, height = 160 }: { rows?: number; height?: number }) {
+  return (
+    <div className="notes" aria-busy="true" aria-label="Loading">
+      {Array.from({ length: rows }).map((_, i) => (
+        <div key={i} className="skeleton" style={{ height }} />
+      ))}
+    </div>
+  );
+}
+
+export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  return (
+    <div className="state state--error" role="alert">
+      <div className="state__title">Could not load this page</div>
+      <div>{message}</div>
+      {onRetry && <button className="table__btn" onClick={onRetry}>Try again</button>}
+    </div>
+  );
+}
+
+export function Empty({ title, text }: { title: string; text?: string }) {
+  return (
+    <div className="state">
+      <div className="state__title">{title}</div>
+      {text && <div>{text}</div>}
+    </div>
+  );
+}
+
+export function Modal({ title, sub, onClose, children }: { title: string; sub?: string; onClose: () => void; children: React.ReactNode }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
+        <h2>{title}</h2>
+        {sub && <div className="sub" style={{ marginBottom: 0 }}>{sub}</div>}
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export const pillClass = (t: string) => `risk-pill badge--${t}`;
