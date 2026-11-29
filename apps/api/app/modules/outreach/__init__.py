@@ -7,11 +7,12 @@ from app.modules.outreach.service import (
     record_inbound_sms,
     send_action,
     send_test_email,
+    send_test_sms,
     update_delivery,
 )
 from app.modules.outreach.status import email_summary, sms_summary
 
 __all__ = [
     "Message", "check_eligibility", "email_summary", "record_email_unsubscribe", "record_inbound_sms",
-    "send_action", "send_test_email", "sms_summary", "update_delivery",
+    "send_action", "send_test_email", "send_test_sms", "sms_summary", "update_delivery",
 ]

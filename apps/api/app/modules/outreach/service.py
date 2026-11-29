@@ -203,3 +203,12 @@ def send_test_email(tenant: Tenant, to: str) -> str:
             f"\n\n{es['from_name']}\n{es['postal_address'] or tenant.location}")
     provider.send(to, "Test email from Avishkar", body, es["from_name"], es["from_email"])
     return provider.name
+
+
+def send_test_sms(tenant: Tenant, to: str) -> str:
+    """Send one sample text from the clinic's sending number. Returns the provider name."""
+    if not tenant.sms_from_number:
+        raise ProviderError("This clinic has no sending number yet", permanent=True)
+    provider = get_sms_provider()
+    provider.send(to, f"Test message from {tenant.name}, sent with Avishkar. If you can read this, SMS sending works.", tenant.sms_from_number)
+    return provider.name

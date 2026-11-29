@@ -120,3 +120,31 @@ def buy_number(number: str, label: str) -> dict:
     except TwilioRestException as exc:
         raise NumberError(f"Twilio could not buy this number ({exc.code}). It may have been taken. Search again.") from exc
     return _prepare(n.sid, label)
+
+
+def _find(number: str):
+    found = _client().incoming_phone_numbers.list(phone_number=number, limit=1)
+    return found[0] if found else None
+
+
+def can_release(number: str) -> bool | None:
+    """Only numbers meant for clinics (same name rule as the pool) may be released from the app.
+    Other numbers, for example the main office line, are never touched. None when we cannot tell."""
+    try:
+        n = _find(number)
+    except (TwilioUnavailable, TwilioRestException):
+        return None
+    return bool(n and _in_pool(n.friendly_name))
+
+
+def release_number(number: str) -> None:
+    """Give the number back to Twilio. This cannot be undone: the number is gone and the monthly charge stops."""
+    try:
+        n = _find(number)
+        if n is None:
+            raise NumberError("This number is not in your Twilio account")
+        if not _in_pool(n.friendly_name):
+            raise NumberError("This number is not managed by the app. Release it in Twilio.")
+        n.delete()
+    except TwilioRestException as exc:
+        raise NumberError(f"Twilio could not release this number ({exc.code})") from exc

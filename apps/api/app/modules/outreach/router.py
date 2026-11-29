@@ -11,8 +11,9 @@ from app.core.db import get_db
 from app.core.security import Principal, current_principal, require_owner
 from app.modules import audit
 from app.modules.outreach import email_config, numbers
-from app.modules.outreach.service import send_test_email
-from app.modules.tenancy import get_tenant, get_tenant_by_sms_number, merge_settings, set_sms_number
+from app.modules.outreach.providers import ProviderError
+from app.modules.outreach.service import send_test_email, send_test_sms
+from app.modules.tenancy import get_tenant, get_tenant_by_sms_number, merge_settings, normalize_sms_number, set_sms_number
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["channels"])
@@ -49,7 +50,9 @@ def sms_status(p: Principal = Depends(current_principal), db: Session = Depends(
         "account": numbers.account_info() if live else None,
         # False means the saved number is not in the Twilio account, so every message would fail.
         "number_in_account": numbers.owns_number(tenant.sms_from_number) if live and tenant.sms_from_number else None,
+        "number_releasable": numbers.can_release(tenant.sms_from_number) if live and tenant.sms_from_number else None,
         "messaging_service": bool(get_settings().twilio_messaging_service_sid),
+        "test_number": (tenant.settings or {}).get("sms_test_number"),  # last number used for a test text
     }
 
 
@@ -103,6 +106,52 @@ def sms_buy(body: BuyNumber, p: Principal = Depends(require_owner), db: Session 
         log.error("bought number %s but could not save it", result["number"])
         raise HTTPException(500, f"The number {result['number']} was bought but could not be saved. Contact support.") from None
     return result
+
+
+class ReleaseBody(BaseModel):
+    confirm_release: bool = False
+
+
+@router.post("/sms/release")
+def sms_release(body: ReleaseBody, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+    """Give the clinic's number back to Twilio. It cannot be undone, so it needs an explicit confirmation."""
+    if not body.confirm_release:
+        raise HTTPException(400, "Confirm that the number will be given back to Twilio and cannot be recovered")
+    tenant = get_tenant(db, p.tenant_id)
+    number = tenant.sms_from_number
+    if not number:
+        raise HTTPException(409, "This clinic has no sending number")
+    _twilio_call(numbers.release_number, number)
+    set_sms_number(db, tenant, None)
+    audit.record(db, p.tenant_id, "sms_number_released", f"{p.email} released the number {number} to Twilio",
+                 actor_type="user", actor_id=p.email)
+    return {"released": number}
+
+
+class TestSms(BaseModel):
+    to: str | None = None  # empty: use the saved test number
+
+
+@router.post("/sms/test")
+def sms_test(body: TestSms, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+    """Send one sample text to a phone number the owner types (or the saved one). The number is then saved as the default."""
+    tenant = get_tenant(db, p.tenant_id)
+    if not tenant.sms_from_number:
+        raise HTTPException(409, "Set a sending number first")
+    try:
+        to = normalize_sms_number(body.to) or (tenant.settings or {}).get("sms_test_number")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    if not to:
+        raise HTTPException(400, "Enter the phone number to send the test text to")
+    try:
+        provider = send_test_sms(tenant, to)
+    except ProviderError as exc:  # for example a trial account, a number Twilio rejects, or a bad sender number
+        log.warning("test sms failed: %s", exc)
+        raise HTTPException(502, f"The text was not sent ({exc}). Check the number, and your Twilio account.") from None
+    merge_settings(db, tenant, {"sms_test_number": to})
+    audit.record(db, p.tenant_id, "sms_test_sent", f"{p.email} sent a test text to ***{to[-4:]}", actor_type="user", actor_id=p.email)
+    return {"sent_to": to, "provider": provider}
 
 
 # ---------------- Email (SendGrid) ----------------

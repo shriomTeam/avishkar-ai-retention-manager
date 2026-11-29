@@ -52,7 +52,10 @@ class TwilioSms:
 
         s = get_settings()
         self._client = Client(s.twilio_account_sid, s.twilio_auth_token)
-        self._callback = f"{s.public_base_url}/webhooks/twilio/status"
+        base = s.public_base_url.rstrip("/")
+        # Twilio rejects a callback address it cannot reach (error 21609), for example http://localhost. Send one only when public.
+        public = base.startswith("https://") and "localhost" not in base and "127.0.0.1" not in base
+        self._callback = f"{base}/webhooks/twilio/status" if public else None
 
     def send(self, to: str, body: str, from_number: str | None) -> str:
         from twilio.base.exceptions import TwilioRestException
@@ -60,7 +63,8 @@ class TwilioSms:
         if not from_number:
             raise ProviderError("Clinic has no SMS sender number", permanent=True)
         try:
-            m = self._client.messages.create(to=to, from_=from_number, body=body, status_callback=self._callback)
+            extra = {"status_callback": self._callback} if self._callback else {}
+            m = self._client.messages.create(to=to, from_=from_number, body=body, **extra)
         except TwilioRestException as exc:
             raise ProviderError(f"Twilio {exc.code}", permanent=exc.code in self.PERMANENT) from exc
         return m.sid
