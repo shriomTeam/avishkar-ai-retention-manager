@@ -91,10 +91,11 @@ jobs:
           gcloud run services update "${PREFIX}-web" --region "$REGION" --project "$PROJECT" --image "$WEB_IMAGE" --quiet
 
       - name: Smoke test
+        # Cloud Run reserves /healthz on run.app addresses and answers 404, so check a real API route instead.
         run: |
           API_URL=$(gcloud run services describe "${PREFIX}-api" --region "$REGION" --project "$PROJECT" --format='value(status.url)')
           WEB_URL=$(gcloud run services describe "${PREFIX}-web" --region "$REGION" --project "$PROJECT" --format='value(status.url)')
-          curl --fail --silent --show-error --retry 5 --retry-delay 5 --retry-all-errors "${API_URL}/healthz"
+          curl --fail --silent --show-error --retry 5 --retry-delay 5 --retry-all-errors "${API_URL}/api/auth/config"
           echo
           curl --fail --silent --show-error --retry 5 --retry-delay 5 --retry-all-errors -o /dev/null "${WEB_URL}/login"
           echo "api and web are healthy: ${GITHUB_SHA}"
