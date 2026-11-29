@@ -9,6 +9,7 @@ type S = {
   name: string; location: string; timezone: string; sms_from_number: string | null; hipaa_baa_signed_on: string | null;
   dormant_days: number; daily_new_actions_limit: number; today_digest_size: number; max_messages_per_patient_per_7d: number;
   booking_url: string; review_url: string; limits: Record<string, [number, number]>;
+  demo_mode: boolean; demo_phone: string; demo_email: string;
 };
 
 const ZONES = ["America/New_York", "America/Chicago", "America/Denver", "America/Phoenix", "America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu"];
@@ -41,7 +42,11 @@ export default function SettingsPage() {
     setBusy(true); setErr(null);
     try {
       const out = await api<S>("/settings", { method: "PUT", body: JSON.stringify({ ...f, sms_from_number: f.sms_from_number || null, hipaa_baa_signed_on: f.hipaa_baa_signed_on || null }) });
-      setF(out); toast("Settings saved. Rule changes apply at the next daily run."); await reload();
+      setF(out); await reload();
+      window.dispatchEvent(new Event("avishkar:me-changed"));  // update the demo-mode banner
+      toast(out.demo_mode !== data?.demo_mode
+        ? (out.demo_mode ? "Demo mode is on. Messages now go only to the demo contacts." : "Demo mode is off. Messages go to patients again.")
+        : "Settings saved. Rule changes apply at the next daily run.");
     } catch (x) { setErr(x instanceof Error ? x.message : "Could not save"); }
     setBusy(false);
   };
@@ -73,6 +78,27 @@ export default function SettingsPage() {
                 Text messages go out only between 9:00 and 21:00 in this time zone.
               </span>
             </label>
+
+            <div className={`demo-box${f.demo_mode ? " demo-box--on" : ""}`}>
+              <label className="demo-switch">
+                <input type="checkbox" role="switch" disabled={!isOwner} checked={f.demo_mode}
+                  onChange={(e) => set("demo_mode", e.target.checked)} aria-describedby="demo-help" />
+                <span className="demo-switch__track" aria-hidden="true"><span className="demo-switch__thumb" /></span>
+                <span className="demo-switch__label">Demo mode</span>
+              </label>
+              <p id="demo-help" className="demo-box__help">
+                For demos and testing. When on, <strong>every</strong> text and email goes to the demo contacts below instead of
+                the patient, starting with “[Demo · patient name]”. No patient is contacted. A text you send back from the demo
+                phone counts as that patient&apos;s reply.
+              </p>
+              {input("Demo phone (with country code)", "demo_phone", { placeholder: "+14805550100", inputMode: "tel", autoComplete: "tel" },
+                "Texts go here. Leave empty to block texts while demo mode is on.")}
+              {input("Demo email", "demo_email", { placeholder: "you@yourclinic.com", type: "email", autoComplete: "email" },
+                "Emails go here. Leave empty to block emails while demo mode is on.")}
+              {f.demo_mode && !f.demo_phone && !f.demo_email && (
+                <div className="form-error" role="alert">Add a demo phone or a demo email to turn demo mode on.</div>
+              )}
+            </div>
           </div>
 
           <div className="card">

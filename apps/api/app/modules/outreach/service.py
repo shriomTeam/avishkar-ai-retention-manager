@@ -14,7 +14,7 @@ from app.modules import actions, ai_agent, audit, patients
 from app.modules.outreach import email_config
 from app.modules.outreach.models import Message
 from app.modules.outreach.providers import ProviderError, get_email_provider, get_sms_provider
-from app.modules.tenancy import Tenant, get_tenant, get_tenant_by_sms_number, tenant_setting
+from app.modules.tenancy import Tenant, demo_mode, get_tenant, get_tenant_by_sms_number, tenant_setting
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +58,19 @@ def check_eligibility(db: Session, tenant: Tenant, patient, channel: str, now: d
     return None
 
 
+def destination(tenant: Tenant, patient, channel: str) -> tuple[str | None, str]:
+    """Where a message really goes, and a label to put in front of it.
+
+    Demo mode (per clinic, in Settings) sends every text and email to the clinic's demo contacts instead of
+    the patient. A missing demo contact means "do not send": never the real patient.
+    """
+    demo = demo_mode(tenant)
+    if not demo["enabled"]:
+        return (patient.phone if channel == "sms" else patient.email), ""
+    to = demo["phone"] if channel == "sms" else demo["email"]
+    return to, f"[Demo · {patient.full_name}] "
+
+
 def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) -> str:
     """Send one approved action. Safe to call twice. Returns a short result code.
 
@@ -77,7 +90,12 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
     if reason:
         actions.mark_blocked(db, action, reason)
         return f"blocked:{reason}"
-    if action.channel == "sms":
+    to, demo_label = destination(tenant, patient, action.channel)
+    if demo_mode(tenant)["enabled"] and not to:
+        reason = "demo_no_phone" if action.channel == "sms" else "demo_no_email"
+        actions.mark_blocked(db, action, reason)  # demo mode on but no demo contact: never fall back to the patient
+        return f"blocked:{reason}"
+    if action.channel == "sms" and not demo_label:  # quiet hours protect patients, not the demo phone
         later = _quiet_until(tenant, now)
         if later:
             actions.reschedule_send(db, action, later)
@@ -91,7 +109,8 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
         actions.mark_sent(db, action)
         return "noop"
     provider = get_sms_provider() if action.channel == "sms" else get_email_provider()
-    body = action.draft_body or ""
+    body = demo_label + (action.draft_body or "")
+    subject = demo_label + (action.draft_subject or f"A note from {tenant.name}")
     if action.channel == "sms":
         body += SMS_FOOTER
     else:
@@ -99,16 +118,17 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
         body += f"\n\n{es['from_name']}\n{es['postal_address'] or tenant.location}"
     if msg is None:
         msg = Message(tenant_id=tenant.id, patient_id=patient.id, action_id=action.id, channel=action.channel,
-                      direction="out", body=body, subject=action.draft_subject, provider=provider.name,
+                      direction="out", body=body, subject=subject if action.channel == "email" else None,
+                      provider=provider.name,
                       status="queued", idempotency_key=key)
         db.add(msg)
     db.commit()  # save 'queued' before the call
 
     try:
         if action.channel == "sms":
-            pid = provider.send(patient.phone, body, tenant.sms_from_number)
+            pid = provider.send(to, body, tenant.sms_from_number)
         else:
-            pid = provider.send(patient.email, action.draft_subject or f"A note from {tenant.name}", body,
+            pid = provider.send(to, subject, body,
                                 es["from_name"], es["from_email"])
     except ProviderError as exc:
         if not exc.permanent:
@@ -119,7 +139,8 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
 
     msg.status, msg.provider_message_id, msg.updated_at = "sent", pid, now
     actions.mark_sent(db, action)
-    audit.record(db, tenant.id, "message_sent", f"{patient.full_name} - {action.channel.upper()} sent",
+    audit.record(db, tenant.id, "message_sent",
+                 f"{patient.full_name} - {action.channel.upper()} sent" + (" to the demo contact (demo mode)" if demo_label else ""),
                  status="sent", actor_type="system", patient_id=patient.id, action_id=action.id,
                  meta={"provider": provider.name})
     return "sent"
@@ -145,6 +166,12 @@ def record_inbound_sms(db: Session, to_number: str, from_number: str, body: str,
     if db.scalar(select(Message.id).where(Message.provider_message_id == provider_message_id)):
         return "duplicate"
     patient = patients.find_patient_by_phone(db, tenant.id, from_number)
+    demo = demo_mode(tenant)
+    if demo["enabled"] and demo["phone"] and from_number == demo["phone"]:
+        # Demo mode: a text from the demo phone is the reply of the patient we last texted there.
+        last = db.scalar(select(Message).where(Message.tenant_id == tenant.id, Message.channel == "sms",
+                                               Message.direction == "out").order_by(Message.created_at.desc()).limit(1))
+        patient = patients.get_patient(db, tenant.id, last.patient_id) if last else patient
     if patient is None:
         return "unknown_patient"
     msg = Message(tenant_id=tenant.id, patient_id=patient.id, channel="sms", direction="in", body=body[:2000],
@@ -179,7 +206,10 @@ def _send_help(db: Session, tenant: Tenant, patient) -> None:
     text = HELP_TEXT.format(clinic=tenant.name)
     try:
         provider = get_sms_provider()
-        pid = provider.send(patient.phone, text, tenant.sms_from_number)
+        to, label = destination(tenant, patient, "sms")
+        if not to:
+            raise ProviderError("demo mode is on but there is no demo phone", permanent=True)
+        pid = provider.send(to, label + text, tenant.sms_from_number)
         status, name = "sent", provider.name
     except ProviderError as exc:
         log.warning("help reply failed: %s", exc)

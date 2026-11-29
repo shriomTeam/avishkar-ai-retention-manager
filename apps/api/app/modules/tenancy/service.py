@@ -100,10 +100,19 @@ RULE_SETTINGS = {
 }
 
 
+def demo_mode(tenant: Tenant) -> dict:
+    """Demo / test mode: every text and email goes to these contacts instead of the patient."""
+    st = tenant.settings or {}
+    return {"enabled": bool(st.get("demo_mode")), "phone": st.get("demo_phone") or None,
+            "email": st.get("demo_email") or None}
+
+
 def read_settings(tenant: Tenant) -> dict:
     out = {k: int(tenant_setting(tenant, k)) for k in RULE_SETTINGS}
     out["booking_url"] = tenant_setting(tenant, "booking_url") or ""
     out["review_url"] = tenant_setting(tenant, "review_url") or ""
+    d = demo_mode(tenant)
+    out.update(demo_mode=d["enabled"], demo_phone=d["phone"] or "", demo_email=d["email"] or "")
     return out
 
 

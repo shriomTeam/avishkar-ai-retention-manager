@@ -32,7 +32,13 @@ const initials = (s: string) => s.split(/\s+/).filter(Boolean).slice(0, 2).map((
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { data: me, error } = useApi<Me>("/me");
+  const { data: me, error, reload: reloadMe } = useApi<Me>("/me");
+  // Settings fires this after saving, so the demo-mode banner appears or disappears at once.
+  useEffect(() => {
+    const on = () => void reloadMe();
+    window.addEventListener("avishkar:me-changed", on);
+    return () => window.removeEventListener("avishkar:me-changed", on);
+  }, [reloadMe]);
   const [open, setOpen] = useState(false);
 
   useEffect(() => setOpen(false), [pathname]);
@@ -86,7 +92,16 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
             </button>
           </div>
         </aside>
-        <main className="main">{children}</main>
+        <main className="main">
+          {me.tenant.demo?.enabled && (
+            <div className="demo-banner" role="status">
+              <strong>Demo mode is on.</strong> Every text goes to {me.tenant.demo.phone ?? "nobody (no demo phone, texts are blocked)"} and
+              every email to {me.tenant.demo.email ?? "nobody (no demo email, emails are blocked)"}. No patient is contacted.
+              {" "}<Link href="/settings">Change in Settings</Link>
+            </div>
+          )}
+          {children}
+        </main>
       </div>
     </MeCtx.Provider>
   );

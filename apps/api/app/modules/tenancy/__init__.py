@@ -7,6 +7,7 @@ from app.modules.tenancy.service import (
     add_user,
     change_role,
     create_tenant_with_owner,
+    demo_mode,
     get_tenant,
     get_tenant_by_sms_number,
     list_tenants,
@@ -22,6 +23,6 @@ from app.modules.tenancy.service import (
 )
 
 __all__ = [
-    "RULE_SETTINGS", "TeamError", "Tenant", "User", "add_user", "change_role", "read_settings", "remove_user", "update_settings", "normalize_sms_number", "validate_timezone", "create_tenant_with_owner", "get_tenant",
+    "RULE_SETTINGS", "TeamError", "demo_mode", "Tenant", "User", "add_user", "change_role", "read_settings", "remove_user", "update_settings", "normalize_sms_number", "validate_timezone", "create_tenant_with_owner", "get_tenant",
     "get_tenant_by_sms_number", "list_tenants", "list_users", "tenant_setting", "merge_settings", "set_sms_number",
 ]

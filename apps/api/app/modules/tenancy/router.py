@@ -96,7 +96,8 @@ def me(p: Principal = Depends(current_principal), db: Session = Depends(get_db))
     u = service.get_user_by_email(db, p.email)
     return {
         "user": {"id": str(p.user_id), "email": p.email, "name": u.name if u else "", "role": p.role},
-        "tenant": {"id": str(t.id), "name": t.name, "location": t.location, "timezone": t.timezone},
+        "tenant": {"id": str(t.id), "name": t.name, "location": t.location, "timezone": t.timezone,
+                   "demo": service.demo_mode(t)},  # the app shows a banner while demo mode is on
     }
 
 
@@ -160,6 +161,27 @@ class SettingsBody(BaseModel):
     max_messages_per_patient_per_7d: int = Field(ge=1, le=5)
     booking_url: str = Field(default="", max_length=300)
     review_url: str = Field(default="", max_length=300)
+    # Demo / test mode. None = leave as it is.
+    demo_mode: bool | None = None
+    demo_phone: str | None = Field(default=None, max_length=20)
+    demo_email: str | None = Field(default=None, max_length=320)
+
+    @field_validator("demo_phone")
+    @classmethod
+    def _demo_phone(cls, v: str | None) -> str | None:
+        return None if v is None else (service.normalize_sms_number(v) or "")
+
+    @field_validator("demo_email")
+    @classmethod
+    def _demo_email(cls, v: str | None) -> str | None:
+        if v is None or not v.strip():
+            return None if v is None else ""
+        from email_validator import EmailNotValidError, validate_email
+
+        try:
+            return validate_email(v.strip(), check_deliverability=False).normalized
+        except EmailNotValidError:
+            raise ValueError("Enter a valid demo email address") from None
 
     @field_validator("timezone")
     @classmethod
@@ -200,6 +222,12 @@ def put_settings(body: SettingsBody, p: Principal = Depends(require_owner), db: 
     tenant = service.get_tenant(db, p.tenant_id)
     baa = datetime.combine(body.hipaa_baa_signed_on, datetime.min.time(), tzinfo=timezone.utc) if body.hipaa_baa_signed_on else None
     rules = {k: getattr(body, k) for k in service.RULE_SETTINGS} | {"booking_url": body.booking_url, "review_url": body.review_url}
+    if body.demo_mode is not None:
+        phone = body.demo_phone if body.demo_phone is not None else (tenant.settings or {}).get("demo_phone", "")
+        email = body.demo_email if body.demo_email is not None else (tenant.settings or {}).get("demo_email", "")
+        if body.demo_mode and not (phone or email):
+            raise HTTPException(422, "Demo mode needs a demo phone or a demo email")
+        rules |= {"demo_mode": body.demo_mode, "demo_phone": phone or "", "demo_email": email or ""}
     try:
         with db.begin_nested():
             changed = service.update_settings(
