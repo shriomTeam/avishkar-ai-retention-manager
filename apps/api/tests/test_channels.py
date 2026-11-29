@@ -245,3 +245,46 @@ def test_a_number_not_named_for_clinics_is_never_released(client, twilio, tenant
     assert client.get("/api/sms").json()["number_releasable"] is False
     r = client.post("/api/sms/release", json={"confirm_release": True})
     assert r.status_code == 400 and twilio.released == [] and tenant.sms_from_number == "+16025550999"
+
+
+# ---------------- auto-reply switch ----------------
+
+def test_auto_reply_is_off_by_default_and_only_the_owner_changes_it(client, tenant, db):
+    assert client.get("/api/sms").json()["auto_reply"] is False
+    assert client.put("/api/sms/auto-reply", json={"enabled": True}).json() == {"auto_reply": True}
+    assert client.get("/api/sms").json()["auto_reply"] is True
+    assert client.put("/api/sms/auto-reply", json={"enabled": False}).json() == {"auto_reply": False}
+    from sqlalchemy import select
+
+    from app.modules.audit import AuditEvent
+
+    events = [e.summary for e in db.scalars(select(AuditEvent).where(AuditEvent.tenant_id == tenant.id))]
+    assert any("turned SMS auto-reply on" in e for e in events) and any("turned SMS auto-reply off" in e for e in events)
+
+
+# ---------------- incoming webhook on the number ----------------
+
+def _recording_twilio(monkeypatch, public_base_url, messaging_service=""):
+    from app.core.config import get_settings
+
+    calls = {}
+    numbers_api = lambda sid: SimpleNamespace(update=lambda **kw: calls.update(kw) or SimpleNamespace(sid=sid, phone_number="+16025551234"))  # noqa: E731
+    fake = SimpleNamespace(incoming_phone_numbers=numbers_api)
+    monkeypatch.setattr(numbers, "enabled", lambda: True)
+    monkeypatch.setattr(numbers, "_client", lambda: fake)
+    monkeypatch.setattr(get_settings(), "public_base_url", public_base_url)
+    monkeypatch.setattr(get_settings(), "twilio_messaging_service_sid", messaging_service)
+    return calls
+
+
+def test_a_number_the_app_takes_or_buys_gets_the_incoming_webhook(monkeypatch):
+    calls = _recording_twilio(monkeypatch, "https://api.example.com/")
+    result = numbers._prepare("PN" + "a" * 32, "Test Clinic")
+    assert calls["sms_url"] == "https://api.example.com/webhooks/twilio/sms" and calls["sms_method"] == "POST"
+    assert result["webhook"] is True
+
+
+def test_no_webhook_is_set_without_a_public_https_address(monkeypatch):
+    calls = _recording_twilio(monkeypatch, "http://localhost:8000")
+    result = numbers._prepare("PN" + "a" * 32, "Test Clinic")
+    assert "sms_url" not in calls and result["webhook"] is False

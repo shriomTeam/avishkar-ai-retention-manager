@@ -8,7 +8,7 @@ const fail = (e: unknown, fallback: string) => (e instanceof Error ? e.message :
 
 /* ---------------------------------------------------------------- SMS (Twilio) */
 
-type SmsStatus = { number_releasable: boolean | null; test_number: string | null; mode: "twilio" | "mock"; number: string | null; number_in_account: boolean | null; account: { status: string; type: string } | null; messaging_service: boolean };
+type SmsStatus = { auto_reply: boolean; number_releasable: boolean | null; test_number: string | null; mode: "twilio" | "mock"; number: string | null; number_in_account: boolean | null; account: { status: string; type: string } | null; messaging_service: boolean };
 type Pool = { numbers: { sid: string; number: string; label: string }[] };
 type Found = { numbers: { number: string; locality: string | null; region: string | null }[]; monthly_price: number | null };
 
@@ -46,6 +46,8 @@ export function SmsModal({ owner, onClose, onDone }: { owner: boolean; onClose: 
           )}
           {data.mode === "twilio" && !owner && <p style={{ fontSize: 13, color: "var(--av-text-muted)" }}>Only an owner can change the number.</p>}
 
+          <AutoReply on={data.auto_reply} owner={owner} onDone={done} setErr={setErr} />
+
           {owner && data.number && <TestText key={data.test_number ?? ""} saved={data.test_number} live={data.mode === "twilio"} setErr={setErr} />}
 
           {data.mode === "twilio" && owner && (
@@ -63,6 +65,46 @@ export function SmsModal({ owner, onClose, onDone }: { owner: boolean; onClose: 
       )}
       <div className="modal__actions"><button className="conn__btn" onClick={onClose}>Close</button></div>
     </Modal>
+  );
+}
+
+function AutoReply({ on, owner, onDone, setErr }: { on: boolean; owner: boolean; onDone: (m: string) => void; setErr: (m: string | null) => void }) {
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const set = async (enabled: boolean) => {
+    setBusy(true); setErr(null);
+    try { await api("/sms/auto-reply", { method: "PUT", body: JSON.stringify({ enabled }) }); setConfirm(false); onDone(enabled ? "Auto-reply is on." : "Auto-reply is off."); }
+    catch (e) { setErr(fail(e, "Could not change auto-reply")); }
+    setBusy(false);
+  };
+  return (
+    <div style={{ marginTop: 16 }}>
+      <div className="table__sub" style={{ marginBottom: 6 }}>Replies from patients</div>
+      <div role="radiogroup" aria-label="Auto-reply" style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
+        <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 14 }}>
+          <input type="radio" name="auto-reply" checked={!on} disabled={!owner || busy} onChange={() => { if (on) set(false); }} /> Auto-reply off
+        </label>
+        <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 14 }}>
+          <input type="radio" name="auto-reply" checked={on} disabled={!owner || busy} onChange={() => { if (!on) setConfirm(true); }} /> Auto-reply on
+        </label>
+      </div>
+      <p className="table__sub" style={{ textTransform: "none", letterSpacing: 0, marginTop: 6 }}>
+        {on
+          ? "The AI answers simple booking questions at once, without your approval. Complaints, health, price and unclear messages always go to your team."
+          : "The AI writes a draft reply. Your team approves it on the Today page before it is sent."}
+        {!owner && " Only an owner can change this."}
+      </p>
+      {confirm && (
+        <div className="state" style={{ marginTop: 12, textAlign: "left" }} role="alertdialog" aria-label="Confirm auto-reply">
+          <div className="state__title">Turn on auto-reply?</div>
+          <div>The AI will message patients without your approval. It never answers complaints, health questions or prices. It replies at most 3 times a day to one patient. STOP is always honored. Every auto-reply is in the Audit log.</div>
+          <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+            <button className="conn__btn" disabled={busy} onClick={() => setConfirm(false)}>Cancel</button>
+            <button className="conn__btn conn__btn--primary" disabled={busy} onClick={() => set(true)}>{busy ? "Saving…" : "Turn on"}</button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 

@@ -12,7 +12,7 @@ from app.core.security import Principal, current_principal, require_owner
 from app.modules import audit
 from app.modules.outreach import email_config, numbers
 from app.modules.outreach.providers import ProviderError
-from app.modules.outreach.service import send_test_email, send_test_sms
+from app.modules.outreach.service import auto_reply_enabled, send_test_email, send_test_sms
 from app.modules.tenancy import get_tenant, get_tenant_by_sms_number, merge_settings, normalize_sms_number, set_sms_number
 
 log = logging.getLogger(__name__)
@@ -52,6 +52,7 @@ def sms_status(p: Principal = Depends(current_principal), db: Session = Depends(
         "number_in_account": numbers.owns_number(tenant.sms_from_number) if live and tenant.sms_from_number else None,
         "number_releasable": numbers.can_release(tenant.sms_from_number) if live and tenant.sms_from_number else None,
         "messaging_service": bool(get_settings().twilio_messaging_service_sid),
+        "auto_reply": auto_reply_enabled(tenant),
         "test_number": (tenant.settings or {}).get("sms_test_number"),  # last number used for a test text
     }
 
@@ -106,6 +107,21 @@ def sms_buy(body: BuyNumber, p: Principal = Depends(require_owner), db: Session 
         log.error("bought number %s but could not save it", result["number"])
         raise HTTPException(500, f"The number {result['number']} was bought but could not be saved. Contact support.") from None
     return result
+
+
+class AutoReplyBody(BaseModel):
+    enabled: bool
+
+
+@router.put("/sms/auto-reply")
+def sms_auto_reply(body: AutoReplyBody, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+    """Turn the AI auto-reply on or off for this clinic. Off is the default."""
+    tenant = get_tenant(db, p.tenant_id)
+    if merge_settings(db, tenant, {"sms_auto_reply": body.enabled}):
+        audit.record(db, p.tenant_id, "settings_changed",
+                     f"{p.email} turned SMS auto-reply {'on' if body.enabled else 'off'}",
+                     actor_type="user", actor_id=p.email, meta={"fields": ["sms_auto_reply"]})
+    return {"auto_reply": auto_reply_enabled(tenant)}
 
 
 class ReleaseBody(BaseModel):

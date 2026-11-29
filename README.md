@@ -129,7 +129,7 @@ See `infra/README.md`. Short version: Terraform builds the cloud resources, a me
 
 ## Things you must know
 
-**Verified here:** sync from a mock Zenoti, rules, Gemini drafts on Vertex AI with ADC, approve, send (mock), audit, replies and STOP, attribution, the UI on desktop and mobile widths, 66 tests, Terraform `validate`.
+**Verified here:** sync from a mock Zenoti, rules, Gemini drafts on Vertex AI with ADC, approve, send (mock), audit, replies and STOP, attribution, the UI on desktop and mobile widths, 81 tests, Terraform `validate`.
 
 **Not verified:** anything in the real cloud (no `plan` or `apply` was run), real Zenoti, real Twilio and SendGrid, real Google sign-in.
 

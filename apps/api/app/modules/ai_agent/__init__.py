@@ -1,5 +1,5 @@
-"""AI agent module: drafts, sentiment and reply classification with Gemini (Vertex AI)."""
+"""AI agent module: drafts, sentiment, reply classification and reply drafts with Gemini (Vertex AI)."""
 
-from app.modules.ai_agent.service import ReplyAnalysis, analyze_action, classify_reply
+from app.modules.ai_agent.service import ReplyAnalysis, ReplyDraft, analyze_action, classify_reply, draft_reply, keyword_intent
 
-__all__ = ["ReplyAnalysis", "analyze_action", "classify_reply"]
+__all__ = ["ReplyAnalysis", "ReplyDraft", "analyze_action", "classify_reply", "draft_reply", "keyword_intent"]
