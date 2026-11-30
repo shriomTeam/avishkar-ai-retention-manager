@@ -6,7 +6,7 @@ import { MeCtx, type Me } from "@/components/me";
 import { post, useApi } from "@/lib/api";
 
 const NAV: { label?: string; items: { href: string; icon: string; text: string }[] }[] = [
-  { label: "Daily", items: [{ href: "/", icon: "ti-sun", text: "Today" }] },
+  { label: "Daily", items: [{ href: "/", icon: "ti-sun", text: "Today" }, { href: "/conversations", icon: "ti-messages", text: "Conversations" }] },
   {
     label: "Intelligence",
     items: [

@@ -23,7 +23,7 @@ def record(
     event_type: str,
     summary: str,
     *,
-    status: str = "queued",
+    status: str = "done",  # sent | queued | escalated | replied | done. "queued" only when something is still waiting
     actor_type: str = "system",
     actor_id: str | None = None,
     patient_id: uuid.UUID | None = None,

@@ -15,3 +15,14 @@ def test_zenoti_status_enum_mapping():
 
 def test_zenoti_ignores_block_out_times():
     assert appointment_dto({"appointment_id": "x", "start_time_utc": "2026-01-01T10:00:00", "guest": {}}) is None
+
+
+def test_audit_events_are_done_unless_something_is_still_waiting(db, tenant, make_patient):
+    from app.modules import actions, audit
+
+    assert audit.record(db, tenant.id, "login", "someone signed in").status == "done"  # not "queued"
+    a = actions.create_action(db, make_patient(), "reactivation", source="manual")
+    from sqlalchemy import select
+
+    created = db.scalar(select(audit.AuditEvent).where(audit.AuditEvent.action_id == a.id, audit.AuditEvent.event_type == "action_created"))
+    assert created.status == "queued"  # a suggested action is waiting for a person

@@ -100,7 +100,7 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
         if later:
             actions.reschedule_send(db, action, later)
             audit.record(db, tenant.id, "rescheduled", f"{patient.full_name} - SMS held for quiet hours",
-                         patient_id=patient.id, action_id=action.id)
+                         status="queued", patient_id=patient.id, action_id=action.id)
             return "rescheduled"
 
     key = f"action-{action.id}-{action.channel}"

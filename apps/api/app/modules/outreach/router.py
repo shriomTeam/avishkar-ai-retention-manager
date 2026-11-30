@@ -10,7 +10,7 @@ from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.security import Principal, current_principal, require_owner
 from app.modules import audit
-from app.modules.outreach import email_config, numbers
+from app.modules.outreach import conversations, email_config, numbers
 from app.modules.outreach.providers import ProviderError
 from app.modules.outreach.service import auto_reply_enabled, send_test_email, send_test_sms
 from app.modules.tenancy import (
@@ -23,6 +23,7 @@ from app.modules.tenancy import (
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["channels"])
+router.include_router(conversations.router)
 
 
 def _twilio_call(fn, *args):

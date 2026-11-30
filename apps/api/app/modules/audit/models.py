@@ -19,8 +19,8 @@ class AuditEvent(Base):
     actor_type: Mapped[str] = mapped_column(String(16))  # user | system | patient
     actor_id: Mapped[str | None] = mapped_column(String(64))
     event_type: Mapped[str] = mapped_column(String(48), index=True)
-    # UI status chip: sent | queued | escalated | replied
-    status: Mapped[str] = mapped_column(String(16), default="queued")
+    # UI status chip: sent | queued | escalated | replied | done
+    status: Mapped[str] = mapped_column(String(16), default="done")
     summary: Mapped[str] = mapped_column(Text)
     patient_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
     action_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)

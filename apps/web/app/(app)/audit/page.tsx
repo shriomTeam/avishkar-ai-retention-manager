@@ -5,7 +5,10 @@ import { Crumb, Empty, ErrorState, Loading, MenuChip } from "@/components/ui";
 
 type Ev = { id: number; ts: string; summary: string; status: string; event_type: string; actor: string };
 type Group = "all" | "approvals" | "sent" | "replies" | "escalations";
-const LABEL: Record<string, string> = { sent: "Sent", queued: "Queued", escalated: "Escalated", replied: "Replied" };
+const LABEL: Record<string, string> = { sent: "Sent", queued: "Queued", escalated: "Escalated", replied: "Replied", done: "Done" };
+// Events saved before the "done" status existed carry "queued". Only these event types are really waiting.
+const WAITING = ["action_created", "ai_draft", "rescheduled"];
+const shown = (l: { status: string; event_type: string }) => (l.status === "queued" && !WAITING.includes(l.event_type) ? "done" : l.status);
 
 function when(iso: string) {
   const d = new Date(iso), now = new Date();
@@ -48,7 +51,7 @@ export default function AuditPage() {
               <div className="log__row" key={l.id}>
                 <div className="log__time">{when(l.ts)}</div>
                 <div>{l.summary}</div>
-                <div><span className={`log__status log__status--${l.status}`}>{LABEL[l.status] ?? l.status}</span></div>
+                <div><span className={`log__status log__status--${shown(l)}`}>{LABEL[shown(l)] ?? shown(l)}</span></div>
                 <div style={{ fontSize: 12, color: "var(--av-text-muted)", textAlign: "right" }}>{l.actor}</div>
               </div>
             ))}

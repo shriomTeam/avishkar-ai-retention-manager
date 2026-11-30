@@ -71,7 +71,7 @@ def create_action(db: Session, patient: Patient, kind: str, *, source: str = "ru
     except IntegrityError:
         return None  # an open action of this kind already exists
     audit.record(db, patient.tenant_id, "action_created", f"{patient.full_name} - {KIND_LABELS.get(kind, kind)} suggested",
-                 patient_id=patient.id, action_id=a.id, meta={"source": source})
+                 status="queued", patient_id=patient.id, action_id=a.id, meta={"source": source})
     return a
 
 
@@ -277,7 +277,7 @@ def apply_draft(db: Session, action: Action, *, action_text: str, body: str | No
     if channel in ("sms", "email", "call"):
         action.channel = channel
     action.status = "awaiting_approval"
-    audit.record(db, action.tenant_id, "ai_draft", "AI draft ready for review", patient_id=action.patient_id,
+    audit.record(db, action.tenant_id, "ai_draft", "AI draft ready for review", status="queued", patient_id=action.patient_id,
                  action_id=action.id, meta={"model": model, "fallback": fallback})
 
 
