@@ -119,7 +119,7 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
       </div>
       {data.auto_reply && !data.pending.some((d) => !d.can_send) ? (
         <div className="conv__hint conv__hint--auto" role="status">
-          <i className="ti ti-sparkles" /> Auto-reply is on. The AI agent answers this patient's texts by itself, so there is no message box.
+          <i className="ti ti-sparkles" /> Auto-reply is on. The AI agent answers this patient&apos;s texts by itself, so there is no message box.
           {" "}<Link href="/settings/connections">Turn it off in Settings › Connections</Link> to write your own texts and approve drafts.
         </div>
       ) : (
@@ -199,7 +199,7 @@ function Composer({ patientId, name, blocked, humanNeeded, onSent }: { patientId
         <button type="submit" className="table__btn" disabled={blocked || busy || !text.trim()}>{busy ? "Sending…" : "Send"}</button>
       </div>
       {err && <div className="form-error" role="alert">{err}</div>}
-      <div className="draft__help">Goes out now as a text. Sending your own text closes any AI draft or "needs a person" card for this patient. Texts go out only between 9:00 and 21:00 clinic time.</div>
+      <div className="draft__help">Goes out now as a text. Sending your own text closes any AI draft or &ldquo;needs a person&rdquo; card for this patient. Texts go out only between 9:00 and 21:00 clinic time.</div>
     </form>
   );
 }
