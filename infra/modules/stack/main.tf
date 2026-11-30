@@ -12,7 +12,9 @@ locals {
   # Predictable Cloud Run URLs. Using them avoids a loop between services that need each other's address.
   api_public_url = "https://${local.api_name}-${var.project_number}.${var.region}.run.app"
   web_public_url = "https://${local.web_name}-${var.project_number}.${var.region}.run.app"
-  allowed_origin = join(",", concat([local.web_public_url], var.extra_allowed_origins))
+  # The worker also adds tasks (held texts, the reply agent), so it needs its own address. A predictable URL avoids a loop.
+  worker_public_url = "https://${local.worker_name}-${var.project_number}.${var.region}.run.app"
+  allowed_origin    = join(",", concat([local.web_public_url], var.extra_allowed_origins))
 
   labels = merge({ app = "retention-manager", env = var.env, managed_by = "terraform" }, var.labels)
 
@@ -167,18 +169,20 @@ module "worker" {
   env = {
     APP_MODE = "worker"
     ENV      = var.env
-    # The worker needs only what it uses. WORKER_URL would make it depend on itself.
-    GCP_PROJECT          = var.project_id
-    GEMINI_MODEL         = var.gemini_model
-    GEMINI_LOCATION      = var.gemini_location
-    QUEUE_BACKEND        = "cloudtasks"
-    CLOUD_TASKS_LOCATION = var.region
-    QUEUE_OUTREACH       = "${local.prefix}-outreach"
-    QUEUE_AI             = "${local.prefix}-ai"
-    SMS_PROVIDER         = var.sms_provider
-    EMAIL_PROVIDER       = var.email_provider
-    SENDGRID_FROM_EMAIL  = var.sendgrid_from_email
-    PUBLIC_BASE_URL      = local.api_public_url
+    # The worker adds Cloud Tasks tasks too (outbox sweep, held texts, the reply agent). It uses its predictable URL.
+    WORKER_URL            = local.worker_public_url
+    TASKS_SERVICE_ACCOUNT = module.service_accounts.emails["tasks"]
+    GCP_PROJECT           = var.project_id
+    GEMINI_MODEL          = var.gemini_model
+    GEMINI_LOCATION       = var.gemini_location
+    QUEUE_BACKEND         = "cloudtasks"
+    CLOUD_TASKS_LOCATION  = var.region
+    QUEUE_OUTREACH        = "${local.prefix}-outreach"
+    QUEUE_AI              = "${local.prefix}-ai"
+    SMS_PROVIDER          = var.sms_provider
+    EMAIL_PROVIDER        = var.email_provider
+    SENDGRID_FROM_EMAIL   = var.sendgrid_from_email
+    PUBLIC_BASE_URL       = local.api_public_url
   }
   secret_env = local.secret_env_all
   depends_on = [google_project_service.apis, google_secret_manager_secret_iam_member.runtime]
