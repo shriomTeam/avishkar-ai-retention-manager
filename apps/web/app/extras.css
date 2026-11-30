@@ -272,3 +272,10 @@ a.nav__item { text-decoration: none; }
 .tabs--more-right { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent); }
 .tabs--more-left { -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(to left, #000 calc(100% - 48px), transparent); }
 .tabs--more-left.tabs--more-right { -webkit-mask-image: linear-gradient(to right, transparent, #000 48px, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(to right, transparent, #000 48px, #000 calc(100% - 48px), transparent); }
+
+/* Conversations: staff message box */
+.composer { border-top: 1px solid var(--av-border); padding: 10px 12px; }
+.composer__row { display: flex; gap: 8px; align-items: flex-end; }
+.composer__input { flex: 1; min-width: 0; resize: vertical; }
+.conv__hint--auto i { margin-right: 4px; }
+.conv__chan { font-size: 14px; vertical-align: -2px; opacity: .8; }

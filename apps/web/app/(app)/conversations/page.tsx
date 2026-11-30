@@ -9,10 +9,16 @@ type Row = { patient_id: string; name: string; channel: string; direction: "in" 
 type Msg = { id: string; direction: "in" | "out"; channel: string; subject: string | null; text: string; at: string; status: string; error: string | null; sender: string };
 type Pending = { id: string; kind: string; channel: string; context: string; draft: string; can_send: boolean };
 type Thread = {
-  patient: { id: string; name: string; phone: string | null; sms_opt_in: boolean; sms_opted_out: boolean };
+  patient: { id: string; name: string; phone: string | null; email: string | null; sms_opt_in: boolean; sms_opted_out: boolean };
   auto_reply: boolean; waiting: number; messages: Msg[]; pending: Pending[];
 };
 type Filter = "all" | "needs_reply";
+
+// One icon per channel, so you can see at once whether a message came by text or by email.
+function ChannelIcon({ channel }: { channel: string }) {
+  const email = channel === "email";
+  return <i className={`ti ${email ? "ti-mail" : "ti-device-mobile"} conv__chan`} title={email ? "Email" : "Text message"} aria-label={email ? "Email" : "Text message"} />;
+}
 
 function when(iso: string) {
   const d = new Date(iso), now = new Date();
@@ -57,7 +63,7 @@ export default function ConversationsPage() {
               <button key={r.patient_id} role="listitem" className={`conv__item${r.patient_id === active ? " conv__item--active" : ""}`}
                 onClick={() => { setSel(r.patient_id); setMobileThread(true); }}>
                 <span className="conv__top"><span className="conv__name">{r.name}</span><span className="conv__time">{when(r.at)}</span></span>
-                <span className="conv__preview">{r.direction === "out" ? "You: " : ""}{r.preview}</span>
+                <span className="conv__preview"><ChannelIcon channel={r.channel} /> {r.direction === "out" ? "You: " : ""}{r.preview}</span>
                 <span className={`conv__state conv__state--${r.state}`}>{r.state_label}</span>
               </button>
             ))}
@@ -82,13 +88,18 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
   if (error) return <div className="conv__thread"><ErrorState message={error} onRetry={reload} /></div>;
   if (!data) return <div className="conv__thread"><Loading rows={3} height={56} /></div>;
   const { patient } = data;
+  const viaEmail = data.messages[data.messages.length - 1]?.channel === "email";  // the newest message decides which address to show
   return (
     <div className="conv__thread">
       <div className="conv__head">
         <button className="table__btn table__btn--ghost conv__back" onClick={onBack}><i className="ti ti-arrow-left" /> Back</button>
         <div>
           <div className="conv__title">{patient.name}</div>
-          <div className="conv__meta">{patient.phone ?? "No phone"}{patient.sms_opted_out ? " · Opted out of texts" : ""}</div>
+          <div className="conv__meta">
+            <ChannelIcon channel={viaEmail ? "email" : "sms"} />{" "}
+            {viaEmail ? (patient.email ?? "No email") : (patient.phone ?? "No phone")}
+            {!viaEmail && patient.sms_opted_out ? " · Opted out of texts" : ""}
+          </div>
         </div>
         <span className={`conv__auto conv__auto--${data.auto_reply ? "on" : "off"}`}>Auto-reply {data.auto_reply ? "on" : "off"}</span>
       </div>
@@ -99,15 +110,21 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
             {m.subject && <div className="bubble__subject">{m.subject}</div>}
             <div className="bubble__text">{m.text}</div>
             <div className="bubble__meta">
-              {m.sender} · {when(m.at)}{m.channel === "email" ? " · Email" : ""}{m.status === "failed" ? ` · Failed${m.error ? `: ${m.error}` : ""}` : ""}
+              <ChannelIcon channel={m.channel} /> {m.sender} · {when(m.at)}{m.status === "failed" ? ` · Failed${m.error ? `: ${m.error}` : ""}` : ""}
             </div>
           </div>
         ))}
         {data.pending.map((d) => <Draft key={d.id} d={d} patientId={id} waiting={data.waiting} autoReply={data.auto_reply} onDone={refresh} />)}
         <div ref={end} />
       </div>
-      {!data.auto_reply && data.pending.length === 0 && (
-        <div className="conv__hint">Auto-reply is off. New patient messages get a draft here for you to approve. <Link href="/settings/connections">Change in Settings › Connections</Link></div>
+      {data.auto_reply && !data.pending.some((d) => !d.can_send) ? (
+        <div className="conv__hint conv__hint--auto" role="status">
+          <i className="ti ti-sparkles" /> Auto-reply is on. The AI agent answers this patient's texts by itself, so there is no message box.
+          {" "}<Link href="/settings/connections">Turn it off in Settings › Connections</Link> to write your own texts and approve drafts.
+        </div>
+      ) : (
+        <Composer patientId={id} name={patient.name} blocked={patient.sms_opted_out || !patient.sms_opt_in || !patient.phone}
+          humanNeeded={data.auto_reply} onSent={refresh} />
       )}
     </div>
   );
@@ -156,5 +173,33 @@ function Draft({ d, patientId, waiting, autoReply, onDone }: { d: Pending; patie
       </div>
       {!autoReply && <div className="draft__help">Texts go out only between 9:00 and 21:00 in the clinic time zone, and never to a patient who opted out.</div>}
     </div>
+  );
+}
+
+function Composer({ patientId, name, blocked, humanNeeded, onSent }: { patientId: string; name: string; blocked: boolean; humanNeeded: boolean; onSent: () => void }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const toast = useToast();
+  const send = async () => {
+    if (busy || !text.trim()) return;
+    setBusy(true); setErr(null);
+    try { await post(`/conversations/${patientId}/send`, { text: text.trim() }); setText(""); toast("Text sent."); onSent(); }
+    catch (x) { setErr(x instanceof ApiError || x instanceof Error ? x.message : "Could not send the text"); }
+    setBusy(false);
+  };
+  return (
+    <form className="composer" onSubmit={(e) => { e.preventDefault(); send(); }}>
+      {blocked && <div className="form-error" role="status">{name} cannot get texts (no consent or no phone number).</div>}
+      <div className="composer__row">
+        <textarea className="note__edit composer__input" rows={2} value={text} maxLength={1000} disabled={blocked || busy}
+          placeholder={humanNeeded ? `Write to ${name}. The AI agent handed this chat to you.` : `Write a text to ${name}…`}
+          aria-label="Message to the patient" onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} />
+        <button type="submit" className="table__btn" disabled={blocked || busy || !text.trim()}>{busy ? "Sending…" : "Send"}</button>
+      </div>
+      {err && <div className="form-error" role="alert">{err}</div>}
+      <div className="draft__help">Goes out now as a text. Sending your own text closes any AI draft or "needs a person" card for this patient. Texts go out only between 9:00 and 21:00 clinic time.</div>
+    </form>
   );
 }

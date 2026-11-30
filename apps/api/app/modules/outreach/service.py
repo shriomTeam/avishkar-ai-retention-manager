@@ -14,7 +14,14 @@ from app.modules import actions, ai_agent, audit, patients
 from app.modules.outreach import email_config
 from app.modules.outreach.models import Message
 from app.modules.outreach.providers import ProviderError, get_email_provider, get_sms_provider
-from app.modules.tenancy import Tenant, demo_mode, get_tenant, get_tenant_by_sms_number, quiet_hours_off, tenant_setting
+from app.modules.tenancy import (
+    Tenant,
+    demo_mode,
+    get_tenant,
+    get_tenant_by_sms_number,
+    quiet_hours_off,
+    tenant_setting,
+)
 
 log = logging.getLogger(__name__)
 
@@ -262,6 +269,45 @@ def resolve_conversation(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUI
         enqueue(get_settings().queue_ai, "/internal/inbound/process", {"message_id": str(latest.id), "again": True},
                 task_id=f"inbound-{latest.id}-again-{uuid.uuid4().hex[:6]}")
     return {"resolved": closed, "waiting": len(pending), "reprocessing": latest is not None}
+
+
+class StaffTextError(Exception):
+    """A staff text could not be sent. The message says why, in words a clinic person can read."""
+
+
+def send_staff_text(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, text: str, user_email: str) -> Message:
+    """Send a text that a staff member typed. It goes out now, through the same consent, quiet-hours and demo-mode rules."""
+    text = (text or "").strip()
+    if not text or len(text) > 1000:
+        raise StaffTextError("The message must be 1 to 1000 characters.")
+    tenant = get_tenant(db, tenant_id)
+    patient = patients.get_patient(db, tenant_id, patient_id)
+    now = datetime.now(timezone.utc)
+    reason = check_eligibility(db, tenant, patient, "sms", now, conversational=True)
+    if reason:
+        raise StaffTextError(f"This patient cannot get a text ({reason.replace('_', ' ')}).")
+    to, label = destination(tenant, patient, "sms")
+    if not to:
+        raise StaffTextError("Demo mode is on but there is no demo phone number. Add one in Settings.")
+    if not label and not quiet_hours_off(tenant) and _quiet_until(tenant, now):
+        raise StaffTextError(f"Quiet hours: the clinic cannot text patients between {QUIET_END}:00 and {QUIET_START}:00. Try again later.")
+    provider = get_sms_provider()
+    body = text + SMS_FOOTER
+    try:
+        pid = provider.send(to, label + body, tenant.sms_from_number)
+    except ProviderError as exc:
+        log.warning("staff text failed: %s", exc)
+        raise StaffTextError("The text provider refused this message. Nothing was sent.") from exc
+    action = actions.record_staff_message(db, patient, text, user_email)
+    msg = Message(tenant_id=tenant.id, patient_id=patient.id, action_id=action.id, channel="sms", direction="out", body=body,
+                  provider=provider.name, provider_message_id=pid, status="sent")
+    db.add(msg)
+    audit.record(db, tenant.id, "message_sent",
+                 f"{patient.full_name} - SMS typed and sent by staff" + (" to the demo contact (demo mode)" if label else ""),
+                 status="sent", actor_type="user", actor_id=user_email, patient_id=patient.id, action_id=action.id,
+                 meta={"provider": provider.name})
+    db.commit()
+    return msg
 
 
 def process_inbound(db: Session, message_id: uuid.UUID, again: bool = False) -> str:

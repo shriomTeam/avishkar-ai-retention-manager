@@ -11,8 +11,8 @@ from app.core.db import get_db
 from app.core.security import Principal, current_principal
 from app.main import create_app
 from app.modules import actions, ai_agent, outreach
-from app.modules.audit import AuditEvent
 from app.modules.ai_agent import ReplyAnalysis, ReplyDraft
+from app.modules.audit import AuditEvent
 from app.modules.outreach import service as out_service
 
 NOON = datetime(2026, 11, 28, 17, 0, tzinfo=timezone.utc)  # 10:00 in Phoenix
@@ -173,3 +173,44 @@ def test_resolve_with_no_unanswered_text_only_closes_the_card(db, tenant, make_p
     tasks.clear()  # the inbound text queued its own task
     r = client.post(f"/api/conversations/{p.id}/resolve").json()
     assert r == {"resolved": 1, "waiting": 0, "reprocessing": False} and tasks == []
+
+
+# ---------- staff type their own text ----------
+
+def test_staff_text_goes_out_and_replaces_the_ai_draft(db, tenant, make_patient, monkeypatch, sms, client):
+    _agent(monkeypatch)
+    monkeypatch.setattr(out_service, "_quiet_until", lambda t, n: None)
+    p = make_patient(first_name="Ana", last_name="Diaz")
+    _patient_writes(db, tenant, p)
+    r = client.post(f"/api/conversations/{p.id}/send", json={"text": "Hi Ana, Friday at 3 works."})
+    assert r.status_code == 200 and sms[-1].startswith("Hi Ana, Friday") and sms[-1].endswith("Reply STOP to opt out.")
+    thread = client.get(f"/api/conversations/{p.id}").json()
+    assert thread["pending"] == []  # the AI draft is skipped: a person answered
+    assert thread["messages"][-1]["sender"].startswith("Staff: ")
+    # a second text works: the one-open-action rule does not block staff
+    assert client.post(f"/api/conversations/{p.id}/send", json={"text": "See you then."}).status_code == 200
+
+
+def test_staff_text_closes_a_needs_a_person_card(db, tenant, make_patient, monkeypatch, sms, client):
+    monkeypatch.setattr(ai_agent, "classify_reply", lambda t: ReplyAnalysis(sentiment="negative", intent="complaint", summary="unhappy"))
+    monkeypatch.setattr(ai_agent, "draft_reply", lambda facts: ReplyDraft(sms="", needs_human=True, reason="t"))
+    monkeypatch.setattr(out_service, "_quiet_until", lambda t, n: None)
+    tenant.settings = {"sms_auto_reply": True}
+    p = make_patient()
+    _patient_writes(db, tenant, p, "That was bad")
+    assert client.get(f"/api/conversations/{p.id}").json()["pending"][0]["can_send"] is False
+    assert client.post(f"/api/conversations/{p.id}/send", json={"text": "I am sorry. Can I call you?"}).status_code == 200
+    assert client.get(f"/api/conversations/{p.id}").json()["pending"] == []
+
+
+def test_staff_text_respects_consent_quiet_hours_and_length(db, tenant, make_patient, monkeypatch, sms, client):
+    p = make_patient()
+    monkeypatch.setattr(out_service, "_quiet_until", lambda t, n: datetime(2026, 12, 1, 16, tzinfo=timezone.utc))
+    assert client.post(f"/api/conversations/{p.id}/send", json={"text": "Hello"}).status_code == 409  # quiet hours
+    monkeypatch.setattr(out_service, "_quiet_until", lambda t, n: None)
+    assert client.post(f"/api/conversations/{p.id}/send", json={"text": "   "}).status_code == 409
+    assert client.post(f"/api/conversations/{p.id}/send", json={"text": "x" * 1001}).status_code == 409
+    p.sms_opt_in = False
+    db.flush()
+    assert client.post(f"/api/conversations/{p.id}/send", json={"text": "Hello"}).status_code == 409  # no consent
+    assert sms == []

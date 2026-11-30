@@ -7,6 +7,7 @@ action endpoints (/actions/{id}/approve and /actions/{id}/skip).
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -18,8 +19,10 @@ from app.modules.outreach.models import Message
 from app.modules.outreach.service import (
     AUTO_REPLY_BY,
     SMS_FOOTER,
+    StaffTextError,
     auto_reply_enabled,
     resolve_conversation,
+    send_staff_text,
     waiting_inbound,
 )
 from app.modules.tenancy import get_tenant
@@ -58,6 +61,8 @@ def _sender(m: Message, action: Action | None) -> str:
     if action is None:
         return "Automatic reply"  # for example the HELP answer
     who = action.approved_by or ""
+    if action.kind == "staff_message":
+        return f"Staff: {who}"
     if action.kind == "reply":
         return "AI reply (auto-reply)" if who == AUTO_REPLY_BY else f"AI reply, approved by {who}"
     return f"Message, approved by {who}" if who else "Message"
@@ -99,7 +104,7 @@ def get_conversation(patient_id: uuid.UUID, p: Principal = Depends(current_princ
     acts = {a.id: a for a in db.scalars(select(Action).where(Action.id.in_([m.action_id for m in msgs if m.action_id])))}
     tenant = get_tenant(db, p.tenant_id)
     return {
-        "patient": {"id": str(pat.id), "name": pat.full_name, "phone": pat.phone, "sms_opt_in": pat.sms_opt_in,
+        "patient": {"id": str(pat.id), "name": pat.full_name, "phone": pat.phone, "email": pat.email, "sms_opt_in": pat.sms_opt_in,
                     "sms_opted_out": pat.sms_opted_out_at is not None},
         "auto_reply": auto_reply_enabled(tenant),
         "waiting": len(waiting_inbound(db, p.tenant_id, patient_id)),  # patient texts nobody has answered yet
@@ -120,3 +125,19 @@ def resolve(patient_id: uuid.UUID, p: Principal = Depends(current_principal), db
         return resolve_conversation(db, p.tenant_id, patient_id, p.email)
     except LookupError:
         raise HTTPException(409, "Nothing to resolve: this message was already handled") from None
+
+
+class SendBody(BaseModel):
+    text: str
+
+
+@router.post("/{patient_id}/send")
+def send(patient_id: uuid.UUID, body: SendBody, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    """A clinic person types a text to the patient. Goes out now, under the same consent and quiet-hours rules."""
+    if patients.get_patients(db, p.tenant_id, [patient_id]).get(patient_id) is None:
+        raise HTTPException(404, "Patient not found")
+    try:
+        msg = send_staff_text(db, p.tenant_id, patient_id, body.text, p.email)
+    except StaffTextError as exc:
+        raise HTTPException(409, str(exc)) from None
+    return {"id": str(msg.id), "status": msg.status}

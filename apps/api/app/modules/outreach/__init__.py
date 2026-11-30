@@ -2,6 +2,7 @@
 
 from app.modules.outreach.models import Message
 from app.modules.outreach.service import (
+    StaffTextError,
     auto_reply_enabled,
     check_eligibility,
     process_inbound,
@@ -9,6 +10,7 @@ from app.modules.outreach.service import (
     record_inbound_sms,
     resolve_conversation,
     send_action,
+    send_staff_text,
     send_test_email,
     send_test_sms,
     update_delivery,
@@ -17,6 +19,6 @@ from app.modules.outreach.status import email_setup_problem, email_summary, sms_
 
 __all__ = [
     "Message", "auto_reply_enabled", "check_eligibility", "email_setup_problem", "email_summary", "process_inbound",
-    "record_email_unsubscribe", "record_inbound_sms", "resolve_conversation", "send_action", "send_test_email", "send_test_sms", "sms_summary",
+    "record_email_unsubscribe", "record_inbound_sms", "resolve_conversation", "send_action", "send_staff_text", "StaffTextError", "send_test_email", "send_test_sms", "sms_summary",
     "update_delivery",
 ]
