@@ -9,7 +9,7 @@ type S = {
   name: string; location: string; timezone: string; sms_from_number: string | null; hipaa_baa_signed_on: string | null;
   dormant_days: number; daily_new_actions_limit: number; today_digest_size: number; max_messages_per_patient_per_7d: number;
   booking_url: string; review_url: string; limits: Record<string, [number, number]>;
-  demo_mode: boolean; demo_phone: string; demo_email: string;
+  demo_mode: boolean; demo_phone: string; demo_email: string; quiet_hours_off: boolean;
 };
 
 const ZONES = ["America/New_York", "America/Chicago", "America/Denver", "America/Phoenix", "America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu"];
@@ -44,7 +44,9 @@ export default function SettingsPage() {
       const out = await api<S>("/settings", { method: "PUT", body: JSON.stringify({ ...f, sms_from_number: f.sms_from_number || null, hipaa_baa_signed_on: f.hipaa_baa_signed_on || null }) });
       setF(out); await reload();
       window.dispatchEvent(new Event("avishkar:me-changed"));  // update the demo-mode banner
-      toast(out.demo_mode !== data?.demo_mode
+      toast(out.quiet_hours_off !== data?.quiet_hours_off
+        ? (out.quiet_hours_off ? "Quiet hours are off. Texts can go at any hour." : "Quiet hours are on again (9:00 to 21:00).")
+        : out.demo_mode !== data?.demo_mode
         ? (out.demo_mode ? "Demo mode is on. Messages now go only to the demo contacts." : "Demo mode is off. Messages go to patients again.")
         : "Settings saved. Rule changes apply at the next daily run.");
     } catch (x) { setErr(x instanceof Error ? x.message : "Could not save"); }
@@ -98,6 +100,19 @@ export default function SettingsPage() {
               {f.demo_mode && !f.demo_phone && !f.demo_email && (
                 <div className="form-error" role="alert">Add a demo phone or a demo email to turn demo mode on.</div>
               )}
+            </div>
+
+            <div className={`demo-box${f.quiet_hours_off ? " demo-box--on" : ""}`}>
+              <label className="demo-switch">
+                <input type="checkbox" role="switch" disabled={!isOwner} checked={f.quiet_hours_off}
+                  onChange={(e) => set("quiet_hours_off", e.target.checked)} aria-describedby="quiet-help" />
+                <span className="demo-switch__track" aria-hidden="true"><span className="demo-switch__thumb" /></span>
+                <span className="demo-switch__label">Turn off quiet hours (test only)</span>
+              </label>
+              <p id="quiet-help" className="demo-box__help">
+                Normally texts wait until 9:00 in the morning if you send after 21:00. When this is on, texts go out at any hour.
+                <strong> Use it only for tests.</strong> With Demo mode off, real patients can get a text at night. Turn it off before real use.
+              </p>
             </div>
           </div>
 

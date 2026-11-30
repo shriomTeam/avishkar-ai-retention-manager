@@ -14,7 +14,7 @@ from app.modules import actions, ai_agent, audit, patients
 from app.modules.outreach import email_config
 from app.modules.outreach.models import Message
 from app.modules.outreach.providers import ProviderError, get_email_provider, get_sms_provider
-from app.modules.tenancy import Tenant, demo_mode, get_tenant, get_tenant_by_sms_number, tenant_setting
+from app.modules.tenancy import Tenant, demo_mode, get_tenant, get_tenant_by_sms_number, quiet_hours_off, tenant_setting
 
 log = logging.getLogger(__name__)
 
@@ -95,7 +95,8 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
         reason = "demo_no_phone" if action.channel == "sms" else "demo_no_email"
         actions.mark_blocked(db, action, reason)  # demo mode on but no demo contact: never fall back to the patient
         return f"blocked:{reason}"
-    if action.channel == "sms" and not demo_label:  # quiet hours protect patients, not the demo phone
+    # Quiet hours protect patients, not the demo phone. The owner can also switch them off for tests (Settings).
+    if action.channel == "sms" and not demo_label and not quiet_hours_off(tenant):
         later = _quiet_until(tenant, now)
         if later:
             actions.reschedule_send(db, action, later)

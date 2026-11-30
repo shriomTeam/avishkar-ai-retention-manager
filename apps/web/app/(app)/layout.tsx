@@ -100,6 +100,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               {" "}<Link href="/settings">Change in Settings</Link>
             </div>
           )}
+          {me.tenant.quiet_hours_off && (
+            <div className="demo-banner" role="status">
+              <strong>Quiet hours are off (test).</strong> Texts are sent at any hour, also to patients, with no 9:00 to 21:00 limit.
+              {" "}<Link href="/settings">Change in Settings</Link>
+            </div>
+          )}
           {children}
         </main>
       </div>

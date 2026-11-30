@@ -119,3 +119,36 @@ def test_settings_api_turns_demo_mode_on_and_validates(client, db, tenant):
     assert r.json()["demo_mode"] is True and r.json()["demo_email"] == "Demo@example.com"
     me = client.get("/api/me").json()["tenant"]["demo"]
     assert me == {"enabled": True, "phone": "+14805550100", "email": "Demo@example.com"}
+
+
+# ---------- test switch: quiet hours off ----------
+
+def test_quiet_hours_switch_sends_at_night_only_while_on(db, tenant, make_patient, wire):
+    sms, _ = wire
+    assert out_service.send_action(db, _approved(db, tenant, make_patient(), "sms").id, NIGHT) == "rescheduled"  # default: held
+    tenant.settings = {**(tenant.settings or {}), "quiet_hours_off": True}
+    p = make_patient()
+    assert out_service.send_action(db, _approved(db, tenant, p, "sms").id, NIGHT) == "sent"
+    assert sms.sent[-1][0] == p.phone and not sms.sent[-1][1][0].startswith("[Demo")  # still the real patient
+    tenant.settings = {**tenant.settings, "quiet_hours_off": False}
+    assert out_service.send_action(db, _approved(db, tenant, make_patient(), "sms").id, NIGHT) == "rescheduled"  # held again
+
+
+def test_quiet_hours_switch_does_not_skip_consent(db, tenant, make_patient, wire):
+    tenant.settings = {**(tenant.settings or {}), "quiet_hours_off": True}
+    p = make_patient()
+    p.sms_opt_in = False
+    a = _approved(db, tenant, p, "sms")
+    assert out_service.send_action(db, a.id, NIGHT).startswith("blocked")
+
+
+def test_settings_api_saves_quiet_hours_switch_and_reports_it(client, db, tenant):
+    body = {k: v for k, v in client.get("/api/settings").json().items() if k != "limits"}
+    assert body["quiet_hours_off"] is False
+    r = client.put("/api/settings", json={**body, "quiet_hours_off": True})
+    assert r.status_code == 200 and r.json()["quiet_hours_off"] is True
+    assert client.get("/api/me").json()["tenant"]["quiet_hours_off"] is True
+    # A save that does not mention the switch leaves it as it is.
+    body2 = {k: v for k, v in body.items() if k != "quiet_hours_off"}
+    assert client.put("/api/settings", json=body2).json()["quiet_hours_off"] is True
+    assert client.put("/api/settings", json={**body, "quiet_hours_off": False}).json()["quiet_hours_off"] is False

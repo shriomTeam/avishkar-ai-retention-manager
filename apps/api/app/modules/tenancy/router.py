@@ -97,7 +97,8 @@ def me(p: Principal = Depends(current_principal), db: Session = Depends(get_db))
     return {
         "user": {"id": str(p.user_id), "email": p.email, "name": u.name if u else "", "role": p.role},
         "tenant": {"id": str(t.id), "name": t.name, "location": t.location, "timezone": t.timezone,
-                   "demo": service.demo_mode(t)},  # the app shows a banner while demo mode is on
+                   "demo": service.demo_mode(t),  # the app shows a banner while demo mode is on
+                   "quiet_hours_off": service.quiet_hours_off(t)},  # and while quiet hours are off
     }
 
 
@@ -161,6 +162,8 @@ class SettingsBody(BaseModel):
     max_messages_per_patient_per_7d: int = Field(ge=1, le=5)
     booking_url: str = Field(default="", max_length=300)
     review_url: str = Field(default="", max_length=300)
+    # Test switch: do not hold texts for quiet hours. None = leave as it is.
+    quiet_hours_off: bool | None = None
     # Demo / test mode. None = leave as it is.
     demo_mode: bool | None = None
     demo_phone: str | None = Field(default=None, max_length=20)
@@ -222,6 +225,8 @@ def put_settings(body: SettingsBody, p: Principal = Depends(require_owner), db: 
     tenant = service.get_tenant(db, p.tenant_id)
     baa = datetime.combine(body.hipaa_baa_signed_on, datetime.min.time(), tzinfo=timezone.utc) if body.hipaa_baa_signed_on else None
     rules = {k: getattr(body, k) for k in service.RULE_SETTINGS} | {"booking_url": body.booking_url, "review_url": body.review_url}
+    if body.quiet_hours_off is not None:
+        rules |= {"quiet_hours_off": body.quiet_hours_off}
     if body.demo_mode is not None:
         phone = body.demo_phone if body.demo_phone is not None else (tenant.settings or {}).get("demo_phone", "")
         email = body.demo_email if body.demo_email is not None else (tenant.settings or {}).get("demo_email", "")
