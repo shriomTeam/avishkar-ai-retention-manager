@@ -233,8 +233,43 @@ def _auto_replies_today(db: Session, patient_id: uuid.UUID, now: datetime) -> in
         actions.Action.approved_by == AUTO_REPLY_BY, actions.Action.created_at >= now - timedelta(hours=24))) or 0
 
 
-def process_inbound(db: Session, message_id: uuid.UUID) -> str:
-    """The reply agent. Runs in the worker. Safe to run twice: a processed message is skipped."""
+def waiting_inbound(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID) -> list[Message]:
+    """The patient's texts after the clinic's last text to them: what nobody has answered yet. Oldest first."""
+    last_out = db.scalar(select(func.max(Message.created_at)).where(
+        Message.tenant_id == tenant_id, Message.patient_id == patient_id, Message.channel == "sms", Message.direction == "out"))
+    q = select(Message).where(Message.tenant_id == tenant_id, Message.patient_id == patient_id,
+                              Message.channel == "sms", Message.direction == "in").order_by(Message.created_at)
+    if last_out is not None:
+        q = q.where(Message.created_at > last_out)
+    return list(db.scalars(q))
+
+
+def resolve_conversation(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, user_email: str) -> dict:
+    """Staff handled the 'needs a person' card. Close it, then let the agent answer the patient's newest unanswered text.
+
+    The agent reads the whole recent thread, so one new draft covers all the texts that piled up. A card that was
+    already closed is an error, so a double click does nothing twice.
+    """
+    closed = actions.resolve_followup(db, tenant_id, patient_id, user_email)
+    if not closed:
+        raise LookupError("nothing to resolve")
+    pending = [m for m in waiting_inbound(db, tenant_id, patient_id) if m.status != "received"]
+    latest = pending[-1] if pending else None
+    if latest is not None:
+        latest.status = "received"  # process_inbound only handles 'received'
+    db.commit()  # the worker must see the card closed and the message ready before it starts
+    if latest is not None:
+        enqueue(get_settings().queue_ai, "/internal/inbound/process", {"message_id": str(latest.id), "again": True},
+                task_id=f"inbound-{latest.id}-again-{uuid.uuid4().hex[:6]}")
+    return {"resolved": closed, "waiting": len(pending), "reprocessing": latest is not None}
+
+
+def process_inbound(db: Session, message_id: uuid.UUID, again: bool = False) -> str:
+    """The reply agent. Runs in the worker. Safe to run twice: a processed message is skipped.
+
+    again=True: staff resolved a 'needs a person' card and the agent now answers a text it saw before.
+    The reply is not logged a second time.
+    """
     msg = db.get(Message, message_id)
     if msg is None:
         raise LookupError("message not found")
@@ -246,9 +281,10 @@ def process_inbound(db: Session, message_id: uuid.UUID) -> str:
     body = msg.body
 
     analysis = ai_agent.classify_reply(body)
-    actions.mark_replied(db, tenant.id, patient.id)
-    audit.record(db, tenant.id, "reply_received", f"{patient.full_name} - reply received ({analysis.intent.replace('_', ' ')})",
-                 status="replied", actor_type="patient", patient_id=patient.id, meta={"sentiment": analysis.sentiment})
+    if not again:
+        actions.mark_replied(db, tenant.id, patient.id)
+        audit.record(db, tenant.id, "reply_received", f"{patient.full_name} - reply received ({analysis.intent.replace('_', ' ')})",
+                     status="replied", actor_type="patient", patient_id=patient.id, meta={"sentiment": analysis.sentiment})
 
     if analysis.intent == "other":
         return "recorded"  # "thanks", "ok": no answer, so two systems never talk to each other forever

@@ -15,7 +15,13 @@ from app.core.security import Principal, current_principal
 from app.modules import patients
 from app.modules.actions import Action
 from app.modules.outreach.models import Message
-from app.modules.outreach.service import AUTO_REPLY_BY, SMS_FOOTER, auto_reply_enabled
+from app.modules.outreach.service import (
+    AUTO_REPLY_BY,
+    SMS_FOOTER,
+    auto_reply_enabled,
+    resolve_conversation,
+    waiting_inbound,
+)
 from app.modules.tenancy import get_tenant
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
@@ -96,9 +102,21 @@ def get_conversation(patient_id: uuid.UUID, p: Principal = Depends(current_princ
         "patient": {"id": str(pat.id), "name": pat.full_name, "phone": pat.phone, "sms_opt_in": pat.sms_opt_in,
                     "sms_opted_out": pat.sms_opted_out_at is not None},
         "auto_reply": auto_reply_enabled(tenant),
+        "waiting": len(waiting_inbound(db, p.tenant_id, patient_id)),  # patient texts nobody has answered yet
         "messages": [{"id": str(m.id), "direction": m.direction, "channel": m.channel, "subject": m.subject, "text": _text(m),
                       "at": m.created_at.isoformat(), "status": m.status, "error": m.error,
                       "sender": _sender(m, acts.get(m.action_id) if m.action_id else None)} for m in msgs],
         "pending": [{"id": str(a.id), "kind": a.kind, "channel": a.channel, "context": a.context,
                      "draft": a.draft_body or "", "can_send": a.kind == "reply"} for a in _pending(db, p.tenant_id, [patient_id])],
     }
+
+
+@router.post("/{patient_id}/resolve")
+def resolve(patient_id: uuid.UUID, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    """Staff handled a 'needs a person' message. The agent can answer this patient again."""
+    if patients.get_patients(db, p.tenant_id, [patient_id]).get(patient_id) is None:
+        raise HTTPException(404, "Patient not found")
+    try:
+        return resolve_conversation(db, p.tenant_id, patient_id, p.email)
+    except LookupError:
+        raise HTTPException(409, "Nothing to resolve: this message was already handled") from None

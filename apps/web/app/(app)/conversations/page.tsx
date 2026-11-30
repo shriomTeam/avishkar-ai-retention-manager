@@ -10,7 +10,7 @@ type Msg = { id: string; direction: "in" | "out"; channel: string; subject: stri
 type Pending = { id: string; kind: string; channel: string; context: string; draft: string; can_send: boolean };
 type Thread = {
   patient: { id: string; name: string; phone: string | null; sms_opt_in: boolean; sms_opted_out: boolean };
-  auto_reply: boolean; messages: Msg[]; pending: Pending[];
+  auto_reply: boolean; waiting: number; messages: Msg[]; pending: Pending[];
 };
 type Filter = "all" | "needs_reply";
 
@@ -103,7 +103,7 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
             </div>
           </div>
         ))}
-        {data.pending.map((d) => <Draft key={d.id} d={d} autoReply={data.auto_reply} onDone={refresh} />)}
+        {data.pending.map((d) => <Draft key={d.id} d={d} patientId={id} waiting={data.waiting} autoReply={data.auto_reply} onDone={refresh} />)}
         <div ref={end} />
       </div>
       {!data.auto_reply && data.pending.length === 0 && (
@@ -113,7 +113,7 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
   );
 }
 
-function Draft({ d, autoReply, onDone }: { d: Pending; autoReply: boolean; onDone: () => void }) {
+function Draft({ d, patientId, waiting, autoReply, onDone }: { d: Pending; patientId: string; waiting: number; autoReply: boolean; onDone: () => void }) {
   const [text, setText] = useState(d.draft);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -128,9 +128,18 @@ function Draft({ d, autoReply, onDone }: { d: Pending; autoReply: boolean; onDon
     return (
       <div className="draft draft--human" role="status">
         <div className="draft__title"><i className="ti ti-user-exclamation" /> This message needs a person</div>
-        <div className="draft__text">{d.context}</div>
-        {d.draft && <div className="draft__help">The agent&apos;s notes and suggested reply are on the Today page.</div>}
-        <Link href="/" className="table__btn table__btn--ghost" style={{ textDecoration: "none", display: "inline-block", marginTop: 8 }}>Open Today</Link>
+        <div className="draft__text">{d.draft || d.context}</div>
+        <div className="draft__help">
+          Answer the patient yourself (call or text). Then click Resolve so the agent can answer the next messages.
+          {waiting > 0 && <> <strong>{waiting} text{waiting === 1 ? " is" : "s are"} waiting.</strong> The agent will write one reply to the newest text, using the whole thread.</>}
+        </div>
+        {err && <div className="form-error" role="alert">{err}</div>}
+        <div className="draft__actions">
+          <button className="table__btn" disabled={busy}
+            onClick={() => run(() => post(`/conversations/${patientId}/resolve`), waiting > 0 ? "Resolved. The agent is writing a reply to the newest text." : "Resolved. The agent will answer the next message.")}>
+            Resolve</button>
+          <Link href="/" className="table__btn table__btn--ghost" style={{ textDecoration: "none", display: "inline-block" }}>Open Today</Link>
+        </div>
       </div>
     );
   }

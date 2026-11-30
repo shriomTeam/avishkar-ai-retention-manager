@@ -349,6 +349,20 @@ def mark_called(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_em
     return a
 
 
+def resolve_followup(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, user_email: str) -> int:
+    """Staff dealt with a patient's reply that needed a person. Closes the open card so the agent can answer again.
+    Returns how many cards were closed (0 when there is nothing to resolve)."""
+    rows = db.scalars(select(Action).where(
+        Action.tenant_id == tenant_id, Action.patient_id == patient_id, Action.kind == "reply_followup",
+        Action.status == "awaiting_approval").with_for_update()).all()
+    now = datetime.now(timezone.utc)
+    for a in rows:
+        a.status, a.call_outcome, a.completed_at = "done", "resolved", now
+        audit.record(db, tenant_id, "escalation_resolved", f"{_name(db, a)} - marked resolved, the agent can answer again",
+                     status="done", actor_type="user", actor_id=user_email, patient_id=a.patient_id, action_id=a.id)
+    return len(rows)
+
+
 def _name(db: Session, a: Action) -> str:
     p = db.get(Patient, a.patient_id)
     return p.full_name if p else "Patient"

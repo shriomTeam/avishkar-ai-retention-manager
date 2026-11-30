@@ -56,6 +56,7 @@ def outreach_send(task: ActionTask):
 
 class MessageTask(BaseModel):
     message_id: uuid.UUID
+    again: bool = False  # staff resolved a card: answer a text the agent saw before
 
 
 @router.post("/inbound/process")
@@ -63,7 +64,7 @@ def inbound_process(task: MessageTask):
     """The reply agent: answers a patient's text, or hands it to staff. An auto-reply goes out right after."""
     with SessionLocal() as db:
         try:
-            result = outreach.process_inbound(db, task.message_id)
+            result = outreach.process_inbound(db, task.message_id, task.again)
         except LookupError:
             raise HTTPException(404, "message not found") from None  # may not be committed yet: retry
         db.commit()
