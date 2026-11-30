@@ -25,5 +25,5 @@ def email_summary(tenant: Tenant) -> tuple[bool, str]:
 def email_setup_problem(tenant: Tenant) -> str | None:
     """Why marketing email would be blocked for the whole clinic, or None. Same rule as the send-time check."""
     if email_config.live() and not email_config.email_settings(tenant)["postal_address"]:
-        return "Add your clinic's postal address in Connections > Email first (required by anti-spam law)"
+        return "Add your clinic's postal address in Settings > Connections > Email first (required by anti-spam law)"
     return None

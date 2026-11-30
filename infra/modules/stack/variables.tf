@@ -47,8 +47,9 @@ variable "gemini_model" {
 }
 
 variable "gemini_location" {
-  type    = string
-  default = "global"
+  description = "Vertex AI location for Gemini. \"us\" keeps processing of patient text in the United States; \"global\" does not."
+  type        = string
+  default     = "us"
 }
 
 # ---- outreach ----

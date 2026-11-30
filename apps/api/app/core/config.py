@@ -29,7 +29,8 @@ class Settings(BaseSettings):
     # GCP and Gemini
     gcp_project: str = ""
     gemini_model: str = "gemini-3.1-flash-lite"
-    gemini_location: str = "global"
+    # "us" keeps AI processing of patient text inside the United States. "global" gives no say over where it runs.
+    gemini_location: str = "us"
     ai_enabled: bool = True
 
     # Queues

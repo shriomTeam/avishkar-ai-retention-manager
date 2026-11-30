@@ -112,3 +112,16 @@ export function Modal({ title, sub, onClose, children }: { title: string; sub?: 
 }
 
 export const pillClass = (t: string) => `risk-pill badge--${t}`;
+
+/** The header of a Settings tab: a title, one line of help, and the tab's main buttons on the right. */
+export function SectionHead({ title, sub, actions }: { title: string; sub?: React.ReactNode; actions?: React.ReactNode }) {
+  return (
+    <div className="section-head">
+      <div className="section-head__text">
+        <h2 className="section-head__title">{title}</h2>
+        {sub && <div className="section-head__sub">{sub}</div>}
+      </div>
+      {actions && <div className="section-head__actions">{actions}</div>}
+    </div>
+  );
+}

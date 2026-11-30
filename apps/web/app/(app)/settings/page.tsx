@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { api, useApi } from "@/lib/api";
 import { useToast } from "@/components/toast";
 import { useMe } from "@/components/me";
-import { Crumb, ErrorState, Loading } from "@/components/ui";
+import { ErrorState, Loading, SectionHead } from "@/components/ui";
 
 type S = {
   name: string; location: string; timezone: string; sms_from_number: string | null; hipaa_baa_signed_on: string | null;
@@ -31,8 +31,8 @@ export default function SettingsPage() {
   const toast = useToast();
   useEffect(() => { if (data) setF(data); }, [data]);
 
-  if (error) return <section className="page page--active"><ErrorState message={error} onRetry={reload} /></section>;
-  if (!f) return <section className="page page--active"><Loading rows={3} height={140} /></section>;
+  if (error) return <ErrorState message={error} onRetry={reload} />;
+  if (!f) return <Loading rows={3} height={140} />;
 
   const set = <K extends keyof S>(k: K, v: S[K]) => setF({ ...f, [k]: v });
   const dirty = JSON.stringify(f) !== JSON.stringify(data);
@@ -62,10 +62,8 @@ export default function SettingsPage() {
   );
 
   return (
-    <section className="page page--active">
-      <Crumb items={["Workspace", "System", "Settings"]} />
-      <h1 className="h1">Settings</h1>
-      <div className="sub">{isOwner ? "Clinic details, messaging and the rules that decide who needs a message." : "Only owners can change settings. You can read them here."}</div>
+    <>
+      <SectionHead title="General" sub="Clinic details, messaging, demo and test switches, and the rules that decide who needs a message." />
 
       <form onSubmit={save}>
         <div className="report-row" style={{ alignItems: "start" }}>
@@ -125,7 +123,7 @@ export default function SettingsPage() {
           </div>
         </div>
 
-        <h2 className="h2">Rules</h2>
+        <h3 className="h3">Rules</h3>
         <div className="card">
           <div className="metrics" style={{ marginBottom: 0 }}>
             {RULES.map((r) => {
@@ -147,6 +145,6 @@ export default function SettingsPage() {
           </div>
         )}
       </form>
-    </section>
+    </>
   );
 }

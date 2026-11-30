@@ -1,0 +1,57 @@
+"use client";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
+import { useMe } from "@/components/me";
+import { Crumb } from "@/components/ui";
+
+/** Settings holds everything about how the clinic's workspace runs, one tab each. */
+const SETTINGS_TABS = [
+  { href: "/settings", icon: "ti-adjustments-horizontal", text: "General" },
+  { href: "/settings/team", icon: "ti-users-group", text: "Team" },
+  { href: "/settings/connections", icon: "ti-plug", text: "Connections" },
+  { href: "/settings/audit", icon: "ti-file-text", text: "Audit log" },
+  { href: "/settings/sending", icon: "ti-send", text: "How sending works" },
+  { href: "/settings/security", icon: "ti-lock", text: "Security & privacy" },
+];
+
+export default function SettingsLayout({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+  const me = useMe();
+  const active = SETTINGS_TABS.find((t) => (t.href === "/settings" ? pathname === "/settings" : pathname.startsWith(t.href))) ?? SETTINGS_TABS[0];
+
+  // On narrow screens the tabs scroll sideways: keep the open tab in view, and fade the edge that hides more tabs.
+  const bar = useRef<HTMLElement>(null);
+  const [more, setMore] = useState({ left: false, right: false });
+  useEffect(() => {
+    const el = bar.current;
+    if (!el) return;
+    const update = () => setMore({ left: el.scrollLeft > 4, right: el.scrollLeft + el.clientWidth < el.scrollWidth - 4 });
+    el.querySelector<HTMLElement>(".tabs__item--active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    update();
+    el.addEventListener("scroll", update, { passive: true });
+    window.addEventListener("resize", update);
+    return () => { el.removeEventListener("scroll", update); window.removeEventListener("resize", update); };
+  }, [pathname]);
+
+  return (
+    <section className="page page--active settings">
+      <Crumb items={["Workspace", "Settings", active.text]} />
+      <h1 className="h1">Settings</h1>
+      <div className="sub">
+        {me?.user.role === "owner"
+          ? `Everything about how ${me.tenant.name} runs in Avishkar: your clinic, your team, connections and the rules that protect patients.`
+          : "Only owners can change settings. You can read everything here."}
+      </div>
+      <nav ref={bar} className={`tabs${more.left ? " tabs--more-left" : ""}${more.right ? " tabs--more-right" : ""}`} aria-label="Settings sections">
+        {SETTINGS_TABS.map((t) => (
+          <Link key={t.href} href={t.href} className={`tabs__item${t === active ? " tabs__item--active" : ""}`}
+            aria-current={t === active ? "page" : undefined}>
+            <i className={`ti ${t.icon}`} aria-hidden="true" /> {t.text}
+          </Link>
+        ))}
+      </nav>
+      <div className="settings__panel">{children}</div>
+    </section>
+  );
+}

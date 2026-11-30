@@ -18,9 +18,6 @@ const NAV: { label?: string; items: { href: string; icon: string; text: string }
   {
     label: "System",
     items: [
-      { href: "/audit", icon: "ti-file-text", text: "Audit log" },
-      { href: "/connections", icon: "ti-plug", text: "Connections" },
-      { href: "/team", icon: "ti-users-group", text: "Team" },
       { href: "/settings", icon: "ti-settings", text: "Settings" },
       { href: "/overview", icon: "ti-sparkles", text: "Demo overview" },
     ],

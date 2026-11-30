@@ -288,3 +288,23 @@ def test_no_webhook_is_set_without_a_public_https_address(monkeypatch):
     calls = _recording_twilio(monkeypatch, "http://localhost:8000")
     result = numbers._prepare("PN" + "a" * 32, "Test Clinic")
     assert "sms_url" not in calls and result["webhook"] is False
+
+
+# ---------------- how sending works page ----------------
+
+def test_sending_rules_show_the_numbers_the_send_code_uses(client, tenant, db):
+    from app.modules.outreach.service import AUTO_REPLIES_PER_DAY, QUIET_END, QUIET_START
+    from app.modules.tenancy import merge_settings
+
+    r = client.get("/api/sending-rules").json()
+    assert r["timezone"] == "America/Phoenix"
+    assert r["quiet_hours"] == {"start": QUIET_START, "end": QUIET_END, "off": False}
+    assert r["auto_reply"] is False and r["auto_replies_per_day"] == AUTO_REPLIES_PER_DAY
+    assert r["sms_footer"] == "Reply STOP to opt out."
+
+    merge_settings(db, tenant, {"max_messages_per_patient_per_7d": 3, "quiet_hours_off": True, "demo_mode": True,
+                                "demo_phone": "+16025550100"})
+    r = client.get("/api/sending-rules").json()
+    assert r["weekly_limit"] == 3 and r["quiet_hours"]["off"] is True
+    assert r["demo"] == {"enabled": True, "has_phone": True, "has_email": False}
+    assert "+16025550100" not in str(r)  # the page needs only yes / no, not the contact itself

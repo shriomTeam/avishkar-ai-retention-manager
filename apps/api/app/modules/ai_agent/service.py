@@ -48,12 +48,25 @@ class ReplyAnalysis(BaseModel):
     summary: str = Field(description="One sentence for staff")
 
 
+MULTI_REGIONS = ("us", "eu")  # processing stays inside this boundary (Vertex AI multi-region endpoints)
+
+
+def endpoint_options(location: str) -> dict:
+    """Extra client options for a location. The SDK builds '<location>-aiplatform.googleapis.com', which is right for a
+    region (us-east1) and 'global', but a multi-region ('us', 'eu') has its own address: aiplatform.<mr>.rep.googleapis.com."""
+    if location in MULTI_REGIONS:
+        from google.genai import types
+
+        return {"http_options": types.HttpOptions(base_url=f"https://aiplatform.{location}.rep.googleapis.com/", api_version="v1")}
+    return {}
+
+
 @lru_cache
 def _client():
     from google import genai
 
     s = get_settings()
-    return genai.Client(vertexai=True, project=s.gcp_project, location=s.gemini_location)
+    return genai.Client(vertexai=True, project=s.gcp_project, location=s.gemini_location, **endpoint_options(s.gemini_location))
 
 
 def _generate(schema: type[BaseModel], system: str, facts: dict):

@@ -22,6 +22,9 @@ resource "google_sql_database_instance" "this" {
     disk_autoresize   = true
     user_labels       = var.labels
 
+    # Google-side protection: the instance cannot be deleted from the console or gcloud either, not only by Terraform.
+    deletion_protection_enabled = var.deletion_protection
+
     # Private IP only. Cloud Run reaches it through the VPC.
     ip_configuration {
       ipv4_enabled    = false
@@ -31,12 +34,19 @@ resource "google_sql_database_instance" "this" {
 
     backup_configuration {
       enabled                        = var.backups_enabled
-      point_in_time_recovery_enabled = false
+      point_in_time_recovery_enabled = var.backups_enabled # restore to any moment in the retention window
     }
 
     database_flags {
       name  = "log_min_duration_statement"
       value = "1000"
+    }
+
+    # Slow-query log lines would otherwise include the query's values (names, phone numbers, message text).
+    # 0 keeps the statement but drops the values. Errors already default to 0 (log_parameter_max_length_on_error).
+    database_flags {
+      name  = "log_parameter_max_length"
+      value = "0"
     }
   }
 }

@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { ago, api, post, useApi } from "@/lib/api";
 import { useToast } from "@/components/toast";
-import { Crumb, ErrorState, Loading, Modal } from "@/components/ui";
+import { ErrorState, Loading, Modal, SectionHead } from "@/components/ui";
 import { EmailModal, SmsModal } from "@/components/channel-modals";
 import { useMe } from "@/components/me";
 
@@ -49,14 +49,13 @@ export default function ConnectionsPage() {
   }, [running, pollUntil, reload]);
 
   return (
-    <section className="page page--active">
-      <Crumb items={["Workspace", "System", "Connections"]} />
-      <h1 className="h1">Connections</h1>
-      <div className="sub">Avishkar plugs into whatever PMS you already use. Pick one or more — we sync patient data continuously.</div>
+    <>
+      <SectionHead title="Connections"
+        sub="Your booking system, and the text and email channels Avishkar sends through. Patient data syncs continuously." />
 
       {error ? <ErrorState message={error} onRetry={reload} /> : loading && !data ? <Loading rows={6} height={76} /> : data && (
         <>
-          <h2 className="h2">Practice management systems</h2>
+          <h3 className="h3">Practice management systems</h3>
           <div className="conns">
             {data.pms.map((c) => (
               <div className="conn" key={c.key}>
@@ -75,13 +74,13 @@ export default function ConnectionsPage() {
             ))}
           </div>
 
-          <h2 className="h2">Outreach channels</h2>
+          <h3 className="h3">Outreach channels</h3>
           <SimpleList rows={data.channels} on={(r) => {
             if (r.key === "sms" || r.key === "email") setChannel(r.key);
             else if (r.key === "whatsapp") toast("WhatsApp is coming soon.");
             else toast("Phone call tasks are on for every clinic. More settings come later.");
           }} />
-          <h2 className="h2">Compliance</h2>
+          <h3 className="h3">Compliance</h3>
           <SimpleList rows={data.compliance} on={(r) => toast(`${r.name}: ${r.status_label}`)} btn="View" check />
         </>
       )}
@@ -93,7 +92,7 @@ export default function ConnectionsPage() {
         <div className="modal__actions"><button className="conn__btn" onClick={() => setCsvFor(null)}>Close</button></div>
       </Modal>}
       {modal && <PmsModal pms={modal} owner={!!isOwner} onClose={() => setModal(null)} onDone={(sync) => { setModal(null); if (sync) setPollUntil(Date.now() + 90000); void reload(); }} />}
-    </section>
+    </>
   );
 }
 

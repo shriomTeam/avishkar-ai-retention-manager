@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useApi } from "@/lib/api";
-import { Crumb, Empty, ErrorState, Loading, MenuChip } from "@/components/ui";
+import { Empty, ErrorState, Loading, MenuChip, SectionHead } from "@/components/ui";
 
 type Ev = { id: number; ts: string; summary: string; status: string; event_type: string; actor: string };
 type Group = "all" | "approvals" | "sent" | "replies" | "escalations";
@@ -30,10 +30,13 @@ export default function AuditPage() {
   ];
 
   return (
-    <section className="page page--active">
-      <Crumb items={["Workspace", "System", "Audit log"]} />
-      <h1 className="h1">Audit log</h1>
-      <div className="sub">Every message, every approval, every outcome. HIPAA &amp; TCPA compliant record of all patient outreach.</div>
+    <>
+      <SectionHead title="Audit log"
+        sub="Every message, approval and outcome, with who did it. Entries can never be edited or deleted."
+        actions={<>
+          <a className="conn__btn" href={`/api/audit/export.csv?${q}`}><i className="ti ti-download" aria-hidden="true" /> CSV</a>
+          <a className="conn__btn" href={`/api/audit/export.pdf?${q}`}><i className="ti ti-file-type-pdf" aria-hidden="true" /> PDF report</a>
+        </>} />
 
       <div className="chips">
         {chips.map((c) => (
@@ -58,14 +61,6 @@ export default function AuditPage() {
           </div>
         </div>
       )}
-
-      <div style={{ marginTop: "1rem", display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
-        <span style={{ fontSize: 13, color: "var(--av-text-muted)" }}>Export for compliance:</span>
-        <a className="table__btn table__btn--ghost" href={`/api/audit/export.csv?${q}`} style={{ textDecoration: "none" }}>
-          <i className="ti ti-download" style={{ fontSize: 14, verticalAlign: "middle", marginRight: 4 }} />CSV</a>
-        <a className="table__btn table__btn--ghost" href={`/api/audit/export.pdf?${q}`} style={{ textDecoration: "none" }}>
-          <i className="ti ti-file-type-pdf" style={{ fontSize: 14, verticalAlign: "middle", marginRight: 4 }} />PDF audit report</a>
-      </div>
-    </section>
+    </>
   );
 }

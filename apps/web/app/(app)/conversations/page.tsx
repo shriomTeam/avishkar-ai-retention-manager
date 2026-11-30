@@ -107,7 +107,7 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
         <div ref={end} />
       </div>
       {!data.auto_reply && data.pending.length === 0 && (
-        <div className="conv__hint">Auto-reply is off. New patient messages get a draft here for you to approve. <Link href="/connections">Change in Connections</Link></div>
+        <div className="conv__hint">Auto-reply is off. New patient messages get a draft here for you to approve. <Link href="/settings/connections">Change in Settings › Connections</Link></div>
       )}
     </div>
   );

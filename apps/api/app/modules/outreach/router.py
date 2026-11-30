@@ -9,16 +9,27 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.security import Principal, current_principal, require_owner
-from app.modules import audit
-from app.modules.outreach import conversations, email_config, numbers
+from app.modules import audit, rules
+from app.modules.outreach import conversations, email_config, numbers, status
 from app.modules.outreach.providers import ProviderError
-from app.modules.outreach.service import auto_reply_enabled, send_test_email, send_test_sms
+from app.modules.outreach.service import (
+    AUTO_REPLIES_PER_DAY,
+    QUIET_END,
+    QUIET_START,
+    SMS_FOOTER,
+    auto_reply_enabled,
+    send_test_email,
+    send_test_sms,
+)
 from app.modules.tenancy import (
+    demo_mode,
     get_tenant,
     get_tenant_by_sms_number,
     merge_settings,
     normalize_sms_number,
+    quiet_hours_off,
     set_sms_number,
+    tenant_setting,
 )
 
 log = logging.getLogger(__name__)
@@ -33,6 +44,33 @@ def _twilio_call(fn, *args):
         raise HTTPException(409, str(exc)) from None
     except numbers.NumberError as exc:
         raise HTTPException(400, str(exc)) from None
+
+
+# ---------------- how sending works ----------------
+
+@router.get("/sending-rules")
+def sending_rules(p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    """The numbers behind every check a message passes, for the "How sending works" page. Read only, any team member.
+
+    Taken from the same constants and settings the send code uses, so the page cannot drift from the real rules.
+    """
+    t = get_tenant(db, p.tenant_id)
+    demo = demo_mode(t)
+    return {
+        "clinic": t.name, "timezone": t.timezone,
+        "quiet_hours": {"start": QUIET_START, "end": QUIET_END, "off": quiet_hours_off(t)},
+        "weekly_limit": int(tenant_setting(t, "max_messages_per_patient_per_7d")),
+        "daily_new_actions": int(tenant_setting(t, "daily_new_actions_limit")),
+        "positive_daily_cap": rules.POSITIVE_DAILY_CAP,
+        "cooldown_days": get_settings().action_cooldown_days,
+        "max_dormant_days": rules.MAX_DORMANT_DAYS,
+        "demo": {"enabled": demo["enabled"], "has_phone": bool(demo["phone"]), "has_email": bool(demo["email"])},
+        "auto_reply": auto_reply_enabled(t), "auto_replies_per_day": AUTO_REPLIES_PER_DAY,
+        "sms_footer": SMS_FOOTER.strip(),
+        "email_ready": status.email_setup_problem(t) is None,
+        "has_review_link": bool(tenant_setting(t, "review_url")),
+        "has_booking_link": bool(tenant_setting(t, "booking_url")),
+    }
 
 
 # ---------------- SMS (Twilio) ----------------

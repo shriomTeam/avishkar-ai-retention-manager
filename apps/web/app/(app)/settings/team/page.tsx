@@ -3,7 +3,7 @@ import { useState } from "react";
 import { api, post, useApi } from "@/lib/api";
 import { useToast } from "@/components/toast";
 import { useMe } from "@/components/me";
-import { Crumb, Empty, ErrorState, Loading, Modal } from "@/components/ui";
+import { Empty, ErrorState, Loading, Modal, SectionHead } from "@/components/ui";
 
 type Member = { id: string; email: string; name: string; role: "owner" | "staff" };
 
@@ -26,18 +26,14 @@ export default function TeamPage() {
     act(() => api(`/team/${m.id}`, { method: "PATCH", body: JSON.stringify({ role }) }), "Role changed");
 
   return (
-    <section className="page page--active">
-      <Crumb items={["Workspace", "System", "Team"]} />
-      <h1 className="h1">Team</h1>
-      <div className="sub">
-        People who can sign in with Google. Owners manage connections, settings and the team. Staff review and approve messages.
-      </div>
-
-      {isOwner && (
-        <div className="chips">
-          <button className="chip chip--active" onClick={() => setAdding(true)}>+ Add team member</button>
-        </div>
-      )}
+    <>
+      <SectionHead title="Team"
+        sub="People who can sign in with Google. Owners manage connections, settings and the team. Staff review and approve messages."
+        actions={isOwner && (
+          <button className="conn__btn conn__btn--primary" onClick={() => setAdding(true)}>
+            <i className="ti ti-user-plus" aria-hidden="true" /> Add team member
+          </button>
+        )} />
 
       {error ? <ErrorState message={error} onRetry={reload} /> : loading && !data ? <Loading rows={3} height={56} /> : !data || data.length === 0 ? (
         <Empty title="No team members" />
@@ -79,7 +75,7 @@ export default function TeamPage() {
       )}
 
       {adding && <AddModal onClose={() => setAdding(false)} onDone={() => { setAdding(false); void reload(); }} />}
-    </section>
+    </>
   );
 }
 

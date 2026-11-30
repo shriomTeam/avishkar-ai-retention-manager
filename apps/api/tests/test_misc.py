@@ -26,3 +26,12 @@ def test_audit_events_are_done_unless_something_is_still_waiting(db, tenant, mak
 
     created = db.scalar(select(audit.AuditEvent).where(audit.AuditEvent.action_id == a.id, audit.AuditEvent.event_type == "action_created"))
     assert created.status == "queued"  # a suggested action is waiting for a person
+
+
+def test_gemini_multi_region_uses_its_own_endpoint():
+    """'us' keeps patient text in the US. The SDK would build us-aiplatform.googleapis.com, which is not that endpoint."""
+    from app.modules.ai_agent.service import endpoint_options
+
+    opts = endpoint_options("us")["http_options"]
+    assert opts.base_url == "https://aiplatform.us.rep.googleapis.com/" and opts.api_version == "v1"
+    assert endpoint_options("us-east1") == {} and endpoint_options("global") == {}

@@ -19,10 +19,11 @@ module "stack" {
   sendgrid_api_key            = var.sendgrid_api_key
   sendgrid_webhook_public_key = var.sendgrid_webhook_public_key
 
-  # Smallest sizes. Dev only: no backups, no deletion protection, tiny database.
+  # Smallest sizes, but with backups and deletion protection: this environment can hold real patient data (HIPAA
+  # requires a backup and recovery plan). To delete the database on purpose, set sql_deletion_protection = false first.
   sql_tier                = "db-f1-micro"
-  sql_backups_enabled     = false
-  sql_deletion_protection = false
+  sql_backups_enabled     = true
+  sql_deletion_protection = true
   api_max_instances       = 2
   worker_max_instances    = 2
   web_max_instances       = 2

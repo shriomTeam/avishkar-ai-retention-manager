@@ -5,7 +5,7 @@ const CARDS = [
   { href: "/at-risk", icon: "ti-activity-heartbeat", title: "At-risk patients", text: "Churn prediction before patients lapse. Intervene 30–60 days early." },
   { href: "/dormant", icon: "ti-users", title: "Dormant list", text: "Patients who already lapsed, ranked by recovery value. AI-drafted outreach for each." },
   { href: "/reports", icon: "ti-chart-bar", title: "Reports", text: "Revenue recovered, bookings generated, breakdown by treatment, provider, and action." },
-  { href: "/audit", icon: "ti-file-text", title: "Audit log", text: "Every message, every approval, every outcome. HIPAA-ready compliance trail." },
+  { href: "/audit", icon: "ti-file-text", title: "Audit log", text: "Every message, every approval, every outcome. A record that cannot be edited, ready for a HIPAA audit." },
   { href: "/connections", icon: "ti-plug", title: "Connections", text: "Plug into any PMS. SMS, email, WhatsApp, phone tasks. Switch channels per patient." },
 ];
 
@@ -19,8 +19,8 @@ export default function OverviewPage() {
           Avishkar watches every patient every day, decides the specific action for each one, and handles the outreach — your team approves what goes out. Works with whatever PMS you already use.
         </div>
         <div className="pill-row">
-          <div className="pill">HIPAA compliant</div>
-          <div className="pill">TCPA compliant</div>
+          <div className="pill">Built for HIPAA</div>
+          <div className="pill">TCPA rules built in</div>
           <div className="pill">Works with Boulevard, Zenoti, Jane, Mangomint, PatientNow</div>
           <div className="pill">You pay on recovered revenue</div>
         </div>
