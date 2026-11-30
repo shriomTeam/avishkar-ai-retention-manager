@@ -13,3 +13,6 @@ platform_admin_emails = ["vishnu.arredhula@avishkar.app", "shriom.tyagi@avishkar
 sms_provider        = "twilio"
 email_provider      = "sendgrid"
 sendgrid_from_email = "noreply@avishkar.app"
+
+# Custom domain for the web app. The API accepts browser calls from these origins as well as the Cloud Run address.
+extra_allowed_origins = ["https://retention.avishkar.app"]
