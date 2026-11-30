@@ -27,6 +27,7 @@ def create_app() -> FastAPI:
     from app.modules.actions.router import router as actions_router
     from app.modules.admin.router import router as admin_router
     from app.modules.audit.router import router as audit_router
+    from app.modules.brand.router import router as brand_router
     from app.modules.connectors.router import router as connectors_router
     from app.modules.outreach.router import router as outreach_router
     from app.modules.reports.router import router as reports_router
@@ -36,7 +37,7 @@ def create_app() -> FastAPI:
     from app.modules.webhooks.router import router as webhooks_router
 
     guard = [Depends(check_origin)]
-    for r in (admin_router, tenancy_router, audit_router, connectors_router, outreach_router, sync_router, actions_router, rules_router, reports_router):
+    for r in (admin_router, tenancy_router, audit_router, brand_router, connectors_router, outreach_router, sync_router, actions_router, rules_router, reports_router):
         app.include_router(r, prefix="/api", dependencies=guard)
     app.include_router(webhooks_router)  # public, signature checked
     return app

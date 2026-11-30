@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.tasks import enqueue
-from app.modules import actions, ai_agent, audit, patients
+from app.modules import actions, ai_agent, audit, brand, patients
 from app.modules.outreach import email_config
 from app.modules.outreach.models import Message
 from app.modules.outreach.providers import ProviderError, get_email_provider, get_sms_provider
@@ -341,6 +341,7 @@ def process_inbound(db: Session, message_id: uuid.UUID, again: bool = False) -> 
             "clinic_name": tenant.name, "booking_url": tenant_setting(tenant, "booking_url") or None,
             "patient_first_name": patient.first_name, "main_treatment": patient.main_treatment,
             "patient_message": body[:1000], "recent_messages": _thread(db, patient.id),
+            "brand_guide": brand.style_guide(brand.get_voice(db, tenant.id), tenant.name),
         })
     if draft is not None and not draft.needs_human:
         return _reply_card(db, tenant, patient, analysis, body, draft)

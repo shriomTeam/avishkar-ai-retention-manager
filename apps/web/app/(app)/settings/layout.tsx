@@ -8,6 +8,7 @@ import { Crumb } from "@/components/ui";
 /** Settings holds everything about how the clinic's workspace runs, one tab each. */
 const SETTINGS_TABS = [
   { href: "/settings", icon: "ti-adjustments-horizontal", text: "General" },
+  { href: "/settings/voice", icon: "ti-message-heart", text: "Brand voice" },
   { href: "/settings/team", icon: "ti-users-group", text: "Team" },
   { href: "/settings/connections", icon: "ti-plug", text: "Connections" },
   { href: "/settings/audit", icon: "ti-file-text", text: "Audit log" },

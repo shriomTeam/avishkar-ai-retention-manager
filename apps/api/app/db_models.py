@@ -2,6 +2,7 @@
 
 from app.modules.actions.models import Action, Outbox  # noqa: F401
 from app.modules.audit.models import AuditEvent  # noqa: F401
+from app.modules.brand.models import BrandProfile  # noqa: F401
 from app.modules.connectors.models import Connection  # noqa: F401
 from app.modules.outreach.models import Message  # noqa: F401
 from app.modules.patients.models import (  # noqa: F401
