@@ -68,8 +68,13 @@ def summary(db: Session, tenant_id: uuid.UUID, days: int = 30, now: datetime | N
 
     sent = db.scalar(text("""SELECT COUNT(*) FROM retention.messages WHERE tenant_id=:t AND direction='out'
                              AND status IN ('sent','delivered') AND created_at >= :s AND created_at < :e"""), p) or 0
-    replies = db.scalar(text("""SELECT COUNT(*) FROM retention.messages WHERE tenant_id=:t AND direction='in'
-                                AND created_at >= :s AND created_at < :e"""), p) or 0
+    # Reply rate counts patients, not messages: patients who wrote back, out of patients we texted. It can never pass 100%.
+    reached, replied = db.execute(text("""
+        WITH out_p AS (SELECT DISTINCT patient_id FROM retention.messages WHERE tenant_id=:t AND direction='out'
+                       AND status IN ('sent','delivered') AND created_at >= :s AND created_at < :e),
+             in_p AS (SELECT DISTINCT patient_id FROM retention.messages WHERE tenant_id=:t AND direction='in'
+                      AND created_at >= :s AND created_at < :e)
+        SELECT (SELECT COUNT(*) FROM out_p), (SELECT COUNT(*) FROM out_p JOIN in_p USING (patient_id))"""), p).one()
 
     weekly = []
     for i in range(5, -1, -1):
@@ -105,7 +110,7 @@ def summary(db: Session, tenant_id: uuid.UUID, days: int = 30, now: datetime | N
         "metrics": {
             "patients_recovered": rec, "patients_recovered_prev": prev_rec,
             "revenue_recovered": float(rev), "revenue_recovered_prev": float(prev_rev),
-            "messages_sent": sent, "reply_rate": round(100 * replies / sent, 1) if sent else 0.0,
+            "messages_sent": sent, "reply_rate": round(100 * replied / reached, 1) if reached else 0.0,
             "bookings": bookings, "msg_to_book_rate": round(100 * bookings / sent) if sent else 0,
         },
         "weekly_bookings": weekly,

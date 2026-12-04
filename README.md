@@ -49,7 +49,7 @@ Each folder in `apps/api/app/modules/` is one module. It owns its tables, its lo
 
 **Rule:** a module uses another module only through its `__init__.py`. A test (`tests/test_architecture.py`) fails if code reaches inside another module. `app/orchestration.py` is the only place that wires several modules into one workflow.
 
-Other folders: `apps/web` (Next.js), `apps/mock-zenoti` (fake Zenoti server for local tests), `infra` (Terraform), `.github/workflows` (CI/CD).
+Other folders: `apps/web` (Next.js), `apps/mock-zenoti` (fake Zenoti server for local tests), `apps/sms-simulator` (a local chat page that plays the patient, see its README), `infra` (Terraform), `.github/workflows` (CI/CD).
 
 ## Ingestion layer (platform integrations)
 

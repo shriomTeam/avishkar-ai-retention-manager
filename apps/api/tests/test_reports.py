@@ -47,3 +47,17 @@ def test_booking_before_outreach_or_long_after_is_not_attributed(db, tenant, mak
     _appt(db, tenant, p, "early", NOW - timedelta(days=10))  # booked before we messaged
     _appt(db, tenant, p, "late", NOW + timedelta(days=30))   # more than 14 days after
     assert reports.attribute_outcomes(db, tenant.id) == 0
+
+
+def test_reply_rate_counts_patients_and_never_passes_100(db, tenant, make_patient):
+    from app.modules.outreach import Message
+
+    p = make_patient()
+    when = NOW - timedelta(days=2)
+    db.add(Message(tenant_id=tenant.id, patient_id=p.id, channel="sms", direction="out", body="hi", provider="spy", status="sent", created_at=when))
+    for i in range(3):  # one patient writes three times: still one reply
+        db.add(Message(tenant_id=tenant.id, patient_id=p.id, channel="sms", direction="in", body=f"yes {i}", provider="spy", status="received",
+                       created_at=when + timedelta(hours=i + 1)))
+    db.flush()
+    m = reports.summary(db, tenant.id, 30, NOW)["metrics"]
+    assert m["messages_sent"] == 1 and m["reply_rate"] == 100.0

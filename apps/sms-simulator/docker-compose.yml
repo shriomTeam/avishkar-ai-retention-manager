@@ -1,0 +1,7 @@
+# Local only. The port is open on this computer only (127.0.0.1): the page has no login.
+services:
+  sms-simulator:
+    build: .
+    env_file: .env
+    ports: ["127.0.0.1:8100:8100"]
+    restart: "no"
