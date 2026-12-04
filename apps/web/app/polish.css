@@ -1,0 +1,134 @@
+/* Design polish. Loaded last, so it only overrides. design.css and extras.css stay as they were.
+   To go back to the old look, remove the `import "./polish.css"` line in layout.tsx.
+
+   Rules used (ui-ux-pro-max): contrast 4.5:1, text never below 12px, touch targets 40-44px,
+   one clear primary action per screen, semantic colour tokens, no layout shift on hover. */
+
+:root {
+  /* 1. Contrast: the old "subtle" grey was 2.8:1 on white. Both greys now pass 4.5:1 on white and on the grey surface. */
+  --av-text-muted:  #555555;   /* 7.5:1 */
+  --av-text-subtle: #6b6b6b;   /* 5.3:1 */
+  --av-border:        #e4e4e4;
+  --av-border-strong: #c4c4c4;
+
+  /* 2. Semantic status colours, so no screen picks its own hex. */
+  --st-danger: #A32D2D;  --st-danger-bg: #FDECEA;  --st-danger-line: #F0C1BC;
+  --st-warn:   #7A4A00;  --st-warn-bg:   #FFF4CE;  --st-warn-line:   #F2D675;
+  --st-ok:     #2E6410;  --st-ok-bg:     #E8F5E9;  --st-ok-line:     #B8D4BB;
+  --st-info:   #185FA5;  --st-info-bg:   #E6F1FB;  --st-info-line:   #B5D4F4;
+  --av-accent-ink: #2E6410;    /* the lime as text on white */
+  --av-focus: #0a0a0a;
+
+  /* 3. Spacing and type scale (4px rhythm). */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px;
+  --fs-xs: 12px; --fs-sm: 13px; --fs-md: 15px; --fs-lg: 18px; --fs-xl: 24px;
+  --shadow-1: 0 1px 2px rgba(10,10,10,.06);
+  --shadow-2: 0 8px 24px rgba(10,10,10,.14);
+  --tap: 40px;                 /* touch target on desktop, 44px on touch screens (below) */
+}
+
+body { font-size: 15px; line-height: 1.55; }
+.h1 { font-size: var(--fs-xl); font-weight: 600; letter-spacing: -0.01em; }
+.h2 { font-weight: 600; }
+.sub { font-size: 15px; max-width: 70ch; }
+.crumb { font-size: var(--fs-sm); }
+a { text-underline-offset: 3px; }
+
+/* ---- Text sizes: nothing below 12px ---- */
+.nav__label, .workspace__role, .note__badge, .risk-pill, .bar__label, .bar__value, .note__pill, .note__tick,
+.note__reach-why, .metric__delta, .conv__time, .conv__state, .bubble__meta, .draft__help, .conv__hint { font-size: var(--fs-xs); }
+.note__context, .table__sub, .note__reach-label, .note__rewrite, .note__link, .log__time, .conn__status,
+.bulksend__text span, .demo-box__help, .conv__meta, .conv__preview { font-size: var(--fs-sm); }
+.note__preview, .note__edit { font-size: var(--fs-sm); line-height: 1.55; }
+.note__action { font-size: 14px; }
+.note__name { font-size: 15px; font-weight: 600; }
+.note__preview { font-style: normal; }                 /* italics are hard to read in long drafts */
+.table td { font-size: 14px; }
+.metric__label, .card__title { letter-spacing: .05em; }
+.metric__value { font-size: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.table td, .metric__value, .breakdown__value, .bulksend__count { font-variant-numeric: tabular-nums; }
+
+/* ---- Buttons: bigger hit area, one clear primary ---- */
+.note__btn, .table__btn, .conn__btn, .chip, .bulksend__btn, .bulkbar__clear, .cta-btn {
+  min-height: var(--tap); display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  transition: background .15s ease, border-color .15s ease, opacity .15s ease, box-shadow .15s ease;
+}
+.note__btn, .table__btn, .conn__btn { font-size: 14px; padding: 0 16px; }
+.chip { font-size: 14px; padding: 0 16px; }
+.cta-btn { font-size: 15px; font-weight: 600; padding: 0 24px; }
+.nav__item { min-height: var(--tap); font-size: 15px; }
+.nav__item--active { box-shadow: var(--shadow-1); }
+.note__channel { min-height: 32px; padding: 0 12px; font-size: 13px; }
+.note__check { width: 22px; height: 22px; }
+.note__btn--primary, .table__btn { box-shadow: var(--shadow-1); }
+.note__btn:hover, .table__btn:hover:not(:disabled) { opacity: 1; }
+.note__btn--primary:hover { background: #2a2a2a; }
+.note__btn--secondary { border-width: 1.5px; font-weight: 500; }
+/* A disabled button must look like a state, not like a broken button. */
+.note__btn:disabled, .table__btn:disabled, .conn__btn:disabled {
+  opacity: 1; background: var(--av-surface-2); color: var(--av-text-muted); border: 1px solid var(--av-border);
+  box-shadow: none; cursor: default;
+}
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
+  outline: 3px solid var(--av-focus); outline-offset: 2px;
+}
+
+/* ---- Today: the cards are the product, the bulk bar is secondary ---- */
+.bulksend { background: var(--av-surface); box-shadow: none; }
+.bulksend__btn { background: var(--av-bg); color: var(--av-text); border: 1.5px solid var(--av-border-strong); font-weight: 600; padding: 0 14px; }
+.bulksend__btn:hover:not(:disabled) { opacity: 1; border-color: var(--av-text); background: var(--av-bg); }
+.bulksend__btn:disabled { background: var(--av-surface-2); color: var(--av-text-muted); border-color: var(--av-border); opacity: 1; }
+.bulksend__count { background: var(--av-accent); color: var(--av-primary); font-weight: 600; }
+.bulksend__btn:disabled .bulksend__count { background: var(--av-border); color: var(--av-text-muted); }
+.notes { gap: var(--sp-4); grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+.note { padding: 18px; box-shadow: var(--shadow-1); transition: box-shadow .15s ease; }
+.note:hover { transform: none; box-shadow: 0 4px 14px rgba(10,10,10,.10); }   /* no jump on hover */
+.note__badge { padding: 3px 10px; }
+.note__preview { padding: 12px; }
+.note__buttons { padding-top: var(--sp-2); }
+.note__rewrite { min-height: 32px; }
+
+/* ---- Tables: no cramped columns ---- */
+.table th { white-space: nowrap; font-size: var(--fs-xs); }
+.table td { padding: 16px; }
+.table td:nth-child(3) { min-width: 240px; line-height: 1.45; }
+.table .table__btn { white-space: nowrap; }
+.table thead { position: sticky; top: 0; }
+
+/* ---- Metrics, empty states ---- */
+.metric { box-shadow: var(--shadow-1); background: var(--av-bg); }
+.metric__delta { color: var(--st-ok); font-weight: 500; }
+.metric__delta--down { color: var(--st-danger); }
+.state { padding: 3rem 1.5rem; }
+.state__title { font-size: 16px; font-weight: 600; }
+.state--error { background: var(--st-danger-bg); border-color: var(--st-danger-line); color: #4A1B0C; }
+.demo-banner { background: var(--st-warn-bg); color: #4F3300; border-color: var(--st-warn-line); font-size: 14px; }
+.demo-box--on { background: #FFFBEB; border-color: var(--st-warn-line); }
+.log__status { font-size: var(--fs-xs); }
+
+/* ---- Sign-in ---- */
+.login { background: linear-gradient(180deg, var(--av-surface) 0%, #ffffff 100%); flex-direction: column; gap: 20px; }
+.login__card { max-width: 400px; padding: 2.25rem 2rem; box-shadow: var(--shadow-2); }
+.login__card .brand__mark { width: 44px; height: 44px; border-radius: 12px; font-size: 24px; }
+.login__card .brand__name { font-size: 24px; font-weight: 600; }
+.login__tag { margin: 0 0 1.25rem; font-size: 15px; color: var(--av-text-muted); }
+.login__foot { font-size: var(--fs-sm); color: var(--av-text-muted); max-width: 400px; text-align: center; line-height: 1.5; }
+
+/* ---- Missing-page screen ---- */
+.lost { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; }
+.lost__code { font-size: 14px; letter-spacing: .08em; text-transform: uppercase; color: var(--av-text-muted); }
+.lost h1 { margin: 0; font-size: 28px; font-weight: 600; }
+.lost p { margin: 0 0 12px; color: var(--av-text-muted); max-width: 40ch; }
+
+/* ---- Touch screens: 44px targets ---- */
+@media (pointer: coarse), (max-width: 900px) {
+  :root { --tap: 44px; }
+  .topbar__btn { width: 44px; height: 44px; }
+  .note__channel { min-height: 40px; }
+  .page { padding: 1.25rem 1rem; }
+  .notes { grid-template-columns: 1fr; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition-duration: .01ms !important; animation-duration: .01ms !important; }
+}

@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { post, useApi, money } from "@/lib/api";
 import { useToast } from "@/components/toast";
 import { Chips, Crumb, Empty, ErrorState, Loading, Modal } from "@/components/ui";
@@ -158,6 +158,30 @@ export default function TodayPage() {
 type Channel = "sms" | "email" | "call";
 const NAMES: Record<Channel, string> = { sms: "text", email: "email", call: "call" };
 
+/* Keeps every card about the same height: long text is cut after a few lines, with a Show more link. */
+function Clamp({ children, lines = 4 }: { children: React.ReactNode; lines?: number }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [long, setLong] = useState(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || open) return;
+    const check = () => setLong(el.scrollHeight > el.clientHeight + 1);
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [open, children]);
+  return (
+    <>
+      <div ref={ref} className={open ? undefined : "clamp"} style={open ? undefined : { WebkitLineClamp: lines }}>{children}</div>
+      {(long || open) && (
+        <button type="button" className="note__link" onClick={() => setOpen((v) => !v)}>{open ? "Show less" : "Show more"}</button>
+      )}
+    </>
+  );
+}
+
 function Note({ card: c, view, checked, onCheck, run, refresh }: {
   card: Card; view: View; checked: boolean; onCheck: (on: boolean) => void;
   run: (fn: () => Promise<unknown>, ok: string) => Promise<void>; refresh: () => Promise<void>;
@@ -271,14 +295,14 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
               {c.previews.length > 1 && <span className="note__pill">{pv.label}</span>}
               {pv.channel === "email" && pv.subject && <div className="note__subject">Subject: {pv.subject}</div>}
               {pv.channel === "call"
-                ? <><span className="note__preview-label">Why call:</span> {pv.text}
+                ? <><Clamp lines={3}><span className="note__preview-label">Why call:</span> {pv.text}</Clamp>
                     {messages.length > 0 && pv.script && (
                       <button type="button" className="note__link" onClick={() => setShowScript((v) => !v)}>
                         {showScript ? "Hide call script" : "Show call script"}</button>
                     )}
                     {(showScript || messages.length === 0) && pv.script &&
                       <div className="note__script" style={{ marginTop: 8 }}><span className="note__preview-label">Script:</span> {pv.script}</div>}</>
-                : <span className={pv.channel === "email" ? "note__clamp" : undefined}>&ldquo;{pv.text}&rdquo;</span>}
+                : <Clamp>&ldquo;{pv.text}&rdquo;</Clamp>}
             </div>
           ))}
         </div>
@@ -286,7 +310,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
         <div className={c.preview.type === "context" ? "note__preview note__preview--plain" : "note__preview"}>
           {c.preview.type === "context"
             ? <><span className="note__preview-label">{c.preview.label}</span> {c.preview.text}</>
-            : <>{c.channel === "email" && c.subject && <div className="note__subject">Subject: {c.subject}</div>}&ldquo;{c.preview.text}&rdquo;</>}
+            : <>{c.channel === "email" && c.subject && <div className="note__subject">Subject: {c.subject}</div>}<Clamp>&ldquo;{c.preview.text}&rdquo;</Clamp></>}
           {showScript && c.call_script && <div className="note__script" style={{ marginTop: 8, fontStyle: "normal" }}><span className="note__preview-label">Script:</span> {c.call_script}</div>}
         </div>
       )}

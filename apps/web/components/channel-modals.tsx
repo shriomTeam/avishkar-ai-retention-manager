@@ -126,7 +126,7 @@ function TestText({ saved, live, setErr }: { saved: string | null; live: boolean
       <label className="field" style={{ margin: 0 }}>Send a test text to
         <div style={{ display: "flex", gap: 8 }}>
           <input className="input" type="tel" style={{ flex: 1 }} placeholder="+16025550123" value={to} onChange={(e) => setTo(e.target.value)} required={!saved} />
-          <button className="conn__btn" style={{ height: 40 }} disabled={busy || (!to.trim() && !saved)}>{busy ? "Sending…" : "Send test"}</button>
+          <button className="conn__btn" disabled={busy || (!to.trim() && !saved)}>{busy ? "Sending…" : "Send test"}</button>
         </div>
         <span className="table__sub" style={{ textTransform: "none", letterSpacing: 0, display: "block", marginTop: 4 }}>
           {saved ? "The last number you used is filled in. " : ""}Use your own phone, in international format.{live ? "" : " Test mode: nothing is delivered."}
@@ -223,7 +223,7 @@ function BuyNew({ hasNumber, onDone, setErr }: { hasNumber: boolean; onDone: (m:
         <label className="field" style={{ margin: 0, flex: 1 }}>US area code
           <input className="input" inputMode="numeric" pattern="\d{3}" maxLength={3} placeholder="602" value={area} onChange={(e) => setArea(e.target.value.replace(/\D/g, ""))} required />
         </label>
-        <button className="conn__btn conn__btn--primary" style={{ height: 40 }} disabled={searching || area.length !== 3}>{searching ? "Searching…" : "Search"}</button>
+        <button className="conn__btn conn__btn--primary" disabled={searching || area.length !== 3}>{searching ? "Searching…" : "Search"}</button>
       </form>
 
       {found && found.numbers.length === 0 && <p style={{ fontSize: 13, color: "var(--av-text-muted)" }}>No numbers found for this area code. Popular area codes can be sold out. Try a nearby one.</p>}
