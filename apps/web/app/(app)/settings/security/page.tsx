@@ -244,6 +244,10 @@ export default function SecurityPage() {
           <div key={t} className="sec-roadmap__item"><i className="ti ti-progress" aria-hidden="true" /> {t}</div>
         ))}
       </div>
+
+      <p className="section-head__sub" style={{ marginTop: 24 }}>
+        Our public pages: <Link href="/privacy" target="_blank">Privacy policy</Link> and <Link href="/terms" target="_blank">Terms of service</Link>.
+      </p>
     </div>
   );
 }

@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import Script from "next/script";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -59,7 +60,7 @@ export function SignIn({ title, sub, prefix, redirectTo, devEmail }: {
       <div className="login__card">
         <div className="brand"><div className="brand__mark">∞</div><div className="brand__name">avishkar</div></div>
         <h1 className="h1" style={{ fontSize: 20 }}>{title}</h1>
-        <div className="sub">{sub}</div>
+        <p className="login__tag">{sub}</p>
         {cfgError && <div className="form-error">{cfgError}</div>}
         {cfg?.mode === "google" && <div ref={btn} style={{ display: "flex", justifyContent: "center", minHeight: 44 }} />}
         {cfg?.mode === "dev" && (
@@ -73,6 +74,7 @@ export function SignIn({ title, sub, prefix, redirectTo, devEmail }: {
         )}
         {error && <div className="form-error" role="alert">{error}</div>}
       </div>
+      <p className="login__foot">Sign in with the Google account your clinic owner added. Need access? Ask your clinic owner to add you under Settings › Team. <Link href="/privacy">Privacy policy</Link> · <Link href="/terms">Terms</Link></p>
     </div>
   );
 }

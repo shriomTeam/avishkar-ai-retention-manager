@@ -1,0 +1,17 @@
+.legal { min-height: 100vh; background: #fff; color: #0a0a0a; display: flex; flex-direction: column; }
+.legal .legal__mark { width: 32px; height: 32px; border-radius: 8px; background: #0a0a0a; color: #b8f76a; display: flex; align-items: center; justify-content: center; font-size: 19px; font-weight: 500; }
+.legal .legal__main { flex: 1; padding: clamp(40px, 6vw, 80px) 24px; }
+.legal .legal__wrap { max-width: 760px; margin: 0 auto; }
+.legal .legal__h1 { font-size: clamp(32px, 5vw, 48px); font-weight: 600; letter-spacing: -.03em; line-height: 1.1; margin: 12px 0 8px; }
+.legal .legal__meta { font-size: 14px; color: #5c5c5c; margin: 0 0 20px; }
+.legal .legal__intro { font-size: 18px; line-height: 1.6; color: #333; margin: 0 0 32px; }
+.legal .legal__sec { padding-top: 28px; margin-top: 28px; border-top: 1px solid #e8e8e8; }
+.legal .legal__sec h2 { font-size: 22px; font-weight: 600; letter-spacing: -.015em; margin: 0 0 12px; }
+.legal .legal__sec p, .legal .legal__sec li { font-size: 16px; line-height: 1.7; color: #333; }
+.legal .legal__sec p { margin: 0 0 12px; }
+.legal .legal__sec ul { margin: 0 0 12px; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; }
+.legal .legal__sec a, .legal .legal__contact a { color: #2E6410; font-weight: 500; text-underline-offset: 3px; }
+.legal .legal__contact { margin-top: 40px; padding: 20px 24px; background: #fafafa; border: 1px solid #e8e8e8; border-radius: 16px; font-size: 16px; }
+.legal .legal__foot { padding: 28px 0; border-top: 1px solid #e8e8e8; font-size: 14px; color: #5c5c5c; }
+.legal .legal__foot a { color: #5c5c5c; }
+.legal .legal__foot a:hover { color: #0a0a0a; }
