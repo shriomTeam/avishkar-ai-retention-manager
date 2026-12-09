@@ -33,7 +33,7 @@ function when(iso: string) {
 }
 
 export default function ConversationsPage() {
-  const { t, ts } = useT();
+  const { t, ts, mt } = useT();
   const [filter, setFilter] = useState<Filter>("all");
   const [sel, setSel] = useState<string | null>(null);
   const list = useApi<Row[]>(`/conversations?filter=${filter}`);
@@ -67,7 +67,7 @@ export default function ConversationsPage() {
               <button key={r.patient_id} role="listitem" className={`conv__item${r.patient_id === active ? " conv__item--active" : ""}`}
                 onClick={() => { setSel(r.patient_id); setMobileThread(true); }}>
                 <span className="conv__top"><span className="conv__name">{r.name}</span><span className="conv__time">{when(r.at)}</span></span>
-                <span className="conv__preview"><ChannelIcon channel={r.channel} /> {r.direction === "out" ? t("You: ") : ""}{r.preview}</span>
+                <span className="conv__preview"><ChannelIcon channel={r.channel} /> {r.direction === "out" ? t("You: ") : ""}{mt(r.preview)}</span>
                 <span className={`conv__state conv__state--${r.state}`}>{ts(r.state_label)}</span>
               </button>
             ))}
@@ -80,7 +80,7 @@ export default function ConversationsPage() {
 }
 
 function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => void; onBack: () => void }) {
-  const { t, tn, ts } = useT();
+  const { t, tn, ts, mt } = useT();
   const { data, error, reload } = useApi<Thread>(`/conversations/${id}`);
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [data?.messages.length]);
@@ -112,8 +112,8 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
       <div className="conv__msgs">
         {data.messages.map((m) => (
           <div key={m.id} className={`bubble bubble--${m.direction}`}>
-            {m.subject && <div className="bubble__subject">{m.subject}</div>}
-            <div className="bubble__text">{m.text}</div>
+            {m.subject && <div className="bubble__subject">{mt(m.subject)}</div>}
+            <div className="bubble__text">{mt(m.text)}</div>
             <div className="bubble__meta">
               <ChannelIcon channel={m.channel} /> {ts(m.sender)} · {when(m.at)}{m.status === "failed" ? ` · ${t("Failed")}${m.error ? `: ${m.error}` : ""}` : ""}
             </div>
@@ -136,7 +136,7 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
 }
 
 function Draft({ d, patientId, waiting, autoReply, onDone }: { d: Pending; patientId: string; waiting: number; autoReply: boolean; onDone: () => void }) {
-  const { t, tn } = useT();
+  const { t, tn, show } = useT();
   const [text, setText] = useState(d.draft);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -151,7 +151,7 @@ function Draft({ d, patientId, waiting, autoReply, onDone }: { d: Pending; patie
     return (
       <div className="draft draft--human" role="status">
         <div className="draft__title"><i className="ti ti-user-exclamation" /> {t("This message needs a person")}</div>
-        <div className="draft__text">{d.draft || d.context}</div>
+        <div className="draft__text">{show(d.draft || d.context)}</div>
         <div className="draft__help">
           {t("Answer the patient yourself (call or text). Then click Resolve so the agent can answer the next messages.")}
           {waiting > 0 && <> <strong>{tn(waiting, "{n} text is waiting.", "{n} texts are waiting.")}</strong> {t("The agent will write one reply to the newest text, using the whole thread.")}</>}

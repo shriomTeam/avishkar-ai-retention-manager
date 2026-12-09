@@ -10,6 +10,51 @@ export const LANG_COOKIE = "lang";
 
 let current: Lang = "en";  // lets plain helpers (money, ago) read the language without a hook
 export const currentLang = () => current;
+
+/* Stored messages (texts, emails, drafts, call scripts) are written in the clinic language. On a French screen the API
+   translates what is shown, once, and keeps the result. The stored text never changes. */
+const mtCache = new Map<string, string>();
+const mtAsked = new Set<string>();
+const mtWaiting = new Set<string>();
+const mtListeners = new Set<() => void>();
+let mtTimer: ReturnType<typeof setTimeout> | undefined;
+const MT_MAX_TEXTS = 40, MT_MAX_CHARS = 2000;
+
+async function mtFlush() {
+  mtTimer = undefined;
+  const keys = [...mtWaiting];
+  mtWaiting.clear();
+  for (const lang of ["fr", "en"] as const) {  // keys look like "fr:Hello"
+    const texts = keys.filter((k) => k.startsWith(lang + ":")).map((k) => k.slice(3));
+    for (let i = 0; i < texts.length; i += MT_MAX_TEXTS) {
+      try {
+        const r = await fetch("/api/translate", { method: "POST", credentials: "same-origin",
+          headers: { "content-type": "application/json" }, body: JSON.stringify({ lang, texts: texts.slice(i, i + MT_MAX_TEXTS) }) });
+        if (!r.ok) continue;
+        const j = (await r.json()) as { translations: Record<string, string> };
+        Object.entries(j.translations).forEach(([k, v]) => mtCache.set(`${lang}:${k}`, v));
+        mtListeners.forEach((f) => f());
+      } catch { /* the screen keeps the original text */ }
+    }
+  }
+}
+
+/* On an English screen only texts that look French are sent, so an English clinic never pays for translations. */
+const FRENCH = /[àâçéèêëîïôûùüÿœ]|\b(bonjour|bonsoir|merci|vous|votre|vos|nous|avez|avons|pour|dans|une|des|les|est|je|suis|salut|cordialement|répondez)\b/i;
+
+function mtLookup(lang: Lang, text: string | null | undefined): string {
+  if (!text) return text ?? "";
+  if (text.length > MT_MAX_CHARS || (lang === "en" && !FRENCH.test(text))) return text;
+  const key = `${lang}:${text}`;
+  const hit = mtCache.get(key);
+  if (hit) return hit;
+  if (!mtAsked.has(key)) {
+    mtAsked.add(key);
+    mtWaiting.add(key);
+    mtTimer ??= setTimeout(mtFlush, 40);
+  }
+  return text;
+}
 export const locale = () => (current === "fr" ? "fr-FR" : "en-US");
 
 type Vars = Record<string, string | number>;
@@ -42,6 +87,12 @@ export function I18nProvider({ initial, children }: { initial: Lang; children: R
 /** Use in every component that shows text, so it redraws when the language changes. */
 export function useT() {
   const { lang } = useContext(Ctx);
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    const f = () => redraw((n) => n + 1);
+    mtListeners.add(f);
+    return () => { mtListeners.delete(f); };
+  }, []);
   return {
     lang,
     t: (en: string, vars?: Vars) => translate(lang, en, vars),
@@ -58,6 +109,13 @@ export function useT() {
       }, []),
     /** Short labels the API writes in English (badges, card context, signals). */
     ts: (text: string | null | undefined) => serverText(lang, text),
+    /** A stored message, translated for display. */
+    mt: (text: string | null | undefined) => mtLookup(lang, text),
+    /** Text from the API that may be a known label (ts) or a free message (mt). */
+    show: (text: string | null | undefined) => {
+      const known = serverText(lang, text);
+      return known !== text ? known : mtLookup(lang, text);
+    },
   };
 }
 export const useLang = () => useContext(Ctx);

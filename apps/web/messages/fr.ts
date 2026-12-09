@@ -368,6 +368,8 @@ export const fr: Record<string, string> = {
   "Location": "Adresse",
   "Shown in the email footer.": "Affichée en bas des e-mails.",
   "Time zone": "Fuseau horaire",
+  "Message language": "Langue des messages",
+  "The language of texts, emails and AI drafts sent to patients. It does not change the language of this screen: use EN | FR at the top for that.": "La langue des SMS, e-mails et brouillons de l'IA envoyés aux patients. Elle ne change pas la langue de cet écran : utilisez EN | FR en haut pour cela.",
   "Text messages go out only between 9:00 and 21:00 in this time zone.": "Les SMS partent uniquement entre 9 h et 21 h dans ce fuseau horaire.",
   "Demo mode": "Mode démo",
   "For demos and testing. When on, <b>every</b> text and email goes to the demo contacts below instead of the patient, starting with “[Demo · patient name]”. No patient is contacted. A text you send back from the demo phone counts as that patient's reply.": "Pour les démonstrations et les tests. Quand il est activé, <b>chaque</b> SMS et e-mail va aux contacts de démo ci-dessous au lieu du patient, et commence par « [Démo · nom du patient] ». Aucun patient n'est contacté. Un SMS que vous renvoyez depuis le téléphone de démo compte comme la réponse de ce patient.",

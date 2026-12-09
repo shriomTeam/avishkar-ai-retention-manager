@@ -1,5 +1,6 @@
 import uuid
 from datetime import date, datetime, timezone
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from google.auth.transport import requests as g_requests
@@ -162,6 +163,7 @@ class SettingsBody(BaseModel):
     max_messages_per_patient_per_7d: int = Field(ge=1, le=5)
     booking_url: str = Field(default="", max_length=300)
     review_url: str = Field(default="", max_length=300)
+    language: Literal["en", "fr"] | None = None  # language of patient messages. None = leave as it is
     # Test switch: do not hold texts for quiet hours. None = leave as it is.
     quiet_hours_off: bool | None = None
     # Demo / test mode. None = leave as it is.
@@ -225,6 +227,8 @@ def put_settings(body: SettingsBody, p: Principal = Depends(require_owner), db: 
     tenant = service.get_tenant(db, p.tenant_id)
     baa = datetime.combine(body.hipaa_baa_signed_on, datetime.min.time(), tzinfo=timezone.utc) if body.hipaa_baa_signed_on else None
     rules = {k: getattr(body, k) for k in service.RULE_SETTINGS} | {"booking_url": body.booking_url, "review_url": body.review_url}
+    if body.language is not None:
+        rules |= {"language": body.language}
     if body.quiet_hours_off is not None:
         rules |= {"quiet_hours_off": body.quiet_hours_off}
     if body.demo_mode is not None:
@@ -244,3 +248,4 @@ def put_settings(body: SettingsBody, p: Principal = Depends(require_owner), db: 
         audit.record(db, p.tenant_id, "settings_changed", f"{p.email} changed settings: {', '.join(changed)}",
                      actor_type="user", actor_id=p.email, meta={"fields": changed})
     return _settings_out(tenant)
+

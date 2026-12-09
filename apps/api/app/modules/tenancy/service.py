@@ -107,6 +107,15 @@ def demo_mode(tenant: Tenant) -> dict:
             "email": st.get("demo_email") or None}
 
 
+LANGUAGES = ("en", "fr")
+
+
+def tenant_lang(tenant: Tenant) -> str:
+    """The language of the clinic's patient messages (texts, emails, AI drafts). English unless an owner chose French."""
+    v = (tenant.settings or {}).get("language")
+    return v if v in LANGUAGES else "en"
+
+
 def quiet_hours_off(tenant: Tenant) -> bool:
     """Test switch (Settings, owner only). While on, texts are not held for the 9:00 to 21:00 quiet hours."""
     return bool((tenant.settings or {}).get("quiet_hours_off"))
@@ -119,6 +128,7 @@ def read_settings(tenant: Tenant) -> dict:
     d = demo_mode(tenant)
     out.update(demo_mode=d["enabled"], demo_phone=d["phone"] or "", demo_email=d["email"] or "")
     out["quiet_hours_off"] = quiet_hours_off(tenant)
+    out["language"] = tenant_lang(tenant)
     return out
 
 

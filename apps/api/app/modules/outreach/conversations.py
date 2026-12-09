@@ -18,7 +18,7 @@ from app.modules.actions import Action
 from app.modules.outreach.models import Message
 from app.modules.outreach.service import (
     AUTO_REPLY_BY,
-    SMS_FOOTER,
+    SMS_FOOTERS,
     StaffTextError,
     auto_reply_enabled,
     resolve_conversation,
@@ -33,7 +33,10 @@ REPLY_KINDS = ("reply", "reply_followup")  # a draft the agent wrote / a reply t
 
 
 def _text(m: Message) -> str:
-    return m.body.removesuffix(SMS_FOOTER)  # the footer is legal text, not part of the conversation
+    body = m.body
+    for footer in SMS_FOOTERS.values():
+        body = body.removesuffix(footer)
+    return body  # the footer is legal text, not part of the conversation
 
 
 def _pending(db: Session, tenant_id: uuid.UUID, patient_ids: list[uuid.UUID] | None = None) -> list[Action]:

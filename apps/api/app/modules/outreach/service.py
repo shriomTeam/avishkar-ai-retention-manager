@@ -20,13 +20,19 @@ from app.modules.tenancy import (
     get_tenant,
     get_tenant_by_sms_number,
     quiet_hours_off,
+    tenant_lang,
     tenant_setting,
 )
 
 log = logging.getLogger(__name__)
 
 QUIET_START, QUIET_END = 9, 21  # TCPA: no texts before 8am or after 9pm local. We use a 9am to 9pm window.
-SMS_FOOTER = " Reply STOP to opt out."
+SMS_FOOTERS = {"en": " Reply STOP to opt out.", "fr": " Répondez STOP pour vous désabonner."}  # carriers look for the word STOP
+SMS_FOOTER = SMS_FOOTERS["en"]
+
+
+def sms_footer(tenant: Tenant) -> str:
+    return SMS_FOOTERS[tenant_lang(tenant)]
 
 
 def _quiet_until(tenant: Tenant, now: datetime) -> datetime | None:
@@ -118,9 +124,9 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
         return "noop"
     provider = get_sms_provider() if action.channel == "sms" else get_email_provider()
     body = demo_label + (action.draft_body or "")
-    subject = demo_label + (action.draft_subject or f"A note from {tenant.name}")
+    subject = demo_label + (action.draft_subject or (f"Un message de {tenant.name}" if tenant_lang(tenant) == "fr" else f"A note from {tenant.name}"))
     if action.channel == "sms":
-        body += SMS_FOOTER
+        body += sms_footer(tenant)
     else:
         es = email_config.email_settings(tenant)
         body += f"\n\n{es['from_name']}\n{es['postal_address'] or tenant.location}"
@@ -158,7 +164,10 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
 
 AUTO_REPLY_BY = "auto-reply (AI)"
 AUTO_REPLIES_PER_DAY = 3  # most auto-replies one patient gets in 24 hours
-HELP_TEXT = "{clinic}: reply here and our team will help you. Reply STOP to opt out. Msg and data rates may apply."
+HELP_TEXTS = {
+    "en": "{clinic}: reply here and our team will help you. Reply STOP to opt out. Msg and data rates may apply.",
+    "fr": "{clinic} : répondez ici et notre équipe vous aidera. Répondez STOP pour vous désabonner. Des frais de messages et de données peuvent s'appliquer.",
+}
 
 
 def auto_reply_enabled(tenant: Tenant) -> bool:
@@ -211,7 +220,7 @@ def record_inbound_sms(db: Session, to_number: str, from_number: str, body: str,
 
 def _send_help(db: Session, tenant: Tenant, patient) -> None:
     """The HELP answer is required by carriers. It does not depend on the AI or on the auto-reply switch."""
-    text = HELP_TEXT.format(clinic=tenant.name)
+    text = HELP_TEXTS[tenant_lang(tenant)].format(clinic=tenant.name)
     try:
         provider = get_sms_provider()
         to, label = destination(tenant, patient, "sms")
@@ -292,7 +301,7 @@ def send_staff_text(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, te
     if not label and not quiet_hours_off(tenant) and _quiet_until(tenant, now):
         raise StaffTextError(f"Quiet hours: the clinic cannot text patients between {QUIET_END}:00 and {QUIET_START}:00. Try again later.")
     provider = get_sms_provider()
-    body = text + SMS_FOOTER
+    body = text + sms_footer(tenant)
     try:
         pid = provider.send(to, label + body, tenant.sms_from_number)
     except ProviderError as exc:
@@ -340,8 +349,8 @@ def process_inbound(db: Session, message_id: uuid.UUID, again: bool = False) -> 
         draft = ai_agent.draft_reply({
             "clinic_name": tenant.name, "booking_url": tenant_setting(tenant, "booking_url") or None,
             "patient_first_name": patient.first_name, "main_treatment": patient.main_treatment,
-            "patient_message": body[:1000], "recent_messages": _thread(db, patient.id),
-            "brand_guide": brand.style_guide(brand.get_voice(db, tenant.id), tenant.name),
+            "patient_message": body[:1000], "recent_messages": _thread(db, patient.id), "language": tenant_lang(tenant),
+            "brand_guide": brand.style_guide(brand.get_voice(db, tenant.id), tenant.name, tenant_lang(tenant)),
         })
     if draft is not None and not draft.needs_human:
         return _reply_card(db, tenant, patient, analysis, body, draft)

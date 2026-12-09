@@ -192,7 +192,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
   card: Card; view: View; checked: boolean; onCheck: (on: boolean) => void;
   run: (fn: () => Promise<unknown>, ok: string) => Promise<void>; refresh: () => Promise<void>;
 }) {
-  const { t, ts } = useT();
+  const { t, ts, mt, show } = useT();
   const NAMES: Record<Channel, string> = { sms: t("text"), email: t("email"), call: t("call") };
   const [editing, setEditing] = useState(false);
   const [showScript, setShowScript] = useState(false);
@@ -256,11 +256,11 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
         )}
         <div className="note__identity">
           <div className="note__name">{c.patient.name}</div>
-          <div className="note__context">{ts(c.context)}</div>
+          <div className="note__context">{show(c.context)}</div>
         </div>
         <span className={`note__badge badge--${c.badge.type}`}>{ts(c.badge.label)}</span>
       </div>
-      <div className="note__action"><span className="note__action-label">{t("Action:")}</span> {ts(c.action)}</div>
+      <div className="note__action"><span className="note__action-label">{t("Action:")}</span> {show(c.action)}</div>
 
       {canPick && (
         <div className="note__reach">
@@ -301,25 +301,25 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
           {c.previews.map((pv) => (
             <div key={pv.channel} className={pv.channel === "call" ? "note__preview note__preview--plain" : "note__preview"}>
               {c.previews.length > 1 && <span className="note__pill">{ts(pv.label)}</span>}
-              {pv.channel === "email" && pv.subject && <div className="note__subject">{t("Subject:")} {pv.subject}</div>}
+              {pv.channel === "email" && pv.subject && <div className="note__subject">{t("Subject:")} {mt(pv.subject)}</div>}
               {pv.channel === "call"
-                ? <><Clamp lines={3}><span className="note__preview-label">{t("Why call:")}</span> {ts(pv.text)}</Clamp>
+                ? <><Clamp lines={3}><span className="note__preview-label">{t("Why call:")}</span> {show(pv.text)}</Clamp>
                     {messages.length > 0 && pv.script && (
                       <button type="button" className="note__link" onClick={() => setShowScript((v) => !v)}>
                         {showScript ? t("Hide call script") : t("Show call script")}</button>
                     )}
                     {(showScript || messages.length === 0) && pv.script &&
-                      <div className="note__script" style={{ marginTop: 8 }}><span className="note__preview-label">{t("Script:")}</span> {pv.script}</div>}</>
-                : <Clamp>&ldquo;{pv.text}&rdquo;</Clamp>}
+                      <div className="note__script" style={{ marginTop: 8 }}><span className="note__preview-label">{t("Script:")}</span> {mt(pv.script)}</div>}</>
+                : <Clamp>&ldquo;{mt(pv.text)}&rdquo;</Clamp>}
             </div>
           ))}
         </div>
       ) : (
         <div className={c.preview.type === "context" ? "note__preview note__preview--plain" : "note__preview"}>
           {c.preview.type === "context"
-            ? <><span className="note__preview-label">{ts(c.preview.label)}</span> {ts(c.preview.text)}</>
-            : <>{c.channel === "email" && c.subject && <div className="note__subject">{t("Subject:")} {c.subject}</div>}<Clamp>&ldquo;{c.preview.text}&rdquo;</Clamp></>}
-          {showScript && c.call_script && <div className="note__script" style={{ marginTop: 8, fontStyle: "normal" }}><span className="note__preview-label">{t("Script:")}</span> {c.call_script}</div>}
+            ? <><span className="note__preview-label">{ts(c.preview.label)}</span> {show(c.preview.text)}</>
+            : <>{c.channel === "email" && c.subject && <div className="note__subject">{t("Subject:")} {mt(c.subject)}</div>}<Clamp>&ldquo;{mt(c.preview.text)}&rdquo;</Clamp></>}
+          {showScript && c.call_script && <div className="note__script" style={{ marginTop: 8, fontStyle: "normal" }}><span className="note__preview-label">{t("Script:")}</span> {mt(c.call_script)}</div>}
         </div>
       )}
 

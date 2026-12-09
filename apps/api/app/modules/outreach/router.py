@@ -16,10 +16,10 @@ from app.modules.outreach.service import (
     AUTO_REPLIES_PER_DAY,
     QUIET_END,
     QUIET_START,
-    SMS_FOOTER,
     auto_reply_enabled,
     send_test_email,
     send_test_sms,
+    sms_footer,
 )
 from app.modules.tenancy import (
     demo_mode,
@@ -66,7 +66,7 @@ def sending_rules(p: Principal = Depends(current_principal), db: Session = Depen
         "max_dormant_days": rules.MAX_DORMANT_DAYS,
         "demo": {"enabled": demo["enabled"], "has_phone": bool(demo["phone"]), "has_email": bool(demo["email"])},
         "auto_reply": auto_reply_enabled(t), "auto_replies_per_day": AUTO_REPLIES_PER_DAY,
-        "sms_footer": SMS_FOOTER.strip(),
+        "sms_footer": sms_footer(t).strip(),
         "email_ready": status.email_setup_problem(t) is None,
         "has_review_link": bool(tenant_setting(t, "review_url")),
         "has_booking_link": bool(tenant_setting(t, "booking_url")),
