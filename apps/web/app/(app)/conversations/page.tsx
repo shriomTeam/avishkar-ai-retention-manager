@@ -4,6 +4,7 @@ import Link from "next/link";
 import { ApiError, post, useApi } from "@/lib/api";
 import { Crumb, Empty, ErrorState, Loading } from "@/components/ui";
 import { useToast } from "@/components/toast";
+import { locale, tr, useT } from "@/lib/i18n";
 
 type Row = { patient_id: string; name: string; channel: string; direction: "in" | "out"; preview: string; at: string; state: string; state_label: string };
 type Msg = { id: string; direction: "in" | "out"; channel: string; subject: string | null; text: string; at: string; status: string; error: string | null; sender: string };
@@ -16,20 +17,23 @@ type Filter = "all" | "needs_reply";
 
 // One icon per channel, so you can see at once whether a message came by text or by email.
 function ChannelIcon({ channel }: { channel: string }) {
+  const { t } = useT();
   const email = channel === "email";
-  return <i className={`ti ${email ? "ti-mail" : "ti-device-mobile"} conv__chan`} title={email ? "Email" : "Text message"} aria-label={email ? "Email" : "Text message"} />;
+  const label = email ? t("Email") : t("Text message");
+  return <i className={`ti ${email ? "ti-mail" : "ti-device-mobile"} conv__chan`} title={label} aria-label={label} />;
 }
 
 function when(iso: string) {
   const d = new Date(iso), now = new Date();
-  const hm = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  const hm = d.toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit", hour12: false });
   const days = Math.floor((new Date(now.toDateString()).getTime() - new Date(d.toDateString()).getTime()) / 86400000);
   if (days <= 0) return hm;
-  if (days === 1) return `Yesterday ${hm}`;
-  return `${d.toLocaleDateString([], { day: "numeric", month: "short" })} ${hm}`;
+  if (days === 1) return `${tr("Yesterday")} ${hm}`;
+  return `${d.toLocaleDateString(locale(), { day: "numeric", month: "short" })} ${hm}`;
 }
 
 export default function ConversationsPage() {
+  const { t, ts } = useT();
   const [filter, setFilter] = useState<Filter>("all");
   const [sel, setSel] = useState<string | null>(null);
   const list = useApi<Row[]>(`/conversations?filter=${filter}`);
@@ -43,19 +47,19 @@ export default function ConversationsPage() {
 
   return (
     <section className="page page--active">
-      <Crumb items={["Workspace", "Daily", "Conversations"]} />
-      <h1 className="h1">Conversations</h1>
-      <div className="sub">Every text between your clinic, the AI agent and your patients. When auto-reply is off, the agent writes a draft and you approve it here.</div>
+      <Crumb items={[t("Workspace"), t("Daily"), t("Conversations")]} />
+      <h1 className="h1">{t("Conversations")}</h1>
+      <div className="sub">{t("Every text between your clinic, the AI agent and your patients. When auto-reply is off, the agent writes a draft and you approve it here.")}</div>
 
       <div className="chips">
-        {([["all", "All conversations"], ["needs_reply", "Needs a reply"]] as [Filter, string][]).map(([k, l]) => (
+        {([["all", t("All conversations")], ["needs_reply", t("Needs a reply")]] as [Filter, string][]).map(([k, l]) => (
           <button key={k} className={`chip${k === filter ? " chip--active" : ""}`} onClick={() => setFilter(k)}>{l}</button>
         ))}
       </div>
 
       {list.error ? <ErrorState message={list.error} onRetry={list.reload} /> : list.loading && !list.data ? <Loading rows={4} height={64} /> : rows.length === 0 ? (
-        <Empty title={filter === "all" ? "No conversations yet" : "Nothing needs a reply"}
-          text={filter === "all" ? "Messages appear here after you send a text or a patient writes to your number." : "Every patient message has an answer."} />
+        <Empty title={filter === "all" ? t("No conversations yet") : t("Nothing needs a reply")}
+          text={filter === "all" ? t("Messages appear here after you send a text or a patient writes to your number.") : t("Every patient message has an answer.")} />
       ) : (
         <div className={`conv${mobileThread ? " conv--thread" : ""}`}>
           <div className="conv__list" role="list">
@@ -63,8 +67,8 @@ export default function ConversationsPage() {
               <button key={r.patient_id} role="listitem" className={`conv__item${r.patient_id === active ? " conv__item--active" : ""}`}
                 onClick={() => { setSel(r.patient_id); setMobileThread(true); }}>
                 <span className="conv__top"><span className="conv__name">{r.name}</span><span className="conv__time">{when(r.at)}</span></span>
-                <span className="conv__preview"><ChannelIcon channel={r.channel} /> {r.direction === "out" ? "You: " : ""}{r.preview}</span>
-                <span className={`conv__state conv__state--${r.state}`}>{r.state_label}</span>
+                <span className="conv__preview"><ChannelIcon channel={r.channel} /> {r.direction === "out" ? t("You: ") : ""}{r.preview}</span>
+                <span className={`conv__state conv__state--${r.state}`}>{ts(r.state_label)}</span>
               </button>
             ))}
           </div>
@@ -76,6 +80,7 @@ export default function ConversationsPage() {
 }
 
 function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => void; onBack: () => void }) {
+  const { t, tn, ts } = useT();
   const { data, error, reload } = useApi<Thread>(`/conversations/${id}`);
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [data?.messages.length]);
@@ -92,16 +97,16 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
   return (
     <div className="conv__thread">
       <div className="conv__head">
-        <button className="table__btn table__btn--ghost conv__back" onClick={onBack}><i className="ti ti-arrow-left" /> Back</button>
+        <button className="table__btn table__btn--ghost conv__back" onClick={onBack}><i className="ti ti-arrow-left" /> {t("Back")}</button>
         <div>
           <div className="conv__title">{patient.name}</div>
           <div className="conv__meta">
             <ChannelIcon channel={viaEmail ? "email" : "sms"} />{" "}
-            {viaEmail ? (patient.email ?? "No email") : (patient.phone ?? "No phone")}
-            {!viaEmail && patient.sms_opted_out ? " · Opted out of texts" : ""}
+            {viaEmail ? (patient.email ?? t("No email")) : (patient.phone ?? t("No phone"))}
+            {!viaEmail && patient.sms_opted_out ? ` · ${t("Opted out of texts")}` : ""}
           </div>
         </div>
-        <span className={`conv__auto conv__auto--${data.auto_reply ? "on" : "off"}`}>Auto-reply {data.auto_reply ? "on" : "off"}</span>
+        <span className={`conv__auto conv__auto--${data.auto_reply ? "on" : "off"}`}>{data.auto_reply ? t("Auto-reply on") : t("Auto-reply off")}</span>
       </div>
 
       <div className="conv__msgs">
@@ -110,7 +115,7 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
             {m.subject && <div className="bubble__subject">{m.subject}</div>}
             <div className="bubble__text">{m.text}</div>
             <div className="bubble__meta">
-              <ChannelIcon channel={m.channel} /> {m.sender} · {when(m.at)}{m.status === "failed" ? ` · Failed${m.error ? `: ${m.error}` : ""}` : ""}
+              <ChannelIcon channel={m.channel} /> {ts(m.sender)} · {when(m.at)}{m.status === "failed" ? ` · ${t("Failed")}${m.error ? `: ${m.error}` : ""}` : ""}
             </div>
           </div>
         ))}
@@ -119,8 +124,8 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
       </div>
       {data.auto_reply && !data.pending.some((d) => !d.can_send) ? (
         <div className="conv__hint conv__hint--auto" role="status">
-          <i className="ti ti-sparkles" /> Auto-reply is on. The AI agent answers this patient&apos;s texts by itself, so there is no message box.
-          {" "}<Link href="/settings/connections">Turn it off in Settings › Connections</Link> to write your own texts and approve drafts.
+          <i className="ti ti-sparkles" /> {t("Auto-reply is on. The AI agent answers this patient's texts by itself, so there is no message box.")}
+          {" "}<Link href="/settings/connections">{t("Turn it off in Settings › Connections")}</Link> {t("to write your own texts and approve drafts.")}
         </div>
       ) : (
         <Composer patientId={id} name={patient.name} blocked={patient.sms_opted_out || !patient.sms_opt_in || !patient.phone}
@@ -131,52 +136,54 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
 }
 
 function Draft({ d, patientId, waiting, autoReply, onDone }: { d: Pending; patientId: string; waiting: number; autoReply: boolean; onDone: () => void }) {
+  const { t, tn } = useT();
   const [text, setText] = useState(d.draft);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const toast = useToast();
   const run = async (fn: () => Promise<unknown>, ok: string) => {
     setBusy(true); setErr(null);
-    try { await fn(); toast(ok); onDone(); } catch (x) { setErr(x instanceof ApiError || x instanceof Error ? x.message : "Could not do that"); }
+    try { await fn(); toast(ok); onDone(); } catch (x) { setErr(x instanceof ApiError || x instanceof Error ? x.message : t("Could not do that")); }
     setBusy(false);
   };
 
   if (!d.can_send) {
     return (
       <div className="draft draft--human" role="status">
-        <div className="draft__title"><i className="ti ti-user-exclamation" /> This message needs a person</div>
+        <div className="draft__title"><i className="ti ti-user-exclamation" /> {t("This message needs a person")}</div>
         <div className="draft__text">{d.draft || d.context}</div>
         <div className="draft__help">
-          Answer the patient yourself (call or text). Then click Resolve so the agent can answer the next messages.
-          {waiting > 0 && <> <strong>{waiting} text{waiting === 1 ? " is" : "s are"} waiting.</strong> The agent will write one reply to the newest text, using the whole thread.</>}
+          {t("Answer the patient yourself (call or text). Then click Resolve so the agent can answer the next messages.")}
+          {waiting > 0 && <> <strong>{tn(waiting, "{n} text is waiting.", "{n} texts are waiting.")}</strong> {t("The agent will write one reply to the newest text, using the whole thread.")}</>}
         </div>
         {err && <div className="form-error" role="alert">{err}</div>}
         <div className="draft__actions">
           <button className="table__btn" disabled={busy}
-            onClick={() => run(() => post(`/conversations/${patientId}/resolve`), waiting > 0 ? "Resolved. The agent is writing a reply to the newest text." : "Resolved. The agent will answer the next message.")}>
-            Resolve</button>
-          <Link href="/" className="table__btn table__btn--ghost" style={{ textDecoration: "none", display: "inline-block" }}>Open Today</Link>
+            onClick={() => run(() => post(`/conversations/${patientId}/resolve`), waiting > 0 ? t("Resolved. The agent is writing a reply to the newest text.") : t("Resolved. The agent will answer the next message."))}>
+            {t("Resolve")}</button>
+          <Link href="/" className="table__btn table__btn--ghost" style={{ textDecoration: "none", display: "inline-block" }}>{t("Open Today")}</Link>
         </div>
       </div>
     );
   }
   return (
     <div className="draft">
-      <div className="draft__title"><i className="ti ti-sparkles" /> AI draft reply · waiting for your approval</div>
-      <textarea className="note__edit" value={text} maxLength={1000} onChange={(e) => setText(e.target.value)} aria-label="Draft reply" />
+      <div className="draft__title"><i className="ti ti-sparkles" /> {t("AI draft reply · waiting for your approval")}</div>
+      <textarea className="note__edit" value={text} maxLength={1000} onChange={(e) => setText(e.target.value)} aria-label={t("Draft reply")} />
       {err && <div className="form-error" role="alert">{err}</div>}
       <div className="draft__actions">
         <button className="table__btn" disabled={busy || !text.trim()}
-          onClick={() => run(() => post(`/actions/${d.id}/approve`, text !== d.draft ? { body: text } : {}), "Reply approved. It goes out now.")}>Approve &amp; send</button>
+          onClick={() => run(() => post(`/actions/${d.id}/approve`, text !== d.draft ? { body: text } : {}), t("Reply approved. It goes out now."))}>{t("Approve & send")}</button>
         <button className="table__btn table__btn--ghost" disabled={busy}
-          onClick={() => run(() => post(`/actions/${d.id}/skip`), "Draft skipped.")}>Skip</button>
+          onClick={() => run(() => post(`/actions/${d.id}/skip`), t("Draft skipped."))}>{t("Skip")}</button>
       </div>
-      {!autoReply && <div className="draft__help">Texts go out only between 9:00 and 21:00 in the clinic time zone, and never to a patient who opted out.</div>}
+      {!autoReply && <div className="draft__help">{t("Texts go out only between 9:00 and 21:00 in the clinic time zone, and never to a patient who opted out.")}</div>}
     </div>
   );
 }
 
 function Composer({ patientId, name, blocked, humanNeeded, onSent }: { patientId: string; name: string; blocked: boolean; humanNeeded: boolean; onSent: () => void }) {
+  const { t } = useT();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -184,22 +191,22 @@ function Composer({ patientId, name, blocked, humanNeeded, onSent }: { patientId
   const send = async () => {
     if (busy || !text.trim()) return;
     setBusy(true); setErr(null);
-    try { await post(`/conversations/${patientId}/send`, { text: text.trim() }); setText(""); toast("Text sent."); onSent(); }
-    catch (x) { setErr(x instanceof ApiError || x instanceof Error ? x.message : "Could not send the text"); }
+    try { await post(`/conversations/${patientId}/send`, { text: text.trim() }); setText(""); toast(t("Text sent.")); onSent(); }
+    catch (x) { setErr(x instanceof ApiError || x instanceof Error ? x.message : t("Could not send the text")); }
     setBusy(false);
   };
   return (
     <form className="composer" onSubmit={(e) => { e.preventDefault(); send(); }}>
-      {blocked && <div className="form-error" role="status">{name} cannot get texts (no consent or no phone number).</div>}
+      {blocked && <div className="form-error" role="status">{t("{name} cannot get texts (no consent or no phone number).", { name })}</div>}
       <div className="composer__row">
         <textarea className="note__edit composer__input" rows={2} value={text} maxLength={1000} disabled={blocked || busy}
-          placeholder={humanNeeded ? `Write to ${name}. The AI agent handed this chat to you.` : `Write a text to ${name}…`}
-          aria-label="Message to the patient" onChange={(e) => setText(e.target.value)}
+          placeholder={humanNeeded ? t("Write to {name}. The AI agent handed this chat to you.", { name }) : t("Write a text to {name}…", { name })}
+          aria-label={t("Message to the patient")} onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} />
-        <button type="submit" className="table__btn" disabled={blocked || busy || !text.trim()}>{busy ? "Sending…" : "Send"}</button>
+        <button type="submit" className="table__btn" disabled={blocked || busy || !text.trim()}>{busy ? t("Sending…") : t("Send")}</button>
       </div>
       {err && <div className="form-error" role="alert">{err}</div>}
-      <div className="draft__help">Goes out now as a text. Sending your own text closes any AI draft or &ldquo;needs a person&rdquo; card for this patient. Texts go out only between 9:00 and 21:00 clinic time.</div>
+      <div className="draft__help">{t("Goes out now as a text. Sending your own text closes any AI draft or “needs a person” card for this patient. Texts go out only between 9:00 and 21:00 clinic time.")}</div>
     </form>
   );
 }

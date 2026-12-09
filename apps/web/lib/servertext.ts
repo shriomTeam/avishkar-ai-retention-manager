@@ -1,0 +1,102 @@
+import type { Lang } from "@/lib/i18n";
+
+/* The API writes some short labels and lines in English (badges, card context, signals, states).
+   This turns the known ones into French. Anything it does not know stays as the API sent it. */
+const EXACT: Record<string, string> = {
+  Critical: "Critique", High: "Élevé", Watch: "À surveiller", Growth: "Croissance", Upsell: "Vente additionnelle",
+  Reactivation: "Réactivation", "CSV upload": "Import CSV", "Dormant reactivation": "Réactivation des inactifs", "Treatment-cycle recall": "Rappel du cycle de soin", "Package expiration recovery": "Récupération de forfaits expirants", "Service recovery calls": "Appels de rattrapage", "Treatment recall": "Rappel de soin", "Package expiring": "Forfait bientôt expiré",
+  "Service recovery": "Rattrapage de service", "Follow up on reply": "Suivi d'une réponse", "Reply to patient": "Réponse au patient",
+  "Review request": "Demande d'avis", "Membership pitch": "Proposition d'abonnement", "Text typed by staff": "SMS écrit par l'équipe",
+  Text: "SMS", Email: "E-mail", Call: "Appel",
+  "Draft to approve": "Brouillon à approuver", "Needs a person": "Besoin d'une personne", "Patient wrote": "Le patient a écrit",
+  "AI replied": "L'IA a répondu", Sent: "Envoyé", Patient: "Patient", "Automatic reply": "Réponse automatique",
+  "AI reply (auto-reply)": "Réponse de l'IA (réponse automatique)", Message: "Message",
+  "Patient opted out of texts": "Le patient a refusé les SMS", "No text-message consent": "Pas de consentement aux SMS",
+  "No mobile number": "Pas de numéro de mobile", "No email consent": "Pas de consentement aux e-mails",
+  "No email address": "Pas d'adresse e-mail", "No phone number": "Pas de numéro de téléphone",
+  "At check-in:": "À l'accueil :", "Context:": "Contexte :", "Draft is being written...": "Le brouillon est en cours de rédaction…",
+  "Flag at check-in": "Signaler à l'accueil", "Mark as called": "Marquer comme appelé", "Approve & send": "Approuver et envoyer",
+  Script: "Script", Edit: "Modifier", "next 90 days (estimate)": "90 prochains jours (estimation)",
+  "Single visit and no rebooking (most new patients never return)": "Une seule visite et pas de nouveau rendez-vous (la plupart des nouveaux patients ne reviennent pas)",
+  "Not connected": "Non connecté", "Coming soon": "Bientôt disponible", "Connected · syncing": "Connecté · synchronisation en cours",
+  "Available · upload any time": "Disponible · import possible à tout moment", "Test mode · messages are not delivered": "Mode test · les messages ne sont pas livrés",
+  "Needs a sending number": "Numéro d'envoi requis", "Needs sender details": "Coordonnées de l'expéditeur requises",
+  "Not connected · coming soon": "Non connecté · bientôt disponible", "Enabled · routes to front desk": "Activé · envoyé à l'accueil",
+  "Not recorded": "Non enregistré", "SMS (Twilio)": "SMS (Twilio)", "Email (SendGrid)": "E-mail (SendGrid)", "WhatsApp Business": "WhatsApp Business",
+  "Phone call tasks": "Tâches d'appel téléphonique", "HIPAA BAA signed": "BAA HIPAA signé", "TCPA consent tracking": "Suivi du consentement TCPA",
+  "Add your clinic's postal address in Settings > Connections > Email first (required by anti-spam law)":
+    "Ajoutez d'abord l'adresse postale de votre clinique dans Réglages > Connexions > E-mail (exigé par la loi contre le spam)",
+  Demo: "Démo", "This week": "Cette semaine", Unattributed: "Non attribué", "—": "—",
+  Clients: "Clients", Appointments: "Rendez-vous", "Sales / invoices": "Ventes / factures",
+  Visit: "Visite", "Last visit": "Dernière visite", Staff: "Équipe", Owner: "Propriétaire",
+  sent: "envoyé", queued: "en attente", escalated: "escaladé", replied: "répondu", done: "terminé",
+  never: "jamais", unknown: "inconnu",
+  // reasons shown when a send is skipped or blocked
+  "no consent": "pas de consentement", "opted out": "désabonné", "quiet hours": "heures calmes", "7 day limit": "limite de 7 jours",
+  "no contact": "pas de contact", "no phone": "pas de téléphone", "no email": "pas d'e-mail", "no sms consent": "pas de consentement aux SMS",
+  "no email consent": "pas de consentement aux e-mails", "no mobile": "pas de mobile", "no email address": "pas d'adresse e-mail",
+};
+
+const plural = (n: number, one: string, many: string) => (n < 2 ? one : many);
+
+const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
+  [/^(\d+) patients? needs? you today$/, (m) => `${m[1]} ${plural(+m[1], "patient a", "patients ont")} besoin de vous aujourd'hui`],
+  [/^(.+), (\d+) (\w+) · (\d+) waiting for approval · (\d+) completed yesterday · \$([\d,]+) recovered this week$/,
+    (m) => `${DAYS[m[1]] ?? m[1]} ${m[2]} ${FULL_MONTHS[m[3]] ?? m[3]} · ${m[4]} en attente d'approbation · ${m[5]} terminés hier · ${money(m[6])} récupérés cette semaine`],
+  [/^(.+?) · overdue by (\d+) days · (\$[\d,]+) LTV$/, (m) => `${m[1]} · ${m[2]} jours de retard · ${ltv(m[3])}`],
+  [/^(.+?) · (\$[\d,]+) LTV$/, (m) => `${m[1]} · ${ltv(m[2])}`],
+  [/^(.+?) · overdue by (\d+) days$/, (m) => `${m[1]} · ${m[2]} jours de retard`],
+  [/^(.+) · (\d+) days since last visit · (\$[\d,]+) LTV$/, (m) => `${m[1]} · ${m[2]} jours depuis la dernière visite · ${ltv(m[3])}`],
+  [/^(\d+) days since last visit, usual gap is (\d+)$/, (m) => `${m[1]} jours depuis la dernière visite, intervalle habituel : ${m[2]}`],
+  [/^(\d+) days since last visit$/, (m) => `${m[1]} jours depuis la dernière visite`],
+  [/^Loyal patient · (\d+) visits · last visit (\d+) days ago$/, (m) => `Patient fidèle · ${m[1]} visites · dernière visite il y a ${m[2]} jours`],
+  [/^(\d+) (.+) visits this year · not on a membership · next visit in (\d+) days$/,
+    (m) => `${m[1]} visites « ${m[2]} » cette année · sans abonnement · prochaine visite dans ${m[3]} jours`],
+  [/^(.+) · (\d+) sessions? expires? in (\d+) days$/, (m) => `${m[1]} · ${m[2]} ${plural(+m[2], "séance expire", "séances expirent")} dans ${m[3]} jours`],
+  [/^(.+) · (\d+) sessions? expire in (\d+) days$/, (m) => `${m[1]} · ${m[2]} ${plural(+m[2], "séance expire", "séances expirent")} dans ${m[3]} jours`],
+  [/^(\d+) missed or cancelled appointments? in a row$/, (m) => `${m[1]} ${plural(+m[1], "rendez-vous manqué ou annulé", "rendez-vous manqués ou annulés")} d'affilée`],
+  [/^Spend down (\d+)% vs the 6 months before$/, (m) => `Dépenses en baisse de ${m[1]} % par rapport aux 6 mois précédents`],
+  [/^(\d+) session\(s\) left on a package that expires in (\d+) days$/, (m) => `${m[1]} séance(s) restante(s) sur un forfait qui expire dans ${m[2]} jours`],
+  [/^([↑↓]) (\d+) since last week$/, (m) => `${m[1]} ${m[2]} depuis la semaine dernière`],
+  [/^\+\$([\d,]+) revenue$/, (m) => `+${money(m[1])} de revenus`],
+  [/^of ([\d,]+) patients$/, (m) => `sur ${m[1].replace(/,/g, " ")} patients`],
+  [/^(\d+)% of dormant$/, (m) => `${m[1]} % des inactifs`],
+  [/^(\d+) days$/, (m) => `${m[1]} jours`],
+  [/^(\d+) visits(?: · last was (.+))?$/, (m) => `${m[1]} ${plural(+m[1], "visite", "visites")}${m[2] ? ` · dernier soin : ${m[2]}` : ""}`],
+  [/^(.+?) · added by (.+)$/, (m) => `${m[1]} · ajouté par ${m[2]}`],
+  [/^(.+) by (text message|email|phone call)(?: \+ (text message|email|phone call))*$/, (m) => frAction(m[0])],
+  [/^W-(\d+)$/, (m) => `S-${m[1]}`],
+  [/^(\d{2}) (\w{3}) (\d{4})$/, (m) => `${m[1]} ${MONTHS[m[2]] ?? m[2]} ${m[3]}`],
+  [/^(.+) · usually (.+)$/, (m) => `${m[1]} · habituellement ${m[2]}`],
+  [/^usually (.+)$/, (m) => `habituellement ${m[1]}`],
+  [/^(.+); (.+)$/, (m) => `${serverText("fr", m[1])} ; ${serverText("fr", m[2])}`],
+  [/^Sync error · (.*)$/, (m) => `Erreur de synchronisation · ${m[1]}`],
+  [/^Connected · sends from (.+)$/, (m) => `Connecté · envoie depuis ${m[1]}`],
+  [/^Active · signed (.+)$/, (m) => `Actif · signé le ${serverText("fr", m[1])}`],
+  [/^([\d,]+) patients opted in$/, (m) => `${m[1].replace(/,/g, " ")} patients ont donné leur consentement`],
+  [/^Staff: (.+)$/, (m) => `Équipe : ${m[1]}`],
+  [/^AI reply, approved by (.+)$/, (m) => `Réponse de l'IA, approuvée par ${m[1]}`],
+  [/^Message, approved by (.+)$/, (m) => `Message, approuvé par ${m[1]}`],
+];
+
+const DAYS: Record<string, string> = { Monday: "lundi", Tuesday: "mardi", Wednesday: "mercredi", Thursday: "jeudi", Friday: "vendredi", Saturday: "samedi", Sunday: "dimanche" };
+const FULL_MONTHS: Record<string, string> = { January: "janvier", February: "février", March: "mars", April: "avril", May: "mai", June: "juin", July: "juillet", August: "août", September: "septembre", October: "octobre", November: "novembre", December: "décembre" };
+const MONTHS: Record<string, string> = { Jan: "janv.", Feb: "févr.", Mar: "mars", Apr: "avr.", May: "mai", Jun: "juin", Jul: "juil.", Aug: "août", Sep: "sept.", Oct: "oct.", Nov: "nov.", Dec: "déc." };
+const CH: Record<string, string> = { "text message": "SMS", email: "e-mail", "phone call": "appel" };
+function frAction(s: string) {
+  const [kind, rest] = s.split(/ by (?=text message|email|phone call)/);
+  return `${EXACT[kind] ?? kind} par ${rest.split(" + ").map((c) => CH[c] ?? c).join(" + ")}`;
+}
+const money = (digits: string) => `${Math.round(Number(digits.replace(/,/g, ""))).toLocaleString("fr-FR")} $`;
+const ltv = (usd: string) => `${money(usd.slice(1))} de valeur à vie`;
+
+export function serverText(lang: Lang, text: string | null | undefined): string {
+  if (!text) return text ?? "";
+  if (lang !== "fr") return text;
+  if (EXACT[text]) return EXACT[text];
+  for (const [re, fn] of RULES) {
+    const m = text.match(re);
+    if (m) return fn(m);
+  }
+  return text;
+}

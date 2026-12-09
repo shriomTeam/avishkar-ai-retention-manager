@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
+import { currentLang, tr } from "@/lib/i18n";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -20,7 +21,7 @@ export async function api<T = unknown>(path: string, init: RequestInit = {}): Pr
     if (!window.location.pathname.startsWith(login) && !path.includes("/auth/")) window.location.href = login;
   }
   if (!r.ok) {
-    let msg = `Request failed (${r.status})`;
+    let msg = tr("Request failed ({status})", { status: r.status });
     try {
       const j = await r.json();
       if (typeof j.detail === "string") msg = j.detail;
@@ -54,7 +55,7 @@ export function useApi<T>(path: string | null) {
       setData(await api<T>(path));
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Something went wrong");
+      setError(e instanceof Error ? e.message : tr("Something went wrong"));
     } finally {
       setLoading(false);
     }
@@ -65,13 +66,14 @@ export function useApi<T>(path: string | null) {
   return { data, error, loading, reload: load };
 }
 
-export const money = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
+export const money = (n: number) =>
+  currentLang() === "fr" ? `${Math.round(n).toLocaleString("fr-FR")} $` : `$${Math.round(n).toLocaleString("en-US")}`;
 
 export function ago(iso: string | null | undefined): string {
-  if (!iso) return "never";
+  if (!iso) return tr("never");
   const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
-  if (s < 60) return "just now";
-  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
-  return `${Math.floor(s / 86400)} d ago`;
+  if (s < 60) return tr("just now");
+  if (s < 3600) return tr("{n} min ago", { n: Math.floor(s / 60) });
+  if (s < 86400) return tr("{n} h ago", { n: Math.floor(s / 3600) });
+  return tr("{n} d ago", { n: Math.floor(s / 86400) });
 }

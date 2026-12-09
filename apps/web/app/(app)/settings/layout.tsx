@@ -4,20 +4,22 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useMe } from "@/components/me";
 import { Crumb } from "@/components/ui";
+import { T, useT } from "@/lib/i18n";
 
 /** Settings holds everything about how the clinic's workspace runs, one tab each. */
 const SETTINGS_TABS = [
-  { href: "/settings", icon: "ti-adjustments-horizontal", text: "General" },
-  { href: "/settings/voice", icon: "ti-message-heart", text: "Brand voice" },
-  { href: "/settings/team", icon: "ti-users-group", text: "Team" },
-  { href: "/settings/connections", icon: "ti-plug", text: "Connections" },
-  { href: "/settings/audit", icon: "ti-file-text", text: "Audit log" },
-  { href: "/settings/sending", icon: "ti-send", text: "How sending works" },
-  { href: "/settings/security", icon: "ti-lock", text: "Security & privacy" },
+  { href: "/settings", icon: "ti-adjustments-horizontal", text: T("General") },
+  { href: "/settings/voice", icon: "ti-message-heart", text: T("Brand voice") },
+  { href: "/settings/team", icon: "ti-users-group", text: T("Team") },
+  { href: "/settings/connections", icon: "ti-plug", text: T("Connections") },
+  { href: "/settings/audit", icon: "ti-file-text", text: T("Audit log") },
+  { href: "/settings/sending", icon: "ti-send", text: T("How sending works") },
+  { href: "/settings/security", icon: "ti-lock", text: T("Security & privacy") },
 ];
 
 export default function SettingsLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const { t } = useT();
   const me = useMe();
   const active = SETTINGS_TABS.find((t) => (t.href === "/settings" ? pathname === "/settings" : pathname.startsWith(t.href))) ?? SETTINGS_TABS[0];
 
@@ -37,18 +39,18 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
 
   return (
     <section className="page page--active settings">
-      <Crumb items={["Workspace", "Settings", active.text]} />
-      <h1 className="h1">Settings</h1>
+      <Crumb items={[t("Workspace"), t("Settings"), t(active.text)]} />
+      <h1 className="h1">{t("Settings")}</h1>
       <div className="sub">
         {me?.user.role === "owner"
-          ? `Everything about how ${me.tenant.name} runs in Avishkar: your clinic, your team, connections and the rules that protect patients.`
-          : "Only owners can change settings. You can read everything here."}
+          ? t("Everything about how {clinic} runs in Avishkar: your clinic, your team, connections and the rules that protect patients.", { clinic: me.tenant.name })
+          : t("Only owners can change settings. You can read everything here.")}
       </div>
-      <nav ref={bar} className={`tabs${more.left ? " tabs--more-left" : ""}${more.right ? " tabs--more-right" : ""}`} aria-label="Settings sections">
-        {SETTINGS_TABS.map((t) => (
-          <Link key={t.href} href={t.href} className={`tabs__item${t === active ? " tabs__item--active" : ""}`}
-            aria-current={t === active ? "page" : undefined}>
-            <i className={`ti ${t.icon}`} aria-hidden="true" /> {t.text}
+      <nav ref={bar} className={`tabs${more.left ? " tabs--more-left" : ""}${more.right ? " tabs--more-right" : ""}`} aria-label={t("Settings sections")}>
+        {SETTINGS_TABS.map((x) => (
+          <Link key={x.href} href={x.href} className={`tabs__item${x === active ? " tabs__item--active" : ""}`}
+            aria-current={x === active ? "page" : undefined}>
+            <i className={`ti ${x.icon}`} aria-hidden="true" /> {t(x.text)}
           </Link>
         ))}
       </nav>

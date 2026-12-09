@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start -p 3000",
     "typecheck": "tsc --noEmit",
-    "lint": "next lint"
+    "lint": "next lint && node scripts/check-i18n.mjs"
   },
   "dependencies": {
     "@tabler/icons-webfont": "3.26.0",

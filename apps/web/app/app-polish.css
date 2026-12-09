@@ -247,3 +247,14 @@ button:disabled { cursor: not-allowed; }
 .note__buttons { margin-top: auto; }
 .note__preview .note__link { display: inline-flex; margin-top: 6px; min-height: 0; font-weight: 600; }
 .login__foot a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+
+/* ---- Language switch (EN | FR) ---- */
+.langtoggle { display: inline-flex; border: 1.5px solid var(--av-border-strong); border-radius: 999px; padding: 2px; background: var(--av-bg); }
+.langtoggle button { border: 0; background: transparent; font: inherit; font-size: 12px; font-weight: 600; letter-spacing: .04em; color: var(--av-text-muted);
+  min-height: 28px; min-width: 38px; padding: 0 10px; border-radius: 999px; cursor: pointer; transition: background .15s ease, color .15s ease; }
+.langtoggle button:hover:not(.langtoggle__on) { color: var(--av-text); }
+.langtoggle .langtoggle__on { background: var(--av-primary); color: #fff; }
+.langbar { display: flex; justify-content: flex-end; padding: 14px 2rem 0; }
+.langtoggle--corner { position: absolute; top: 16px; right: 16px; }
+.login { position: relative; }
+@media (max-width: 900px) { .langbar { padding: 12px 1rem 0; } }

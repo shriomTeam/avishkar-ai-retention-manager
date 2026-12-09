@@ -1,13 +1,14 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { useT } from "@/lib/i18n";
 
 export function Crumb({ items }: { items: string[] }) {
   return (
     <div className="crumb">
-      {items.map((t, i) => (
-        <span key={t}>
+      {items.map((label, i) => (
+        <span key={label}>
           {i > 0 && <span className="crumb__sep">›</span>}
-          {t}
+          {label}
         </span>
       ))}
     </div>
@@ -66,8 +67,9 @@ export function MenuChip({
 }
 
 export function Loading({ rows = 3, height = 160 }: { rows?: number; height?: number }) {
+  const { t } = useT();
   return (
-    <div className="notes" aria-busy="true" aria-label="Loading">
+    <div className="notes" aria-busy="true" aria-label={t("Loading")}>
       {Array.from({ length: rows }).map((_, i) => (
         <div key={i} className="skeleton" style={{ height }} />
       ))}
@@ -76,11 +78,12 @@ export function Loading({ rows = 3, height = 160 }: { rows?: number; height?: nu
 }
 
 export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  const { t } = useT();
   return (
     <div className="state state--error" role="alert">
-      <div className="state__title">Could not load this page</div>
+      <div className="state__title">{t("Could not load this page")}</div>
       <div>{message}</div>
-      {onRetry && <button className="table__btn" onClick={onRetry}>Try again</button>}
+      {onRetry && <button className="table__btn" onClick={onRetry}>{t("Try again")}</button>}
     </div>
   );
 }

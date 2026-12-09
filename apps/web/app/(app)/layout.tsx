@@ -4,22 +4,23 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { MeCtx, type Me } from "@/components/me";
 import { post, useApi } from "@/lib/api";
+import { LangToggle, T, useT } from "@/lib/i18n";
 
 const NAV: { label?: string; items: { href: string; icon: string; text: string }[] }[] = [
-  { label: "Daily", items: [{ href: "/", icon: "ti-sun", text: "Today" }, { href: "/conversations", icon: "ti-messages", text: "Conversations" }] },
+  { label: T("Daily"), items: [{ href: "/", icon: "ti-sun", text: T("Today") }, { href: "/conversations", icon: "ti-messages", text: T("Conversations") }] },
   {
-    label: "Intelligence",
+    label: T("Intelligence"),
     items: [
-      { href: "/at-risk", icon: "ti-activity-heartbeat", text: "At-risk patients" },
-      { href: "/dormant", icon: "ti-users", text: "Dormant patients" },
-      { href: "/reports", icon: "ti-chart-bar", text: "Reports" },
+      { href: "/at-risk", icon: "ti-activity-heartbeat", text: T("At-risk patients") },
+      { href: "/dormant", icon: "ti-users", text: T("Dormant patients") },
+      { href: "/reports", icon: "ti-chart-bar", text: T("Reports") },
     ],
   },
   {
-    label: "System",
+    label: T("System"),
     items: [
-      { href: "/settings", icon: "ti-settings", text: "Settings" },
-      { href: "/overview", icon: "ti-sparkles", text: "Demo overview" },
+      { href: "/settings", icon: "ti-settings", text: T("Settings") },
+      { href: "/overview", icon: "ti-sparkles", text: T("Demo overview") },
     ],
   },
 ];
@@ -29,6 +30,7 @@ const initials = (s: string) => s.split(/\s+/).filter(Boolean).slice(0, 2).map((
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
+  const { t } = useT();
   const { data: me, error, reload: reloadMe } = useApi<Me>("/me");
   // Settings fires this after saving, so the demo-mode banner appears or disappears at once.
   useEffect(() => {
@@ -54,7 +56,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
     <MeCtx.Provider value={me}>
       <div className="topbar">
-        <button className="topbar__btn" onClick={() => setOpen(true)} aria-label="Open menu"><i className="ti ti-menu-2" /></button>
+        <button className="topbar__btn" onClick={() => setOpen(true)} aria-label={t("Open menu")}><i className="ti ti-menu-2" /></button>
         <div className="brand"><div className="brand__mark">∞</div><div className="brand__name">avishkar</div></div>
       </div>
       <div className={`drawer-backdrop${open ? " drawer-backdrop--open" : ""}`} onClick={() => setOpen(false)} />
@@ -70,37 +72,41 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           </div>
           {NAV.map((g) => (
             <div key={g.label}>
-              <div className="nav__label">{g.label}</div>
+              <div className="nav__label">{g.label ? t(g.label) : null}</div>
               {g.items.map((n) => (
                 <Link key={n.href} href={n.href} className={`nav__item${isActive(n.href) ? " nav__item--active" : ""}`}>
-                  <i className={`ti ${n.icon}`} /> {n.text}
+                  <i className={`ti ${n.icon}`} /> {t(n.text)}
                 </Link>
               ))}
             </div>
           ))}
           <div className="nav__footer">
             <button className="workspace" style={{ marginTop: "1rem", marginBottom: 0, width: "100%", border: "none", cursor: "pointer", textAlign: "left", font: "inherit" }}
-              onClick={signOut} title="Sign out" aria-label="Sign out">
+              onClick={signOut} title={t("Sign out")} aria-label={t("Sign out")}>
               <div className="workspace__dot">{initials(me.user.name || me.user.email)}</div>
               <div className="workspace__text">
                 <div className="workspace__name">{me.user.name || me.user.email}</div>
-                <div className="workspace__role">{me.user.role === "owner" ? "Account owner" : "Staff"} · Sign out</div>
+                <div className="workspace__role">{me.user.role === "owner" ? t("Account owner") : t("Staff")} · {t("Sign out")}</div>
               </div>
             </button>
           </div>
         </aside>
         <main className="main">
+          <div className="langbar"><LangToggle /></div>
           {me.tenant.demo?.enabled && (
             <div className="demo-banner" role="status">
-              <strong>Demo mode is on.</strong> Every text goes to {me.tenant.demo.phone ?? "nobody (no demo phone, texts are blocked)"} and
-              every email to {me.tenant.demo.email ?? "nobody (no demo email, emails are blocked)"}. No patient is contacted.
-              {" "}<Link href="/settings">Change in Settings</Link>
+              <strong>{t("Demo mode is on.")}</strong>{" "}
+              {t("Every text goes to {phone} and every email to {email}. No patient is contacted.", {
+                phone: me.tenant.demo.phone ?? t("nobody (no demo phone, texts are blocked)"),
+                email: me.tenant.demo.email ?? t("nobody (no demo email, emails are blocked)"),
+              })}
+              {" "}<Link href="/settings">{t("Change in Settings")}</Link>
             </div>
           )}
           {me.tenant.quiet_hours_off && (
             <div className="demo-banner" role="status">
-              <strong>Quiet hours are off (test).</strong> Texts are sent at any hour, also to patients, with no 9:00 to 21:00 limit.
-              {" "}<Link href="/settings">Change in Settings</Link>
+              <strong>{t("Quiet hours are off (test).")}</strong> {t("Texts are sent at any hour, also to patients, with no 9:00 to 21:00 limit.")}
+              {" "}<Link href="/settings">{t("Change in Settings")}</Link>
             </div>
           )}
           {children}
