@@ -326,6 +326,13 @@ resource "google_project_iam_member" "vertex_user" {
   member  = module.service_accounts.members["worker"]
 }
 
+# The API also calls Gemini: display translation of messages, "Rewrite with AI" and the brand voice preview.
+resource "google_project_iam_member" "vertex_user_api" {
+  project = var.project_id
+  role    = "roles/aiplatform.user"
+  member  = module.service_accounts.members["api"]
+}
+
 # Secret access: each runtime account reads only the secrets it needs.
 resource "google_secret_manager_secret_iam_member" "runtime" {
   for_each = {
