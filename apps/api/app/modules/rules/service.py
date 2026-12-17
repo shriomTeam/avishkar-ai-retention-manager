@@ -67,7 +67,7 @@ def run_rules(db: Session, tenant: Tenant, now: datetime | None = None) -> list[
         c = _growth_or_upsell(by_id[f.patient_id], f, a, th, f.main_treatment or "Last visit")
         if c:
             positives.append((by_id[f.patient_id], c))
-        pr = priority(f, percentiles.get(f.patient_id, 0.0))
+        pr = priority(f, percentiles.get(f.patient_id, 0.0), th.dormant_days)
         if pr:
             scored[f.patient_id] = pr
     patients.save_snapshot(db, tenant.id, now)
@@ -83,14 +83,14 @@ def run_rules(db: Session, tenant: Tenant, now: datetime | None = None) -> list[
             created.append(action.id)
             made[c["kind"]] += 1
     db.flush()
-    created += _fill_today(db, tenant, now, features, by_id, scored, percentiles)
+    created += _fill_today(db, tenant, now, features, by_id, scored, percentiles, th)
     audit.record(db, tenant.id, "rules_run", f"Rules ran: {len(features)} patients scored, {len(created)} new actions",
                  status="sent", meta={"scored": len(features), "created": len(created)})
     return created
 
 
 def _fill_today(db: Session, tenant: Tenant, now: datetime, features: list[Features], by_id: dict,
-                scored: dict, percentiles: dict) -> list[uuid.UUID]:
+                scored: dict, percentiles: dict, th: Thresholds) -> list[uuid.UUID]:
     """Keep the Today list. Uncontacted patients carry over; empty places are filled with the next highest scores.
 
     A place that was never filled today (an empty or short list, then an import) may be filled again the same day.
@@ -113,6 +113,9 @@ def _fill_today(db: Session, tenant: Tenant, now: datetime, features: list[Featu
         p, f = by_id.get(a.patient_id), feat.get(a.patient_id)
         if p is None or f is None or f.has_future_appt or (p.last_visit_at and p.last_visit_at > a.created_at):
             actions.withdraw(db, a)
+            continue
+        if a.source == "rules" and f.days_since_last_visit is not None and f.days_since_last_visit < th.dormant_days:
+            actions.withdraw(db, a)  # Today is for dormant patients: this one visited too recently
             continue
         pr = scored.get(a.patient_id)
         if pr:

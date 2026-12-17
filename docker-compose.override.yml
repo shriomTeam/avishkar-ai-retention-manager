@@ -1,0 +1,6 @@
+# Local-only override: another Postgres on this Mac already listens on 5432.
+# The containers reach the database as db:5432 inside Docker, so only the host port moves.
+# Connect from the host with: postgresql://retention:retention@localhost:5433/retention
+services:
+  db:
+    ports: !override ["5433:5432"]

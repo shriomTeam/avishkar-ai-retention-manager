@@ -4,6 +4,7 @@ import { useState } from "react";
 import { post, useApi, ago } from "@/lib/api";
 import { useToast } from "@/components/toast";
 import { Empty, ErrorState, Loading, Modal } from "@/components/ui";
+import { timeZones } from "@/lib/timezones";
 
 type User = { id: string; email: string; name: string; role: string };
 type Clinic = {
@@ -11,8 +12,6 @@ type Clinic = {
   users: User[]; patients: number;
   connections: { provider: string; center: string; state: string; last_synced_at: string | null }[];
 };
-
-const ZONES = ["America/New_York", "America/Chicago", "America/Denver", "America/Phoenix", "America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu"];
 
 export default function AdminPage() {
   const router = useRouter();
@@ -100,7 +99,7 @@ function CreateModal({ signInUrl, onClose, onDone }: { signInUrl: string; onClos
         <label className="field">Location<input className="input" value={f.location} onChange={(e) => set("location", e.target.value)} maxLength={200} placeholder="Scottsdale, AZ" /></label>
         <label className="field">Time zone
           <input className="input" list="admin-zones" value={f.timezone} onChange={(e) => set("timezone", e.target.value)} required />
-          <datalist id="admin-zones">{ZONES.map((z) => <option key={z} value={z} />)}</datalist>
+          <datalist id="admin-zones">{timeZones(f.timezone).map((z) => <option key={z} value={z} />)}</datalist>
         </label>
         <label className="field">SMS sender number (optional)<input className="input" value={f.sms_from_number} onChange={(e) => set("sms_from_number", e.target.value)} placeholder="+16025550100" /></label>
         <label className="field">Owner Google email<input className="input" type="email" value={f.owner_email} onChange={(e) => set("owner_email", e.target.value)} required /></label>

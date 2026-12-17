@@ -47,8 +47,8 @@ export default function ConversationsPage() {
 
   return (
     <section className="page page--active">
-      <Crumb items={[t("Workspace"), t("Daily"), t("Conversations")]} />
-      <h1 className="h1">{t("Conversations")}</h1>
+      <Crumb items={[t("Workspace"), t("Conversations"), t("Messages")]} />
+      <h1 className="h1">{t("Messages")}</h1>
       <div className="sub">{t("Every text between your clinic, the AI agent and your patients. When auto-reply is off, the agent writes a draft and you approve it here.")}</div>
 
       <div className="chips">

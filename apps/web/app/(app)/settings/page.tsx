@@ -5,6 +5,7 @@ import { useToast } from "@/components/toast";
 import { useMe } from "@/components/me";
 import { ErrorState, Loading, SectionHead } from "@/components/ui";
 import { T, useT } from "@/lib/i18n";
+import { timeZones } from "@/lib/timezones";
 
 type S = {
   name: string; location: string; timezone: string; sms_from_number: string | null; hipaa_baa_signed_on: string | null;
@@ -12,8 +13,6 @@ type S = {
   booking_url: string; review_url: string; limits: Record<string, [number, number]>;
   demo_mode: boolean; demo_phone: string; demo_email: string; quiet_hours_off: boolean; language: "en" | "fr";
 };
-
-const ZONES = ["America/New_York", "America/Chicago", "America/Denver", "America/Phoenix", "America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu"];
 
 const RULES: { key: keyof S; label: string; help: string }[] = [
   { key: "dormant_days", label: T("Dormant after (days)"), help: T("A patient with no visit for this long, and no booking, is dormant. Patients with a longer usual gap become dormant later.") },
@@ -74,9 +73,9 @@ export default function SettingsPage() {
             {input(t("Location"), "location", { maxLength: 200 }, t("Shown in the email footer."))}
             <label className="field">{t("Time zone")}
               <input className="input" list="zones" disabled={!isOwner} value={f.timezone} onChange={(e) => set("timezone", e.target.value)} required />
-              <datalist id="zones">{ZONES.map((z) => <option key={z} value={z} />)}</datalist>
+              <datalist id="zones">{timeZones(f.timezone).map((z) => <option key={z} value={z} />)}</datalist>
               <span className="table__sub" style={{ textTransform: "none", letterSpacing: 0, display: "block", marginTop: 4 }}>
-                {t("Text messages go out only between 9:00 and 21:00 in this time zone.")}
+                {t("Every time zone is in the list: type a city or a region to find it. Text messages go out only between 9:00 and 21:00 in this time zone.")}
               </span>
             </label>
             <label className="field">{t("Message language")}

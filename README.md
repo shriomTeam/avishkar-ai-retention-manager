@@ -132,6 +132,7 @@ docker compose run --rm --build test
 
 - **Team:** add staff by Google email, change roles, remove people (they lose access at once). A clinic always keeps at least one owner.
 - **Settings:** clinic name, time zone, SMS number, booking link, BAA date, and the four rule limits (dormant days, new actions a day, patients in Today, messages for each patient in 7 days).
+  **Dormant after (days)** also decides who reaches Today: a patient whose last visit is more recent than that is never on the list, whatever they score. Changing it takes effect on the next page load.
 - **Connections:** connect Zenoti, see sync status (running, last sync, errors, counts), press **Sync now**.
 - A new **clinic** is still created by an Avishkar admin with the `bootstrap` job (see `infra/README.md`).
 

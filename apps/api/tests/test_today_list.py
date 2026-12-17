@@ -355,3 +355,76 @@ def test_today_endpoint_lists_cards_with_score_and_reason_and_fills_on_first_ope
     assert r["counts"]["skipped"] == 1 and r["cards"][0]["skip_reason"] == "wrong_number"
     assert c.post(f"/api/actions/{a.id}/restore").status_code == 200
     assert c.get("/api/today?view=skipped").json()["counts"]["skipped"] == 0
+
+
+# ---------- "Dormant after (days)": who is allowed on the list at all ----------
+
+def _visits(db, tenant, make_patient, days_ago: list[int], price=400, now=D0, **kw):
+    """A patient with one closed visit per entry in days_ago, so they have a usual gap as well as a last visit."""
+    p = make_patient(**kw)
+    for i, d in enumerate(days_ago):
+        when = now - timedelta(days=d)
+        patients.upsert_appointment(db, tenant.id, "test", f"{p.external_id}-{i}", patient_id=p.id,
+                                    service_name="Botox", start_at=when, booked_at=when - timedelta(days=7),
+                                    status="closed", price=Decimal(price))
+    return p
+
+
+@pytest.fixture
+def client(db, tenant):
+    from fastapi.testclient import TestClient
+
+    from app.core.db import get_db
+    from app.core.security import Principal, current_principal, require_owner
+    from app.main import create_app
+    from app.modules.tenancy import list_users
+
+    owner = list_users(db, tenant.id)[0]
+    principal = Principal(owner.id, tenant.id, "owner", owner.email)
+    app = create_app()
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[current_principal] = lambda: principal
+    app.dependency_overrides[require_owner] = lambda: principal
+    return TestClient(app)
+
+
+def test_a_patient_who_visited_more_recently_than_the_setting_has_no_score():
+    f = feats(days_since_last_visit=35, cadence_days=20)
+    assert priority(f, 0.9) is not None             # overdue on their own usual gap
+    assert priority(f, 0.9, 60) is None             # but 35 days is short of "Dormant after (days)"
+    assert priority(feats(days_since_last_visit=60, cadence_days=20), 0.9, 60) is not None  # the day it is reached
+
+
+def test_only_patients_dormant_long_enough_reach_the_list(db, tenant, make_patient):
+    tenant.settings = {"today_digest_size": 10, "dormant_days": 60}
+    recent = _visits(db, tenant, make_patient, [35, 55, 75, 95])  # 35 days since the last visit, usual gap 20
+    on_the_day = _visits(db, tenant, make_patient, [60, 80, 100])  # exactly the setting
+    away = _visits(db, tenant, make_patient, [120, 140, 160])
+    _run(db, tenant, D0)
+    assert set(_listed(db, tenant)) == {on_the_day.id, away.id}
+    assert recent.id not in _listed(db, tenant)
+
+
+def test_raising_the_setting_takes_a_card_off_the_list(db, tenant, make_patient):
+    tenant.settings = {"today_digest_size": 10, "dormant_days": 60}
+    p = _visits(db, tenant, make_patient, [70, 90, 110])
+    _run(db, tenant, D0)
+    assert set(_listed(db, tenant)) == {p.id}
+
+    tenant.settings = {"today_digest_size": 10, "dormant_days": 90}  # the clinic waits longer before reaching out
+    _run(db, tenant, D0 + timedelta(hours=2))
+    assert _listed(db, tenant) == {}
+
+
+def test_the_today_view_follows_the_setting_before_the_rules_run_again(client, db, tenant, make_patient):
+    now = datetime.now(timezone.utc)
+    tenant.settings = {"today_digest_size": 10, "dormant_days": 60}
+    p = _visits(db, tenant, make_patient, [70, 90, 110], now=now)
+    patients.recompute_stats(db, tenant.id, now)
+    rules.run_rules(db, tenant, now)
+    _ready(db, tenant)
+    assert [c["patient"]["id"] for c in client.get("/api/today").json()["cards"]] == [str(p.id)]
+
+    tenant.settings = {"today_digest_size": 10, "dormant_days": 90}
+    body = client.get("/api/today").json()  # the same day, so the rules do not run again
+    assert body["cards"] == [] and body["counts"]["today"] == 0

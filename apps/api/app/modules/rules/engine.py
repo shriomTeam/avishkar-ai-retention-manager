@@ -94,7 +94,9 @@ def assess(f: Features, th: Thresholds) -> Assessment:
 
 # ---------- Today priority: Value + Timing + Urgency (0 to 100) ----------
 #
-# One number decides who staff should contact today.
+# Only dormant patients reach the list: days since the last visit must be at least the clinic's
+# "Dormant after (days)" setting. Someone who came in more recently never appears, whatever they score.
+# One number then decides who staff should contact today.
 #   Value   (max 35): 35 x the patient's percentile rank by total spend in the clinic.
 #   Timing  (max 35): from days overdue = days since last visit minus the usual gap.
 #                     0 or less: 0 | 1 to 90: rises 0 to 35 | 90 to 180: 35 | 180 to 365: falls 35 to 10 | over 365: 10
@@ -163,10 +165,16 @@ def _half_up(x: float) -> int:
     return int(math.floor(x + 0.5))
 
 
-def priority(f: Features, percentile: float) -> Priority | None:
+def priority(f: Features, percentile: float, dormant_days: int = 0) -> Priority | None:
     """The Today score for one patient, or None when they should not be on the list at all:
-    never visited, a visit already booked, or nothing to act on (no Timing and no Urgency)."""
+    never visited, a visit already booked, visited too recently to count as dormant, or nothing
+    to act on (no Timing and no Urgency).
+
+    dormant_days is the clinic's "Dormant after (days)" setting: a patient who visited more
+    recently than that is not on the Today list at all."""
     if f.visit_count == 0 or f.days_since_last_visit is None or f.has_future_appt:
+        return None
+    if f.days_since_last_visit < dormant_days:
         return None
     gap = f.cadence_days if (f.visit_count > 1 and f.cadence_days) else DEFAULT_GAP_DAYS
     overdue = f.days_since_last_visit - gap
