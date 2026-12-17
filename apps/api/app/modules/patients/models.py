@@ -28,6 +28,7 @@ class Patient(Base):
     sms_opt_in: Mapped[bool] = mapped_column(Boolean, default=False)
     email_opt_in: Mapped[bool] = mapped_column(Boolean, default=False)
     sms_opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    email_opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # unsubscribed: no sync may undo it
     source_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     # Derived by sync (recompute_stats)

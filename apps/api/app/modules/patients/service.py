@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.db import Base
@@ -80,6 +80,9 @@ def upsert_patient(db: Session, tenant_id: uuid.UUID, source: str, external_id: 
     for k, v in fields.items():
         # A patient who texted STOP stays opted out even if the PMS flag is stale.
         if k == "sms_opt_in" and p.sms_opted_out_at is not None:
+            v = False
+        # Same for a patient who unsubscribed from email: only they can opt back in, never an import or a sync.
+        if k == "email_opt_in" and p.email_opted_out_at is not None:
             v = False
         setattr(p, k, v)
     db.flush()
@@ -325,6 +328,24 @@ def list_segment(db: Session, tenant_id: uuid.UUID, segment: str, *, level: str 
     return list(db.scalars(stmt.order_by(order).limit(limit)))
 
 
+def query_segment(db: Session, tenant_id: uuid.UUID, segment: str, *, search: str | None = None,
+                  ids: list[uuid.UUID] | None = None, offset: int = 0, limit: int | None = None) -> tuple[list[Patient], int]:
+    """Everyone in a segment (no 200 cap), highest spend first, with an optional name or email search and paging.
+    Returns the page and the total that match."""
+    stmt = select(Patient).where(Patient.tenant_id == tenant_id, Patient.segment == segment)
+    if ids is not None:
+        stmt = stmt.where(Patient.id.in_(ids))
+    if search and search.strip():
+        like = "%" + search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        full = func.concat(Patient.first_name, " ", Patient.last_name)
+        stmt = stmt.where(or_(full.ilike(like), Patient.email.ilike(like), Patient.phone.ilike(like)))
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    stmt = stmt.order_by(Patient.ltv.desc(), Patient.last_name, Patient.first_name, Patient.id).offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
+    return list(db.scalars(stmt)), total
+
+
 def segment_counts(db: Session, tenant_id: uuid.UUID) -> dict:
     rows = db.execute(select(Patient.segment, Patient.risk_level, func.count(), func.coalesce(func.sum(Patient.ltv), 0))
                       .where(Patient.tenant_id == tenant_id).group_by(Patient.segment, Patient.risk_level)).all()
@@ -368,4 +389,10 @@ def find_patient_by_external(db: Session, tenant_id: uuid.UUID, source: str, ext
 
 
 def mark_email_opted_out(db: Session, patient_id: uuid.UUID) -> None:
-    db.execute(update(Patient).where(Patient.id == patient_id).values(email_opt_in=False))
+    db.execute(update(Patient).where(Patient.id == patient_id).values(
+        email_opt_in=False, email_opted_out_at=datetime.now(timezone.utc)))
+
+
+def mark_email_opted_in(db: Session, patient_id: uuid.UUID) -> None:
+    """The patient chose to get email again (not a sync or an import)."""
+    db.execute(update(Patient).where(Patient.id == patient_id).values(email_opt_in=True, email_opted_out_at=None))

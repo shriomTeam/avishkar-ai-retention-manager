@@ -4,6 +4,8 @@ import { post, useApi, money } from "@/lib/api";
 import { useToast } from "@/components/toast";
 import { Crumb, Empty, ErrorState, Loading, MenuChip, Metric } from "@/components/ui";
 import { useT } from "@/lib/i18n";
+import { useMe } from "@/components/me";
+import { BulkEmail } from "@/components/bulk-email";
 
 type Data = {
   metrics: { total: { value: number; text: string }; estimate: { value: number; text: string }; in_outreach: { value: number; text: string }; recovered: { value: number; text: string } };
@@ -18,6 +20,8 @@ export default function DormantPage() {
   const { data, error, loading, reload } = useApi<Data>(`/dormant${bucket === "all" ? "" : `?bucket=${encodeURIComponent(bucket)}`}`);
   const toast = useToast();
   const [running, setRunning] = useState(false);
+  const [emailing, setEmailing] = useState(false);
+  const isOwner = useMe()?.user.role === "owner";
   const m = data?.metrics;
   const rows = [...(data?.rows ?? [])].sort((a, b) => (sortAsc ? a.ltv - b.ltv : b.ltv - a.ltv));
 
@@ -38,8 +42,12 @@ export default function DormantPage() {
       <Crumb items={[t("Workspace"), t("Intelligence"), t("Dormant patients")]} />
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
         <h1 className="h1" style={{ margin: 0 }}>{t("Dormant patients")}</h1>
-        <button className="conn__btn conn__btn--primary" disabled={running} onClick={runRules}>{running ? t("Running…") : t("Run rules")}</button>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {isOwner && <button className="conn__btn" onClick={() => setEmailing(true)}>{t("Email dormant patients")}</button>}
+          <button className="conn__btn conn__btn--primary" disabled={running} onClick={runRules}>{running ? t("Running…") : t("Run rules")}</button>
+        </div>
       </div>
+      {emailing && <BulkEmail onClose={() => setEmailing(false)} onDone={() => { void reload(); }} />}
       <div className="sub">{t("Patients who've already lapsed. Ranked by recovery value.")}</div>
 
       <div className="metrics">
@@ -69,7 +77,7 @@ export default function DormantPage() {
                   <td>{p.days ?? "–"} {t("days")}</td>
                   <td style={{ color: "var(--av-text-muted)", fontSize: 13 }}>{ts(p.history)}</td>
                   <td>{money(p.ltv)}</td>
-                  <td style={{ color: "var(--av-text-muted)" }}>{ts(p.last_visit)}</td>
+                  <td className="nowrap" style={{ color: "var(--av-text-muted)" }}>{ts(p.last_visit)}</td>
                   <td><button className="table__btn" disabled={p.in_outreach} onClick={() => start(p.patient_id)}>{p.in_outreach ? t("In outreach") : t("Start outreach")}</button></td>
                 </tr>
               ))}

@@ -21,6 +21,24 @@ def create_app() -> FastAPI:
         from app.worker import router as worker_router
 
         app.include_router(worker_router)
+        if s.queue_backend == "local":  # no Cloud Scheduler on a laptop: hand scheduled sends (bulk batches) to the queue
+            import threading
+            import time
+
+            def _tick():
+                from app.core.db import SessionLocal
+                from app.modules import actions
+
+                while True:
+                    time.sleep(30)
+                    try:
+                        with SessionLocal() as db:
+                            actions.dispatch_outbox(db)
+                            db.commit()
+                    except Exception:
+                        logging.getLogger(__name__).exception("local outbox tick failed")
+
+            app.add_event_handler("startup", lambda: threading.Thread(target=_tick, daemon=True).start())
         return app
 
     # API mode: every module contributes one router. Cookie-authenticated routes also get the CSRF origin check.
@@ -28,7 +46,9 @@ def create_app() -> FastAPI:
     from app.modules.admin.router import router as admin_router
     from app.modules.audit.router import router as audit_router
     from app.modules.brand.router import router as brand_router
+    from app.modules.campaigns.router import router as campaigns_router
     from app.modules.connectors.router import router as connectors_router
+    from app.modules.outreach.router import public_router as unsubscribe_router
     from app.modules.outreach.router import router as outreach_router
     from app.modules.reports.router import router as reports_router
     from app.modules.rules.router import router as rules_router
@@ -38,8 +58,9 @@ def create_app() -> FastAPI:
     from app.modules.webhooks.router import router as webhooks_router
 
     guard = [Depends(check_origin)]
-    for r in (admin_router, tenancy_router, audit_router, brand_router, connectors_router, outreach_router, sync_router, actions_router, rules_router, reports_router, translation_router):
+    for r in (admin_router, tenancy_router, audit_router, brand_router, campaigns_router, connectors_router, outreach_router, sync_router, actions_router, rules_router, reports_router, translation_router):
         app.include_router(r, prefix="/api", dependencies=guard)
+    app.include_router(unsubscribe_router, prefix="/api")  # public: the patient has no session; the token is the proof
     app.include_router(webhooks_router)  # public, signature checked
     return app
 

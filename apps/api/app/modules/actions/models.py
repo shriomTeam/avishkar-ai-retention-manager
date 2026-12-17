@@ -83,6 +83,7 @@ class Action(Base):
     booked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # patient booked after being contacted
     skip_reason: Mapped[str | None] = mapped_column(String(24))  # wrong_number | not_interested | other
     restored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # staff took the patient off Skipped
+    campaign_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)  # a bulk email campaign
 
 
 class TodayState(Base):

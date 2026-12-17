@@ -58,6 +58,11 @@ class Settings(BaseSettings):
     sendgrid_from_email: str = "noreply@example.com"
     sendgrid_webhook_public_key: str = ""
     public_base_url: str = "http://localhost:8000"
+    web_base_url: str = "http://localhost:3000"  # where patients open the unsubscribe page; also proxies /api
+    # Bulk email: how many go out per batch, the gap between batches, and the most recipients in one campaign.
+    bulk_email_batch_size: int = 50
+    bulk_email_batch_seconds: int = 60
+    bulk_email_max_recipients: int = 2000
 
     # PMS
     zenoti_base_url: str = "https://api.zenoti.com"

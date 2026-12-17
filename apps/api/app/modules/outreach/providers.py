@@ -24,7 +24,10 @@ class SmsProvider(Protocol):
 class EmailProvider(Protocol):
     name: str
 
-    def send(self, to: str, subject: str, body: str, from_name: str, from_email: str | None = None) -> str: ...
+    def send(self, to: str, subject: str, body: str, from_name: str, from_email: str | None = None, *,
+             html: str | None = None, headers: dict[str, str] | None = None, own_unsubscribe: bool = False) -> str: ...
+    # html: an HTML version next to the text. headers: extra mail headers (List-Unsubscribe).
+    # own_unsubscribe: the message carries its own unsubscribe link, so the provider adds none.
 
 
 class MockSms:
@@ -38,7 +41,8 @@ class MockSms:
 class MockEmail:
     name = "mock"
 
-    def send(self, to: str, subject: str, body: str, from_name: str, from_email: str | None = None) -> str:
+    def send(self, to: str, subject: str, body: str, from_name: str, from_email: str | None = None, *,
+             html: str | None = None, headers: dict[str, str] | None = None, own_unsubscribe: bool = False) -> str:
         log.info("MOCK EMAIL to ***@%s (%d chars)", to.split("@")[-1], len(body))
         return f"mock-{uuid.uuid4()}"
 
@@ -80,11 +84,16 @@ class SendGridEmail:
         self._client = SendGridAPIClient(s.sendgrid_api_key)
         self._from = s.sendgrid_from_email
 
-    def send(self, to: str, subject: str, body: str, from_name: str, from_email: str | None = None) -> str:
-        from sendgrid.helpers.mail import Mail, SubscriptionTracking, TrackingSettings
+    def send(self, to: str, subject: str, body: str, from_name: str, from_email: str | None = None, *,
+             html: str | None = None, headers: dict[str, str] | None = None, own_unsubscribe: bool = False) -> str:
+        from sendgrid.helpers.mail import Header, Mail, SubscriptionTracking, TrackingSettings
 
-        mail = Mail(from_email=(from_email or self._from, from_name), to_emails=to, subject=subject, plain_text_content=body)
-        mail.tracking_settings = TrackingSettings(subscription_tracking=SubscriptionTracking(enable=True))  # unsubscribe link
+        mail = Mail(from_email=(from_email or self._from, from_name), to_emails=to, subject=subject,
+                    plain_text_content=body, html_content=html)
+        for k, v in (headers or {}).items():
+            mail.add_header(Header(k, v))
+        # Our own link replaces SendGrid's footer. Their unsubscribe event (webhook) still opts the patient out.
+        mail.tracking_settings = TrackingSettings(subscription_tracking=SubscriptionTracking(enable=not own_unsubscribe))
         resp = self._client.send(mail)
         if resp.status_code >= 400:
             raise ProviderError(f"SendGrid {resp.status_code}", permanent=resp.status_code in (400, 401, 403))

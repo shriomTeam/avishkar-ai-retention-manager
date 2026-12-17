@@ -10,7 +10,7 @@ from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.security import Principal, current_principal, require_owner
 from app.modules import actions, audit, rules
-from app.modules.outreach import conversations, email_config, numbers, status
+from app.modules.outreach import conversations, email_config, numbers, status, unsubscribe
 from app.modules.outreach.providers import ProviderError
 from app.modules.outreach.service import (
     AUTO_REPLIES_PER_DAY,
@@ -34,6 +34,26 @@ from app.modules.tenancy import (
 
 log = logging.getLogger(__name__)
 router = APIRouter(tags=["channels"])
+public_router = APIRouter(tags=["unsubscribe"])  # no session: the patient opens it from an email
+
+
+@public_router.get("/unsubscribe/{token}")
+def unsubscribe_info(token: str, db: Session = Depends(get_db)):
+    """What the confirm page shows. Opening the link never unsubscribes anyone: mail scanners open every link."""
+    info = unsubscribe.describe(db, token)
+    if info is None:
+        raise HTTPException(404, "This link is not valid")
+    return info
+
+
+@public_router.post("/unsubscribe/{token}")
+def unsubscribe_confirm(token: str, db: Session = Depends(get_db)):
+    """The patient pressed the button, or their mail app sent the one-click POST (List-Unsubscribe-Post)."""
+    info = unsubscribe.confirm(db, token)
+    if info is None:
+        raise HTTPException(404, "This link is not valid")
+    db.commit()
+    return {"ok": True, **info}
 router.include_router(conversations.router)
 
 

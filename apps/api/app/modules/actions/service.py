@@ -19,13 +19,13 @@ KIND_LABELS = {
     "package_expiry": "Package expiring", "service_recovery": "Service recovery",
     "reply_followup": "Follow up on reply", "reply": "Reply to patient",
     "review_request": "Review request", "membership_upsell": "Membership pitch",
-    "outreach": "Reach out",
+    "outreach": "Reach out", "bulk_email": "Bulk email",
 }
 
 # The Today list. "outreach" cards come from the one Value + Timing + Urgency score. The three older kinds
 # were made by earlier versions of the rules; their sent and completed history stays.
 POSITIVE_KINDS = ("review_request", "membership_upsell")
-OUTREACH_KINDS = ("outreach", "recall", "reactivation", "package_expiry")
+OUTREACH_KINDS = ("outreach", "recall", "reactivation", "package_expiry", "bulk_email")
 SKIP_REASONS = ("wrong_number", "not_interested", "other")
 RETRY_AFTER_DAYS = 14  # contacted, no booking: the patient may come back to Today
 
@@ -444,7 +444,9 @@ def _name(db: Session, a: Action) -> str:
 
 def dispatch_outbox(db: Session, limit: int = 50) -> int:
     """Submit pending outbox rows to the outreach queue. Safe to run in parallel (SKIP LOCKED)."""
-    rows = db.scalars(select(Outbox).where(Outbox.status == "pending").order_by(Outbox.created_at)
+    # Rows due first: a bulk campaign spaces its sends with run_at, and the nearest batch must not wait behind a later one.
+    rows = db.scalars(select(Outbox).where(Outbox.status == "pending")
+                      .order_by(func.coalesce(Outbox.run_at, Outbox.created_at), Outbox.created_at)
                       .limit(limit).with_for_update(skip_locked=True)).all()
     done = 0
     for row in rows:
@@ -605,3 +607,63 @@ def positive_kinds_waiting(db: Session, tenant_id: uuid.UUID) -> set[str]:
     return set(db.scalars(select(Action.kind).where(
         Action.tenant_id == tenant_id, Action.kind.in_(POSITIVE_KINDS), Action.source == "rules",
         Action.status.in_(("pending_ai", "awaiting_approval")))))
+
+
+# ---------- bulk email campaigns ----------
+
+def create_campaign_email(db: Session, patient: Patient, campaign_id: uuid.UUID, user_email: str, *, subject: str,
+                          text: str, drafts: dict, run_at: datetime) -> Action | None:
+    """One approved email card for one patient, with its outbox row. The normal send path does the rest
+    (consent check, weekly limit, quiet hours, demo mode, one send per card). None when the patient already has
+    an open bulk email: nobody gets the same campaign twice."""
+    now = datetime.now(timezone.utc)
+    a = Action(tenant_id=patient.tenant_id, patient_id=patient.id, kind="bulk_email", source="campaign",
+               badge_type="watch", badge_label="Watch", channel="email", status="approved", priority=0,
+               context=f"Bulk email: {subject}"[:200], action_text=KIND_LABELS["bulk_email"], draft_subject=subject,
+               draft_body=text, drafts={"email": drafts}, channels=["email"], approved_by=user_email, approved_at=now,
+               campaign_id=campaign_id)
+    try:
+        with db.begin_nested():
+            db.add(a)
+            db.flush()
+            db.add(Outbox(tenant_id=a.tenant_id, action_id=a.id, kind="send", run_at=run_at))
+            db.flush()
+    except IntegrityError:
+        return None
+    return a
+
+
+def withdraw_today_cards(db: Session, tenant_id: uuid.UUID, patient_ids: list[uuid.UUID]) -> int:
+    """These patients are being contacted by a campaign: take them off the Today list."""
+    if not patient_ids:
+        return 0
+    rows = db.scalars(select(Action).where(
+        Action.tenant_id == tenant_id, Action.patient_id.in_(patient_ids), Action.kind == "outreach",
+        Action.status.in_(("pending_ai", "awaiting_approval"))).with_for_update()).all()
+    for a in rows:
+        withdraw(db, a)
+    return len(rows)
+
+
+def campaign_counts(db: Session, tenant_id: uuid.UUID, campaign_id: uuid.UUID) -> dict:
+    """How a campaign is going: waiting (queued or held for quiet hours), sent, failed, blocked (with the reasons)."""
+    rows = db.execute(select(Action.status, Action.block_reason, func.count()).where(
+        Action.tenant_id == tenant_id, Action.campaign_id == campaign_id).group_by(Action.status, Action.block_reason)).all()
+    out = {"waiting": 0, "sent": 0, "failed": 0, "blocked": 0, "blocked_reasons": {}, "failed_reasons": {}}
+    for status, reason, n in rows:
+        if status in ("approved", "pending_ai", "awaiting_approval"):
+            out["waiting"] += n
+        elif status in ("sent", "done"):
+            out["sent"] += n
+        elif status == "failed":
+            out["failed"] += n
+            out["failed_reasons"][reason or "unknown"] = out["failed_reasons"].get(reason or "unknown", 0) + n
+        else:
+            out["blocked"] += n
+            out["blocked_reasons"][reason or "unknown"] = out["blocked_reasons"].get(reason or "unknown", 0) + n
+    out["total"] = out["waiting"] + out["sent"] + out["failed"] + out["blocked"]
+    nxt = db.scalar(select(func.min(Outbox.run_at)).join(Action, Action.id == Outbox.action_id).where(
+        Action.tenant_id == tenant_id, Action.campaign_id == campaign_id, Action.status == "approved",
+        Outbox.run_at > datetime.now(timezone.utc)))
+    out["next_send_at"] = nxt.isoformat() if nxt else None
+    return out

@@ -51,6 +51,18 @@ const MISSING: [string, string][] = [
 ];
 
 const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
+  // Bulk email messages
+  [/^The subject is empty\.?$/, () => "L'objet est vide"],
+  [/^The subject must be one line\.?$/, () => "L'objet doit tenir sur une ligne"],
+  [/^The subject is longer than (\d+) characters\.?$/, (m) => `L'objet dépasse ${m[1]} caractères`],
+  [/^The message is empty\.?$/, () => "Le message est vide"],
+  [/^The message is too long\.?$/, () => "Le message est trop long"],
+  [/^Use single braces for placeholders, like \{first_name\}\.?$/, () => "Utilisez des accolades simples pour les champs, par exemple {first_name}"],
+  [/^Unknown placeholder: (.+?)\.?$/, (m) => `Champ inconnu : ${m[1]}`],
+  [/^A placeholder was left unfilled\. Nothing was sent\.?$/, () => "Un champ n'a pas été rempli. Rien n'a été envoyé."],
+  [/^Nobody on this list can receive the email\.?$/, () => "Personne sur cette liste ne peut recevoir l'e-mail"],
+  [/^At most ([\d,]+) patients per campaign\. Select fewer\.?$/, (m) => `${m[1].replace(/,/g, " ")} patients au maximum par campagne. Sélectionnez-en moins.`],
+  [/^The list changed since you looked at it\. Check the numbers and confirm again\.?$/, () => "La liste a changé depuis votre dernière consultation. Vérifiez les chiffres et confirmez à nouveau."],
   // CSV and Excel import messages. These come before the generic "a; b" rule below.
   [/^row (\d+): needs a client \(id, email or phone\) and a start date$/, (m) => `ligne ${m[1]} : un client (identifiant, e-mail ou téléphone) et une date de début sont requis`],
   [/^row (\d+): no id, email or phone$/, (m) => `ligne ${m[1]} : ni identifiant, ni e-mail, ni téléphone`],
