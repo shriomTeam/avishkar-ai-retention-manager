@@ -118,7 +118,7 @@ def _today_rows(db: Session, tenant_id: uuid.UUID, size: int) -> list[Action]:
     Growth and Upsell keep a reserved place each, and those places count toward the list size."""
     base = select(Action).where(Action.tenant_id == tenant_id)
     pinned = db.scalars(base.where(
-        Action.status == "awaiting_approval", Action.kind != "outreach",
+        Action.status.in_(("pending_ai", "awaiting_approval")), Action.kind != "outreach",
         ~((Action.kind.in_(service.POSITIVE_KINDS)) & (Action.source == "rules"))).order_by(Action.priority.desc(), Action.created_at)).all()
     reserved = []
     for kind in service.POSITIVE_KINDS:

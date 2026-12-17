@@ -9,7 +9,7 @@ from app.core.db import Base, created_col, uuid_pk
 
 
 class Campaign(Base):
-    """One bulk email send. The unique request id makes a double click or a retry return the same campaign."""
+    """One campaign send (email, text message or both). The unique request id makes a double click or a retry return the same campaign."""
 
     __tablename__ = "campaigns"
     __table_args__ = (UniqueConstraint("tenant_id", "request_id"),)
@@ -21,6 +21,8 @@ class Campaign(Base):
     subject: Mapped[str] = mapped_column(String(200))
     body: Mapped[str] = mapped_column(Text)  # the template, with {placeholders}
     is_html: Mapped[bool] = mapped_column(Boolean, default=False)
+    sms_body: Mapped[str | None] = mapped_column(Text)  # the text-message template, when texts were chosen
+    channels: Mapped[str] = mapped_column(String(40), default="email", server_default="email")  # "email", "sms" or "email,sms"
     recipients: Mapped[int] = mapped_column(Integer, default=0)
     excluded: Mapped[dict] = mapped_column(JSONB, default=dict)  # reason -> how many were left out
     created_at: Mapped[datetime] = created_col()

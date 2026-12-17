@@ -11,6 +11,7 @@ from html.parser import HTMLParser
 PLACEHOLDERS = ("first_name", "clinic_name")
 MAX_SUBJECT = 150  # leaves room for the demo label and still fits the messages table
 MAX_BODY = 200_000
+MAX_SMS = 400  # characters, before the "Reply STOP" line the send path adds
 _TOKEN = re.compile(r"\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}")  # {first_name}. CSS such as {color:red} is not a placeholder
 
 NEUTRAL = {"en": "there", "fr": "à vous"}  # "Hi there," / "Bonjour à vous,"
@@ -43,6 +44,22 @@ def check(subject: str, body: str) -> list[str]:
     if "{{" in both or "}}" in both:
         errors.append("Use single braces for placeholders, like {first_name}")
     unknown = sorted({p for p in placeholders_in(both) if p not in PLACEHOLDERS})
+    if unknown:
+        errors.append("Unknown placeholder: " + ", ".join("{" + p + "}" for p in unknown)
+                      + ". You can use {first_name} and {clinic_name}")
+    return errors
+
+
+def check_sms(body: str) -> list[str]:
+    """Problems with a text-message template. Same placeholders as the email."""
+    errors = []
+    if not (body or "").strip():
+        errors.append("The text message is empty")
+    elif len(body) > MAX_SMS:
+        errors.append(f"The text message is longer than {MAX_SMS} characters")
+    if "{{" in (body or "") or "}}" in (body or ""):
+        errors.append("Use single braces for placeholders, like {first_name}")
+    unknown = sorted({p for p in placeholders_in(body) if p not in PLACEHOLDERS})
     if unknown:
         errors.append("Unknown placeholder: " + ", ".join("{" + p + "}" for p in unknown)
                       + ". You can use {first_name} and {clinic_name}")

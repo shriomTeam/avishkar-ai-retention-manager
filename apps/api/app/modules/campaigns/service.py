@@ -1,4 +1,4 @@
-"""Bulk email to dormant patients: who can receive it, what it says, and queueing the sends.
+"""A campaign to dormant patients, by email, by text message or both: who can receive it, what it says, and queueing the sends.
 
 This is wiring over the existing machinery. Each recipient gets one approved email card plus an outbox row, so the
 normal send path does the consent check, the weekly limit, quiet hours, demo mode and the one-send-per-card guard.
@@ -21,7 +21,8 @@ from app.modules.outreach import email_config
 from app.modules.patients import Patient
 from app.modules.tenancy import Tenant, demo_mode, quiet_hours_off, tenant_lang
 
-REASONS = ("unsubscribed", "no_consent", "no_email", "skipped", "future_booking", "contacted_recently")
+REASONS = ("unsubscribed", "no_consent", "no_email", "no_phone", "skipped", "future_booking", "contacted_recently")
+CHANNELS = ("email", "sms")  # the order they are sent in
 FOOTER = {
     "en": "To stop getting these emails, unsubscribe here",
     "fr": "Pour ne plus recevoir ces e-mails, désabonnez-vous ici",
@@ -47,6 +48,16 @@ class Template(BaseModel):
     subject: str = Field(default="", max_length=500)
     body: str = Field(default="", max_length=250_000)
     is_html: bool = False
+    sms_body: str = Field(default="", max_length=2000)  # the text-message version, used when texts are chosen
+
+
+def pick_channels(channels) -> tuple[str, ...]:
+    """The chosen channels, in sending order. At least one; an unknown name is an error."""
+    chosen = {str(c) for c in (["email"] if channels is None else channels)}
+    bad = chosen - set(CHANNELS)
+    if bad or not chosen:
+        raise CampaignError("Choose email, text message or both")
+    return tuple(c for c in CHANNELS if c in chosen)
 
 
 # ---------- who ----------
@@ -63,20 +74,25 @@ def resolve(db: Session, tenant: Tenant, sel: Selection) -> list[Patient]:
     return [p for p in rows if p.id not in gone]
 
 
-def classify(db: Session, tenant: Tenant, rows: list[Patient], now: datetime) -> dict[uuid.UUID, str | None]:
-    """Why each patient cannot get this email, or None when they can. First matching reason wins."""
+def classify(db: Session, tenant: Tenant, rows: list[Patient], now: datetime,
+             channel: str = "email") -> dict[uuid.UUID, str | None]:
+    """Why each patient cannot get this message on this channel, or None when they can. First matching reason wins."""
     ids = [p.id for p in rows]
     skipped = actions.skipped_patients(db, tenant.id)
     recent = actions.contacted_since(db, tenant.id, now - timedelta(days=actions.RETRY_AFTER_DAYS))
     recent |= outreach.messaged_recently(db, tenant, ids, now)
     out: dict[uuid.UUID, str | None] = {}
     for p in rows:
-        if p.email_opted_out_at is not None:
+        if channel == "sms":
+            opted_out, consent, bad_address = p.sms_opted_out_at is not None, p.sms_opt_in, not p.phone
+        else:
+            opted_out, consent, bad_address = p.email_opted_out_at is not None, p.email_opt_in, not outreach.is_valid_email(p.email)
+        if opted_out:
             out[p.id] = "unsubscribed"
-        elif not p.email_opt_in:
+        elif not consent:
             out[p.id] = "no_consent"
-        elif not outreach.is_valid_email(p.email):
-            out[p.id] = "no_email"
+        elif bad_address:
+            out[p.id] = "no_phone" if channel == "sms" else "no_email"
         elif p.id in skipped:
             out[p.id] = "skipped"
         elif p.next_appt_at is not None and p.next_appt_at > now:
@@ -86,6 +102,18 @@ def classify(db: Session, tenant: Tenant, rows: list[Patient], now: datetime) ->
         else:
             out[p.id] = None
     return out
+
+
+def classify_all(db: Session, tenant: Tenant, rows: list[Patient], now: datetime,
+                 channels: tuple[str, ...]) -> tuple[dict[str, dict], dict[uuid.UUID, str | None]]:
+    """Per channel, and overall: a patient is left out only when no chosen channel can reach them (the reason is the
+    first channel's). Choosing only email gives exactly the email verdicts."""
+    per = {c: classify(db, tenant, rows, now, c) for c in channels}
+    overall = {}
+    for p in rows:
+        reasons = [per[c][p.id] for c in channels]
+        overall[p.id] = None if any(r is None for r in reasons) else reasons[0]
+    return per, overall
 
 
 def summary(verdicts: dict) -> dict:
@@ -98,15 +126,22 @@ def summary(verdicts: dict) -> dict:
 
 # ---------- what ----------
 
-def validate(t: Template) -> Template:
-    """Check the template and return it cleaned (HTML is sanitised). Raises CampaignError listing every problem."""
-    body = templating.sanitize_html(t.body) if t.is_html else t.body.replace("\r\n", "\n")
-    errors = templating.check(t.subject, body)
-    if t.is_html and t.body.strip() and not body:
-        errors.append("The message is empty")
+def validate(t: Template, channels: tuple[str, ...] = ("email",)) -> Template:
+    """Check the template and return it cleaned (HTML is sanitised). Raises CampaignError listing every problem.
+    Only the parts of the chosen channels are checked."""
+    errors: list[str] = []
+    body = t.body
+    if "email" in channels:
+        body = templating.sanitize_html(t.body) if t.is_html else t.body.replace("\r\n", "\n")
+        errors += templating.check(t.subject, body)
+        if t.is_html and t.body.strip() and not body:
+            errors.append("The message is empty")
+    sms = t.sms_body.replace("\r\n", "\n").strip()
+    if "sms" in channels:
+        errors += [e for e in templating.check_sms(sms) if e not in errors]
     if errors:
         raise CampaignError(". ".join(errors))
-    return Template(subject=t.subject.strip(), body=body, is_html=t.is_html)
+    return Template(subject=t.subject.strip(), body=body, is_html=t.is_html, sms_body=sms)
 
 
 def render_message(tenant: Tenant, patient: Patient | None, t: Template, token: str) -> dict:
@@ -139,6 +174,15 @@ def render_message(tenant: Tenant, patient: Patient | None, t: Template, token: 
             "unsubscribe_url": links["page"]}
 
 
+def render_sms(tenant: Tenant, patient: Patient | None, t: Template) -> str:
+    """The final text for one patient (the "Reply STOP" line is added when it is sent). No raw placeholder."""
+    text = templating.render(t.sms_body, first_name=patient.first_name if patient else None,
+                             clinic_name=tenant.name, lang=tenant_lang(tenant))
+    if templating.has_raw_placeholder(text):
+        raise CampaignError("A placeholder was left unfilled. Nothing was sent.")
+    return text
+
+
 # ---------- preview and test ----------
 
 def _pick_sample(rows: list[Patient], verdicts: dict, wanted: uuid.UUID | None) -> Patient | None:
@@ -152,28 +196,37 @@ def _pick_sample(rows: list[Patient], verdicts: dict, wanted: uuid.UUID | None) 
     return rows[0] if rows else None
 
 
-def preview(db: Session, tenant: Tenant, t: Template, sel: Selection, sample_id: uuid.UUID | None = None) -> dict:
+def preview(db: Session, tenant: Tenant, t: Template, sel: Selection, sample_id: uuid.UUID | None = None,
+            channels=("email",)) -> dict:
+    channels = pick_channels(channels)
     now = datetime.now(timezone.utc)
     rows = resolve(db, tenant, sel)
-    verdicts = classify(db, tenant, rows, now)
-    out = {**summary(verdicts), "selected": len(rows), "errors": [], "sample": None,
-           "setup_problem": outreach.email_setup_problem(tenant), "max_recipients": get_settings().bulk_email_max_recipients}
+    per, verdicts = classify_all(db, tenant, rows, now, channels)
+    out = {**summary(verdicts), "selected": len(rows), "errors": [], "sample": None, "channels": list(channels),
+           "by_channel": {c: summary(per[c]) for c in channels},
+           "setup_problem": outreach.email_setup_problem(tenant) if "email" in channels else None,
+           "max_recipients": get_settings().bulk_email_max_recipients}
     try:
-        clean = validate(t)
+        clean = validate(t, channels)
     except CampaignError as exc:
         out["errors"] = str(exc).split(". ")
         return out
     p = _pick_sample(rows, verdicts, sample_id)
     if p is not None:
-        m = render_message(tenant, p, clean, outreach.unsubscribe.TEST_TOKEN)
-        out["sample"] = {"patient": {"id": str(p.id), "name": p.full_name, "email": p.email, "excluded": verdicts.get(p.id)},
-                         "subject": m["subject"], "text": m["body"], "html": m["html"]}
+        sample = {"patient": {"id": str(p.id), "name": p.full_name, "email": p.email, "phone": p.phone,
+                              "excluded": verdicts.get(p.id)}, "subject": None, "text": None, "html": None, "sms": None}
+        if "email" in channels:
+            m = render_message(tenant, p, clean, outreach.unsubscribe.TEST_TOKEN)
+            sample.update(subject=m["subject"], text=m["body"], html=m["html"])
+        if "sms" in channels:
+            sample["sms"] = render_sms(tenant, p, clean) + outreach.sms_footer(tenant)
+        out["sample"] = sample
     return out
 
 
 def send_test(db: Session, tenant: Tenant, to: str, t: Template, sel: Selection, sample_id: uuid.UUID | None = None) -> dict:
     """The rendered email goes to `to` (the signed-in user), never to a patient. Its unsubscribe link does nothing."""
-    clean = validate(t)
+    clean = validate(t, ("email",))
     rows = resolve(db, tenant, sel)
     p = _pick_sample(rows, classify(db, tenant, rows, datetime.now(timezone.utc)), sample_id)
     m = render_message(tenant, p, clean, outreach.unsubscribe.TEST_TOKEN)
@@ -186,7 +239,7 @@ def send_test(db: Session, tenant: Tenant, to: str, t: Template, sel: Selection,
 # ---------- send ----------
 
 def _schedule(tenant: Tenant, n: int, now: datetime) -> list[datetime]:
-    """When each email may go: batches of N, one batch every M seconds, and never inside quiet hours (it waits)."""
+    """When each message may go: batches of N, one batch every M seconds, and never inside quiet hours (it waits)."""
     s = get_settings()
     size, gap = max(s.bulk_email_batch_size, 1), timedelta(seconds=max(s.bulk_email_batch_seconds, 0))
     hold_quiet = not quiet_hours_off(tenant) and not demo_mode(tenant)["enabled"]
@@ -201,33 +254,39 @@ def _schedule(tenant: Tenant, n: int, now: datetime) -> list[datetime]:
 
 
 def create(db: Session, tenant: Tenant, user_email: str, request_id: uuid.UUID, t: Template, sel: Selection,
-           expected: int | None = None) -> tuple[Campaign, bool]:
+           expected: int | None = None, channels=("email",)) -> tuple[Campaign, bool]:
     """Queue the campaign. Returns (campaign, created). The same request id again returns the first campaign and
     sends nothing new, so a double click or a retry cannot send an email twice."""
     existing = db.scalar(select(Campaign).where(Campaign.tenant_id == tenant.id, Campaign.request_id == request_id))
     if existing is not None:
         return existing, False
-    clean = validate(t)
-    problem = outreach.email_setup_problem(tenant)
+    channels = pick_channels(channels)
+    clean = validate(t, channels)
+    problem = outreach.email_setup_problem(tenant) if "email" in channels else None
     if problem:
         raise CampaignError(problem, 409)
 
     now = datetime.now(timezone.utc)
     actions.close_stale_sent(db, tenant.id, now - timedelta(days=actions.RETRY_AFTER_DAYS))
     rows = resolve(db, tenant, sel)
-    verdicts = classify(db, tenant, rows, now)  # decided again here: the list may have changed since the screen
+    per, verdicts = classify_all(db, tenant, rows, now, channels)  # decided again: the list may have changed since the screen
     chosen = [p for p in rows if verdicts[p.id] is None]
     if not chosen:
-        raise CampaignError("Nobody on this list can receive the email", 422)
+        raise CampaignError("Nobody on this list can receive the email" if channels == ("email",)
+                            else "Nobody on this list can receive the message", 422)
     if len(chosen) > get_settings().bulk_email_max_recipients:
         raise CampaignError(f"At most {get_settings().bulk_email_max_recipients} patients per campaign. Select fewer.", 422)
     if expected is not None and expected != len(chosen):
         raise CampaignError("The list changed since you looked at it. Check the numbers and confirm again.", 409)
     for p in chosen:  # render everything first: one bad template or name stops the whole send before anything is queued
-        render_message(tenant, p, clean, outreach.unsubscribe.TEST_TOKEN)
+        if "email" in channels:
+            render_message(tenant, p, clean, outreach.unsubscribe.TEST_TOKEN)
+        if "sms" in channels:
+            render_sms(tenant, p, clean)
 
     campaign = Campaign(tenant_id=tenant.id, request_id=request_id, created_by=user_email, subject=clean.subject,
-                        body=clean.body, is_html=clean.is_html, recipients=0, excluded=summary(verdicts)["excluded"])
+                        body=clean.body, is_html=clean.is_html, recipients=0, excluded=summary(verdicts)["excluded"],
+                        sms_body=clean.sms_body if "sms" in channels else None, channels=",".join(channels))
     try:
         with db.begin_nested():
             db.add(campaign)
@@ -235,19 +294,27 @@ def create(db: Session, tenant: Tenant, user_email: str, request_id: uuid.UUID, 
     except IntegrityError:  # a second click got here at the same time: the first one wins
         return db.scalar(select(Campaign).where(Campaign.tenant_id == tenant.id, Campaign.request_id == request_id)), False
 
-    times = _schedule(tenant, len(chosen), now)
-    queued = []
-    for p, when in zip(chosen, times, strict=True):
-        m = render_message(tenant, p, clean, outreach.unsubscribe.make_token(tenant.id, p.id))
-        a = actions.create_campaign_email(db, p, campaign.id, user_email, subject=m["subject"], text=m["body"],
-                                          drafts={"subject": m["subject"], "body": m["body"], "html": m["html"],
-                                                  "headers": m["headers"], "unsubscribe_url": m["unsubscribe_url"]},
-                                          run_at=when)
-        if a is not None:
+    jobs = [(p, c) for p in chosen for c in channels if per[c][p.id] is None]  # one message per patient per channel
+    times = _schedule(tenant, len(jobs), now)
+    queued: list[uuid.UUID] = []
+    for (p, channel), when in zip(jobs, times, strict=True):
+        if channel == "sms":
+            text = render_sms(tenant, p, clean)
+            a = actions.create_campaign_email(db, p, campaign.id, user_email, subject="", text=text,
+                                              drafts={"body": text}, run_at=when, channel="sms")
+        else:
+            m = render_message(tenant, p, clean, outreach.unsubscribe.make_token(tenant.id, p.id))
+            a = actions.create_campaign_email(db, p, campaign.id, user_email, subject=m["subject"], text=m["body"],
+                                              drafts={"subject": m["subject"], "body": m["body"], "html": m["html"],
+                                                      "headers": m["headers"], "unsubscribe_url": m["unsubscribe_url"]},
+                                              run_at=when)
+        if a is not None and p.id not in queued:
             queued.append(p.id)
     campaign.recipients = len(queued)
     actions.withdraw_today_cards(db, tenant.id, queued)
-    audit.record(db, tenant.id, "campaign_created", f"Bulk email queued for {len(queued)} dormant patients: {clean.subject}"[:200],
+    what = {"email": "email", "sms": "text message"}
+    audit.record(db, tenant.id, "campaign_created",
+                 f"Campaign ({' and '.join(what[c] for c in channels)}) queued for {len(queued)} dormant patients: {clean.subject or clean.sms_body}"[:200],
                  status="queued", actor_type="user", actor_id=user_email,
                  meta={"campaign_id": str(campaign.id), "recipients": len(queued), "excluded": campaign.excluded})
     db.flush()
@@ -260,20 +327,24 @@ def status(db: Session, tenant: Tenant, campaign_id: uuid.UUID) -> dict:
         raise LookupError("campaign not found")
     counts = actions.campaign_counts(db, tenant.id, c.id)
     return {"id": str(c.id), "subject": c.subject, "recipients": c.recipients, "excluded": c.excluded,
+            "channels": c.channels.split(","),
             "created_at": c.created_at.isoformat(), **counts, "finished": counts["waiting"] == 0}
 
 
-def dormant_page(db: Session, tenant: Tenant, search: str | None, offset: int, limit: int) -> dict:
+def dormant_page(db: Session, tenant: Tenant, search: str | None, offset: int, limit: int,
+                 channels=("email",)) -> dict:
     """The full dormant list for the picker (every dormant patient, including over a year), with each one's status."""
     now = datetime.now(timezone.utc)
     page, total = patients.query_segment(db, tenant.id, "dormant", search=search, offset=offset, limit=limit)
     everyone, _ = patients.query_segment(db, tenant.id, "dormant", search=search)
-    overall = summary(classify(db, tenant, everyone, now))
-    verdicts = classify(db, tenant, page, now)
+    channels = pick_channels(channels)
+    overall = summary(classify_all(db, tenant, everyone, now, channels)[1])
+    per, verdicts = classify_all(db, tenant, page, now, channels)
     return {
         "total": total, "eligible": overall["recipients"], "excluded": overall["excluded"],
         "rows": [{"id": str(p.id), "name": p.full_name, "email": p.email or "",
                   "last_visit": p.last_visit_at.date().isoformat() if p.last_visit_at else None,
                   "days": (now - p.last_visit_at).days if p.last_visit_at else None,
+                  "phone": p.phone or "", "can": [c for c in channels if per[c][p.id] is None],
                   "spend": float(p.ltv), "excluded": verdicts[p.id]} for p in page],
     }

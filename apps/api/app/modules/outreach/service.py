@@ -74,7 +74,8 @@ def messaged_recently(db: Session, tenant: Tenant, patient_ids: list[uuid.UUID],
     return {pid for pid, n in rows if n >= limit}
 
 
-def check_eligibility(db: Session, tenant: Tenant, patient, channel: str, now: datetime, conversational: bool = False) -> str | None:
+def check_eligibility(db: Session, tenant: Tenant, patient, channel: str, now: datetime, conversational: bool = False,
+                      campaign_id: uuid.UUID | None = None) -> str | None:
     """Return a block reason, or None when the message may go out."""
     if channel == "sms":
         if patient.sms_opted_out_at is not None or not patient.sms_opt_in:
@@ -91,10 +92,13 @@ def check_eligibility(db: Session, tenant: Tenant, patient, channel: str, now: d
     if conversational:
         return None  # an answer to the patient's own message does not count toward the marketing limit
     limit = int(tenant_setting(tenant, "max_messages_per_patient_per_7d"))
-    recent = db.scalar(select(func.count()).select_from(Message).where(
+    q = select(func.count()).select_from(Message).where(
         Message.patient_id == patient.id, Message.direction == "out", Message.status != "failed",
-        Message.created_at >= now - timedelta(days=7))) or 0
-    if recent >= limit:
+        Message.created_at >= now - timedelta(days=7))
+    if campaign_id is not None:  # the text and the email of one campaign count as one contact, not as two
+        q = q.where(Message.action_id.is_(None) | Message.action_id.not_in(
+            select(actions.Action.id).where(actions.Action.campaign_id == campaign_id)))
+    if (db.scalar(q) or 0) >= limit:
         return "frequency_limit"
     return None
 
@@ -127,7 +131,8 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
     tenant = get_tenant(db, action.tenant_id)
     patient = patients.get_patient(db, action.tenant_id, action.patient_id)
 
-    reason = check_eligibility(db, tenant, patient, action.channel, now, conversational=action.kind == "reply")
+    reason = check_eligibility(db, tenant, patient, action.channel, now, conversational=action.kind == "reply",
+                               campaign_id=action.campaign_id)
     if reason:
         actions.mark_blocked(db, action, reason)
         return f"blocked:{reason}"
@@ -137,7 +142,7 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
         actions.mark_blocked(db, action, reason)  # demo mode on but no demo contact: never fall back to the patient
         return f"blocked:{reason}"
     # Quiet hours protect patients, not the demo phone. The owner can also switch them off for tests (Settings).
-    # A bulk email also waits for the morning instead of failing.
+    # A campaign message also waits for the morning instead of failing.
     if (action.channel == "sms" or action.kind == "bulk_email") and not demo_label and not quiet_hours_off(tenant):
         later = _quiet_until(tenant, now)
         if later:

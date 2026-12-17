@@ -18,6 +18,7 @@ class PreviewBody(BaseModel):
     template: Template
     selection: Selection
     sample_patient_id: uuid.UUID | None = None
+    channels: list[str] = Field(default_factory=lambda: ["email"])  # "email", "sms" or both
 
 
 class SendBody(BaseModel):
@@ -25,6 +26,7 @@ class SendBody(BaseModel):
     template: Template
     selection: Selection
     expected_recipients: int | None = Field(default=None, ge=0)
+    channels: list[str] = Field(default_factory=lambda: ["email"])
 
 
 def _fail(exc: CampaignError):
@@ -33,13 +35,21 @@ def _fail(exc: CampaignError):
 
 @router.get("/dormant")
 def dormant(search: str | None = Query(default=None, max_length=100), offset: int = Query(0, ge=0),
-            limit: int = Query(100, ge=1, le=200), p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
-    return service.dormant_page(db, get_tenant(db, p.tenant_id), search, offset, limit)
+            limit: int = Query(100, ge=1, le=200), channels: str = Query(default="email", max_length=20),
+            p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+    try:
+        return service.dormant_page(db, get_tenant(db, p.tenant_id), search, offset, limit, channels.split(","))
+    except CampaignError as exc:
+        _fail(exc)
 
 
 @router.post("/preview")
 def preview(body: PreviewBody, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
-    return service.preview(db, get_tenant(db, p.tenant_id), body.template, body.selection, body.sample_patient_id)
+    try:
+        return service.preview(db, get_tenant(db, p.tenant_id), body.template, body.selection, body.sample_patient_id,
+                               body.channels)
+    except CampaignError as exc:
+        _fail(exc)
 
 
 @router.post("/test")
@@ -57,7 +67,7 @@ def test(body: PreviewBody, p: Principal = Depends(require_owner), db: Session =
 def send(body: SendBody, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
     try:
         campaign, created = service.create(db, get_tenant(db, p.tenant_id), p.email, body.request_id, body.template,
-                                           body.selection, body.expected_recipients)
+                                           body.selection, body.expected_recipients, body.channels)
     except CampaignError as exc:
         _fail(exc)
     db.commit()  # cards and outbox rows are saved together; then the first batch is handed to the queue

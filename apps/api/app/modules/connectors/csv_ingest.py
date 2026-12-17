@@ -103,6 +103,13 @@ GENERIC_COLUMNS: dict[str, tuple[str, ...]] = {
     "email_opt_in": ("emailoptin", "receivemarketingemail", "marketingemail", "emailconsent",
                      "consentementemail", "consentementmail", "acceptemail", "recevoiremail", "emailautorise",
                      "optinemail"),
+    # one-file imports: a clients list that says when the client last came, and what they spent in total
+    "last_visit": ("lastvisit", "lastvisitdate", "lastvisiton", "datelastvisit", "lastappointment",
+                   "lastappointmentdate", "derniervisite", "dernierevisite", "datedederniervisite",
+                   "datedeladernierevisite", "dernierrdv", "derniererdv", "datedudernierrdv", "datedernierrdv",
+                   "datedernierevisite"),
+    "total_spent": ("totalspent", "lifetimevalue", "lifetimespend", "ltv", "totalspend", "totalspending",
+                    "totaldepense", "totaldepenses", "montanttotaldepense", "caclient", "cacumule"),
     # appointments
     "appointment_id": ("appointmentid", "bookingid", "visitid", "identifiantrdv", "idrdv", "numerordv",
                        "numerorendezvous", "idrendezvous", "referencerdv", "nrdv", "nderdv"),
@@ -209,13 +216,15 @@ class GenericCsvIngestor:
     # ----- CsvIngestor contract -----
 
     def parse(self, entity: str, rows):
-        if entity not in REQUIRED:
+        if entity != "auto" and entity not in REQUIRED:
             raise ValueError(f"{self.provider} CSV does not support {entity}")
         headers = getattr(rows, "headers", None)
         rows = list(rows)
         if not rows:
             raise ValueError("The file has no data rows")
         self._learn_consent_columns(list(rows[0]))
+        if entity == "auto":
+            entity = self.detect(rows[0])
         self._check_columns(entity, rows[0], headers)
         self._sniff_dates(rows)
         yield from {"client": self._clients, "appointment": self._appointments, "sale": self._sales}[entity](rows)
@@ -230,6 +239,16 @@ class GenericCsvIngestor:
             key = "email_opt_in" if any(w in n for w in EMAIL_WORDS) else "sms_opt_in" if any(w in n for w in SMS_WORDS) else None
             if key and n not in self.columns[key]:
                 self.columns[key] = self.columns[key] + (n,)
+
+    def detect(self, first: dict[str, str]) -> str:
+        """What kind of file this is, from its columns, so the user does not have to say."""
+        has = lambda k: self.has_col(first, k)  # noqa: E731
+        if has("invoice_id") and has("line_total") and (has("item_name") or has("quantity")) \
+                and not (has("appointment_id") or has("provider") or has("start_time")):
+            return "sale"
+        if has("start") and any(has(k) for k in ("client_id", "email", "phone")):
+            return "appointment"
+        return "client"
 
     def col(self, row: dict[str, str], key: str) -> str:
         for alias in self.columns.get(key, ()):
@@ -367,9 +386,23 @@ class GenericCsvIngestor:
             if key in seen:  # a visits file repeats the client on every row
                 continue
             seen.add(key)
-            yield CanonicalEvent.upsert(self.guest_from_row(row, key))
+            guest = self.guest_from_row(row, key)
+            yield CanonicalEvent.upsert(guest)
+            # A clients list with a "last visit" column is enough to find dormant patients: it stands in for the
+            # visit history until a visits file is added.
+            raw = self.col(row, "last_visit")
+            if raw:
+                last = self.parse_dt(raw)
+                if last is None:
+                    yield f"row {i}: last visit date not understood ({raw[:30]})"
+                else:
+                    yield CanonicalEvent.upsert(AppointmentDTO(
+                        external_id="last-visit:" + key, guest_external_id=key, service_name="", provider_name=None,
+                        start_at=last, booked_at=None, status="closed",
+                        price=self.parse_money(self.col(row, "total_spent")), guest=guest))
 
     def _appointments(self, rows):
+        seen: set[str] = set()
         for i, row in enumerate(rows, start=2):
             guest = self.client_key(row)
             raw_start, start = self.when(row, "start", "start_time")
@@ -379,6 +412,11 @@ class GenericCsvIngestor:
             if not guest or not start:
                 yield f"row {i}: needs a client (id, email or phone) and a start date"
                 continue
+            if guest not in seen and (self.has_col(row, "email_opt_in") or self.has_col(row, "sms_opt_in")):
+                # A visits file that carries consent columns also refreshes the clients it mentions, as a clients
+                # file would. Without those columns it must not touch consent (a blank would read as "no").
+                seen.add(guest)
+                yield CanonicalEvent.upsert(self.guest_from_row(row, guest))
             service = self.col(row, "service")
             appt_id = self.col(row, "appointment_id") or "h:" + hashlib.sha256(
                 f"{guest}|{start.isoformat()}|{service}".encode()).hexdigest()[:24]
