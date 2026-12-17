@@ -167,13 +167,17 @@ software has no API (Planity, Fresha, a spreadsheet): the owner uploads an expor
 2. **Services and intervals.** Each service gets the days until the next session, a group (services that share one
    reminder) and an add-on flag ("Option …" never gets its own reminder). The AI suggests them; keyword rules are the
    backup; staff can change any of them.
-3. **Workflow.** For each client and group: a thank-you 1 day after every visit, a reminder 7 days before the due
-   date, a follow-up 7 days after it, a call task 21 days after it. A booking stops the reminders; a new visit starts
-   a new cycle; after 90 days the client is left to the Dormant list. All of it can be changed on the Workflow tab.
+3. **Workflow.** A list of steps the owner edits on the Workflow tab. Each step has a name, a time (days after the
+   visit, before the due date or after it), a type (a text or email, or a call task for the front desk), optional
+   instructions for the AI, and on/off; at most 10 steps. The default: a thank-you 1 day after every visit, a reminder
+   7 days before the due date, a follow-up 7 days after it, a call task 21 days after it. A booking stops the steps
+   tied to the due date; a new visit starts a new cycle; after 90 days the client is left to the Dormant list. Saving
+   refuses two due-date steps on the same day and a lapse before the last step.
 4. **Steps are cards.** Each step is an action with an AI draft (templates when the AI is off) in the clinic language,
-   approved on the Nurture page or in Today and sent with the usual consent, quiet-hour and 7-day checks. Clients
-   without consent for texts or emails get one call task instead of messages. The daily rules job creates the steps;
-   **Create today's steps** does it at once.
+   approved on the Nurture page or in Today and sent with the usual consent, quiet-hour and 7-day checks. Never two
+   messages within 3 days. Clients without consent for texts or emails get the first call step instead of messages
+   (nothing, if there is no call step). The daily rules job creates the steps; **Find who to contact today** does it
+   at once.
 
 Consent: a Planity export has no marketing-consent column. The import asks the owner to confirm that the clients agreed
 to receive messages; without that tick, new clients get calls only.
