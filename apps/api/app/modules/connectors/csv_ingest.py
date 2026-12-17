@@ -166,7 +166,14 @@ DAY_FIRST = ("%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d/%m/%Y %Hh%M", "%d/%m/%Y"
 DAY_FIRST_ZONES = ("Europe/", "Africa/", "Asia/", "Australia/", "Indian/", "America/Guadeloupe", "America/Martinique",
                    "America/Cayenne", "Pacific/Noumea", "Pacific/Tahiti")
 TRUE_WORDS = {"1", "true", "yes", "y", "optedin", "optin", "subscribed", "oui", "o", "vrai", "x", "accepte",
-              "consenti", "abonne"}
+              "acceptee", "consenti", "consentie", "abonne", "abonnee", "autorise", "autorisee", "inscrit", "inscrite"}
+# Marketing consent columns come with many names ("Accepte les e-mails marketing", "Consentement newsletter"...).
+# A header that names a channel and a consent word is read as that channel's consent. A header that names no
+# channel is left alone: consent is never guessed, and a blank or unknown answer means "not opted in".
+CONSENT_WORDS = ("consent", "optin", "marketing", "newsletter", "accept", "autoris", "abonn", "recevoir", "reception",
+                 "accord", "rgpd", "gdpr", "subscri", "promo", "publicite")
+EMAIL_WORDS = ("mail", "courriel")
+SMS_WORDS = ("sms", "texto", "textmessage")
 _DATE_PARTS = re.compile(r"^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2,4})")
 
 # What a file must contain, as (name shown in the error, columns of which at least one must exist).
@@ -208,11 +215,21 @@ class GenericCsvIngestor:
         rows = list(rows)
         if not rows:
             raise ValueError("The file has no data rows")
+        self._learn_consent_columns(list(rows[0]))
         self._check_columns(entity, rows[0], headers)
         self._sniff_dates(rows)
         yield from {"client": self._clients, "appointment": self._appointments, "sale": self._sales}[entity](rows)
 
     # ----- helpers -----
+
+    def _learn_consent_columns(self, names) -> None:
+        """Add the file's own consent headers to the email and SMS consent columns."""
+        for n in names:
+            if not any(w in n for w in CONSENT_WORDS):
+                continue
+            key = "email_opt_in" if any(w in n for w in EMAIL_WORDS) else "sms_opt_in" if any(w in n for w in SMS_WORDS) else None
+            if key and n not in self.columns[key]:
+                self.columns[key] = self.columns[key] + (n,)
 
     def col(self, row: dict[str, str], key: str) -> str:
         for alias in self.columns.get(key, ()):
