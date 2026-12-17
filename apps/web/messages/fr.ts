@@ -1133,4 +1133,6 @@ export const fr: Record<string, string> = {
   "{n} day late": "{n} jour de retard",
   "{n} days late": "{n} jours de retard",
   "Last visit {date}": "Dernière visite le {date}",
+  "Withdrawn": "Retiré",
+  "Call script": "Script d'appel",
 };

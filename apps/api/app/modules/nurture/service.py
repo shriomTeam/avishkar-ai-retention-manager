@@ -392,6 +392,7 @@ def refresh_journeys(db: Session, tenant: Tenant, now: datetime | None = None) -
         elif j.last_visit_at != start:
             if j.last_visit_at and start > j.last_visit_at and j.steps:
                 j.rebooked_at = start  # the reminders worked, or the client came back on their own
+            _withdraw_open(db, j.steps)  # cards from the old cycle are out of date
             j.steps = {}
         j.service_name, j.last_visit_at, j.interval_days = service_name[:300], start, interval
         visit_day = start.astimezone(tz).date()
@@ -399,8 +400,25 @@ def refresh_journeys(db: Session, tenant: Tenant, now: datetime | None = None) -
         j.next_appt_at = next_appt.get(pid)
         nxt = j.next_appt_at.astimezone(tz).date() if j.next_appt_at else None
         j.stage = stage_for(today, visit_day, j.due_on, nxt, cfg, j.paused)
+        if j.paused:
+            _withdraw_open(db, j.steps)
+        elif j.stage == "rebooked":
+            _withdraw_open(db, j.steps, ("reminder", "followup", "call"))  # booked: no need to ask them to book
     db.flush()
     return len(last)
+
+
+def _withdraw_open(db: Session, steps: dict | None, names: tuple[str, ...] | None = None) -> int:
+    """Take the journey's cards that nobody approved yet off Today (paused, rebooked, or a new cycle began)."""
+    ids = [uuid.UUID(v["action_id"]) for n, v in (steps or {}).items()
+           if v.get("action_id") and (names is None or n in names)]
+    if not ids:
+        return 0
+    rows = db.scalars(select(actions.Action).where(
+        actions.Action.id.in_(ids), actions.Action.status.in_(("pending_ai", "awaiting_approval")))).all()
+    for a in rows:
+        actions.withdraw(db, a)
+    return len(rows)
 
 
 def set_paused(db: Session, tenant: Tenant, journey_id: uuid.UUID, paused: bool) -> None:
@@ -408,6 +426,11 @@ def set_paused(db: Session, tenant: Tenant, journey_id: uuid.UUID, paused: bool)
     if j is None or j.tenant_id != tenant.id:
         raise LookupError("journey not found")
     j.paused = paused
+    if not paused and j.steps:  # steps withdrawn by the pause were never sent: let them be made again
+        ids = {n: uuid.UUID(v["action_id"]) for n, v in j.steps.items() if v.get("action_id")}
+        gone = set(db.scalars(select(actions.Action.id).where(
+            actions.Action.id.in_(list(ids.values())), actions.Action.status == "withdrawn"))) if ids else set()
+        j.steps = {n: v for n, v in j.steps.items() if ids.get(n) not in gone}
     db.flush()
     refresh_journeys(db, tenant)
 
@@ -528,7 +551,8 @@ def overview(db: Session, tenant: Tenant, stage: str | None = None, now: datetim
                 steps.append({"step": name, "at": s["at"][:10], "action_id": s.get("action_id"),
                               "status": a.status if a else ("skipped" if s.get("skipped") else "unknown"),
                               "channel": a.channel if a else None,
-                              "draft": (a.draft_body if a else None), "subject": (a.draft_subject if a else None)})
+                              "draft": (a.draft_body if a else None), "subject": (a.draft_subject if a else None),
+                              "script": (a.call_script if a else None)})
         visit_day = j.last_visit_at.astimezone(tz).date()
         nxt = j.next_appt_at.astimezone(tz).date() if j.next_appt_at else None
         upcoming = next_step(today, visit_day, j.due_on, nxt, j.steps or {}, cfg, j.paused)

@@ -154,9 +154,14 @@ function frAction(s: string) {
 const money = (digits: string) => `${Math.round(Number(digits.replace(/,/g, ""))).toLocaleString("fr-FR")} $`;
 const ltv = (usd: string) => `${money(usd.slice(1))} de valeur à vie`;
 
+// Nurture card lines carry ISO dates (so the rules above can read them); in English show them as "Dec 16, 2026".
+const NURTURE_LINE = / · (visited|due|overdue by) /;
+const enDate = (y: string, m: string, d: string) =>
+  new Date(Date.UTC(+y, +m - 1, +d)).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+
 export function serverText(lang: Lang, text: string | null | undefined): string {
   if (!text) return text ?? "";
-  if (lang !== "fr") return text;
+  if (lang !== "fr") return NURTURE_LINE.test(text) ? text.replace(/(\d{4})-(\d{2})-(\d{2})/g, (_, y, m, d) => enDate(y, m, d)) : text;
   if (EXACT[text]) return EXACT[text];
   for (const [re, fn] of RULES) {
     const m = text.match(re);

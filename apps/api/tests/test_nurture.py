@@ -94,6 +94,16 @@ def test_semicolon_csv_with_day_first_dates_and_other_column_names():
     assert importer.parse_date("03/11/2026", "dmy")[0] == date(2026, 11, 3)
 
 
+def test_french_consent_columns():
+    csv = ("Client;Courriel;Portable;Soin réalisé;Date du soin;Présent;Accord SMS;Accepte les e-mails\n"
+           "Julie MOREAU;julie@example.com;06 12 34 56 78;Peeling;03/11/2026;Oui;Oui;Non\n").encode()
+    table, _ = importer.find_table(importer.read_file(csv, "clients.csv"))
+    m = table.mapping
+    assert (m["full_name"], m["email"], m["phone"], m["service"], m["visit_date"], m["status"]) == (
+        "Client", "Courriel", "Portable", "Soin réalisé", "Date du soin", "Présent")
+    assert (m["sms_opt_in"], m["email_opt_in"]) == ("Accord SMS", "Accepte les e-mails")
+
+
 def test_us_export_is_month_first():
     csv = b"Client Name,Email,Service,Appointment Date\nAna Lee,ana@example.com,Botox,11/25/2026 09:45 AM\n"
     table, _ = importer.find_table(importer.read_file(csv, "us.csv"))
@@ -218,7 +228,7 @@ def test_french_template_draft_for_a_reminder(db, paris):
 def test_a_new_visit_starts_a_new_cycle(db, paris):
     _import(db, paris)
     nurture.run_nurture(db, paris, now=NOW)
-    assert "reminder" in _journeys(db, paris)["Bruno"].steps
+    old_reminder = actions.get_action(db, _journeys(db, paris)["Bruno"].steps["reminder"]["action_id"])
     later = NOW.replace(day=28)
     rebook = [["Studio", "2026-12-27", "11:00", None, None, "Bruno Petit", "bruno@example.com", "06 11 22 33 44", None,
                None, "Homme", FACIAL_CAT, "Soin du Visage Coréen - Korean Skin Care - (45min)", "50", "130", "SHAUNA", "Oui"]]
@@ -229,6 +239,19 @@ def test_a_new_visit_starts_a_new_cycle(db, paris):
                         user_email="o@example.com", now=later)
     j = _journeys(db, paris)["Bruno"]
     assert j.steps == {} and j.rebooked_at is not None and j.due_on == date(2027, 1, 24)
+    assert old_reminder.status == "withdrawn"  # nobody approved it, and it is out of date now
+
+
+def test_pausing_takes_the_unsent_card_off_today(db, paris):
+    _import(db, paris)
+    nurture.run_nurture(db, paris, now=NOW)
+    j = _journeys(db, paris)["Bruno"]
+    card = actions.get_action(db, j.steps["reminder"]["action_id"])
+    assert card.status in ("pending_ai", "awaiting_approval")
+    nurture.set_paused(db, paris, j.id, True)
+    assert card.status == "withdrawn" and _journeys(db, paris)["Bruno"].stage == "paused"
+    nurture.set_paused(db, paris, j.id, False)
+    assert "reminder" not in _journeys(db, paris)["Bruno"].steps  # the withdrawn reminder can be made again
 
 
 def test_no_consent_means_one_call_instead_of_messages(db, paris):

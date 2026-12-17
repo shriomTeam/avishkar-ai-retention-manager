@@ -73,9 +73,12 @@ ALIASES: dict[str, tuple[str, ...]] = {
     "booked_date": ("datedeprisederdv", "dateprisederdv", "datedereservation", "bookedon", "bookingdate",
                     "createdon", "datecreation", "datedecreation"),
     "sms_opt_in": ("smsmarketing", "optinsms", "consentementsms", "acceptesms", "receivemarketingsms", "smsoptin",
-                   "marketingsms", "smsderappel", "smspromotionnel"),
+                   "marketingsms", "smsderappel", "smspromotionnel", "accordsms", "consentsms", "autorisationsms",
+                   "acceptelessms", "smsconsent", "smsallowed"),
     "email_opt_in": ("emailmarketing", "optinemail", "consentementemail", "accepteemail", "receivemarketingemail",
-                     "emailoptin", "marketingemail", "newsletter"),
+                     "emailoptin", "marketingemail", "newsletter", "accordemail", "accordmail", "consentemail",
+                     "consentementmail", "autorisationemail", "acceptelesemail", "acceptelesmail", "emailconsent",
+                     "emailallowed"),
 }
 
 YES_WORDS = {"oui", "yes", "y", "o", "1", "true", "vrai", "x", "venu", "venue", "present", "presente", "honore",

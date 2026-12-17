@@ -439,7 +439,7 @@ a.nav__item { text-decoration: none; }
 .nurture__table th, .nurture__table td { padding-left: 12px; padding-right: 12px; }
 .nurture__table .table__sub, .nurture__table th { white-space: normal; }
 .nurture__nowrap { white-space: nowrap; }
-.nurture__clip { max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nurture__clip { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nurture__contact { display: flex; gap: 6px; font-size: 15px; margin-top: 2px; }
 .nurture__contact .ti[class*="-off"] { opacity: .35; }
 .nurture__stage { display: inline-block; font-size: 12px; font-weight: 500; padding: 3px 10px; border-radius: 999px; white-space: nowrap; background: #f1f1f1; color: #444; }
@@ -456,7 +456,13 @@ a.nav__item { text-decoration: none; }
 .nurture__rowbtns { white-space: nowrap; text-align: right; }
 .nurture__rowbtns .table__btn { margin-left: 6px; }
 .nurture__icon { padding: 0 12px !important; }
+.table__btn.nurture__icon i.ti { display: inline-block; font-size: 16px; }  /* clinic.css hides icons in buttons; this one has no text */
 .nurture__draftrow td { background: #fafafa; }
+/* The clinic table style (clinic.css) right-aligns the last cell and widens the third column; not here. */
+.table.nurture__table th, .table.nurture__table td { padding-left: 12px; padding-right: 12px; }
+.table.nurture__table td:nth-child(3) { min-width: 0; }
+.table.nurture__table th { white-space: normal; }
+.table.nurture__table .nurture__draftrow td { text-align: left; width: auto; }
 .nurture__draft { padding: 6px 4px; max-width: min(760px, calc(100vw - 340px)); position: sticky; left: 16px; }
 .nurture__subject { font-weight: 600; margin: 6px 0 2px; }
 .nurture__body { white-space: pre-wrap; font-size: 14px; line-height: 1.55; margin: 6px 0 12px; }

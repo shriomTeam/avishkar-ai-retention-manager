@@ -7,7 +7,7 @@ import { useToast } from "@/components/toast";
 import { Crumb, Empty, ErrorState, Loading, Metric, Modal } from "@/components/ui";
 import { locale, T, useT } from "@/lib/i18n";
 
-type Step = { step: string; at: string; action_id: string | null; status: string; channel: string | null; draft: string | null; subject: string | null };
+type Step = { step: string; at: string; action_id: string | null; status: string; channel: string | null; draft: string | null; subject: string | null; script?: string | null };
 type Row = {
   id: string; patient_id: string; name: string; contact: { sms: boolean; email: boolean; phone: boolean };
   family: string; service: string; last_visit: string; interval_days: number; due_on: string; days_until_due: number;
@@ -32,7 +32,7 @@ const STAGE_BADGE: Record<string, string> = { thanks: "growth", due_soon: "watch
 const STEP_LABEL: Record<string, string> = { thanks: T("Thank-you"), reminder: T("Reminder"), followup: T("Follow-up"), call: T("Call") };
 const STATUS_LABEL: Record<string, string> = {
   pending_ai: T("Writing draft"), awaiting_approval: T("To approve"), approved: T("Approved"), sent: T("Sent"),
-  replied: T("Replied"), done: T("Done"), skipped: T("Skipped"), blocked: T("Not sent"), failed: T("Failed"), unknown: T("Unknown"),
+  replied: T("Replied"), done: T("Done"), skipped: T("Skipped"), blocked: T("Not sent"), failed: T("Failed"), withdrawn: T("Withdrawn"), unknown: T("Unknown"),
 };
 const FILTERS = ["action", "thanks", "due_soon", "due", "overdue", "waiting", "rebooked", "lapsed", "paused", "all"] as const;
 
@@ -195,9 +195,9 @@ function Journeys({ rows, reload }: { rows: Row[]; reload: () => Promise<void> }
                 <tr key={r.id + "-draft"} className="nurture__draftrow">
                   <td colSpan={6}>
                     <div className="nurture__draft">
-                      <div className="note__preview-label">{t(STEP_LABEL[pending.step])} · {pending.channel === "email" ? t("Email") : pending.channel === "call" ? t("Call") : t("Text message")}</div>
-                      {pending.subject && <div className="nurture__subject">{mt(pending.subject)}</div>}
-                      <div className="nurture__body">{mt(pending.draft) || t("Draft is being written...")}</div>
+                      <div className="note__preview-label">{pending.channel === "call" ? t("Call script") : `${t(STEP_LABEL[pending.step])} · ${pending.channel === "email" ? t("Email") : t("Text message")}`}</div>
+                      {pending.subject && pending.channel !== "call" && <div className="nurture__subject">{mt(pending.subject)}</div>}
+                      <div className="nurture__body">{mt(pending.channel === "call" ? pending.script || pending.draft : pending.draft) || t("Draft is being written...")}</div>
                       <div className="nurture__draftbtns">
                         {pending.channel === "call"
                           ? <button className="table__btn" onClick={() => act(`/actions/${pending.action_id}/called`, t("Marked as called"))}>{t("Mark as called")}</button>
