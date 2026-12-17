@@ -1,0 +1,198 @@
+/* Clinic look. Loaded last: one accent (the lime of the logo), neutral surfaces, flat panels, one radius scale.
+   It only overrides the earlier files, which stay as they were. To go back, remove the import in layout.tsx. */
+
+:root {
+  /* one scale for every corner, one for every shadow */
+  --r-sm: 4px; --r-md: 6px; --r-lg: 8px; --r-xl: 8px; --r-pill: 6px;
+  --radius-sm: 4px; --radius-md: 6px; --radius-lg: 8px; --radius-pill: 6px;
+  --sh-1: none; --sh-2: 0 4px 16px rgba(10,10,10,.10); --sh-3: 0 12px 32px rgba(10,10,10,.18);
+  --canvas: #f7f7f6;
+  --accent: #b8f76a;
+  --accent-hover: #a8ea52;
+  --accent-line: #86b93a;
+  --accent-tint: #f1fadf;
+  --accent-ink: #35540f;
+  --lime: var(--accent); --lime-line: var(--accent-line); --lime-ink: var(--accent-ink);
+  --pad-x: 40px;
+  --control-h: 36px;
+}
+
+body { font-size: 14px; line-height: 1.5; background: var(--canvas); }
+
+/* ---------- Layout: the page fills the window ---------- */
+.shell { grid-template-columns: 248px minmax(0, 1fr); }
+.page { max-width: none; width: 100%; padding: 8px var(--pad-x) 64px; }
+.page--active { animation: none; }
+.langbar { padding: 14px var(--pad-x) 0; min-height: 0; }
+.sub { font-size: 15px; max-width: 72ch; margin-bottom: 24px; }
+@media (min-width: 1700px) { :root { --pad-x: 56px; } }
+@media (max-width: 900px) { :root { --pad-x: 16px; } .page { padding-top: 20px; } }
+
+/* ---------- Logo and sidebar ---------- */
+.brand { display: flex; align-items: center; gap: 12px; padding: 4px 8px 20px; }
+.brand__logo { width: 44px; height: 44px; flex: none; display: block; border-radius: 10px; }
+.brand__name { font-size: 22px; font-weight: 600; letter-spacing: -.02em; line-height: 1; }
+.login__card .brand__logo { width: 56px; height: 56px; border-radius: 12px; }
+.login__card .brand__name { font-size: 28px; }
+.topbar .brand__logo { width: 32px; height: 32px; border-radius: 8px; }
+.topbar .brand__name { font-size: 18px; }
+.sidebar { padding: 20px 16px; }
+.workspace { background: transparent; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 0 8px 16px; margin: 0 0 4px; }
+.workspace__dot { width: 32px; height: 32px; font-size: 13px; border-radius: var(--r-md); }
+.nav__label { font-size: 11px; margin: 20px 0 4px; }
+.nav__item { min-height: 38px; font-size: 14px; gap: 10px; border-radius: var(--r-md); }
+.nav__item i { font-size: 18px; }
+.nav__item--active, .nav__item--active:hover { box-shadow: none; }
+.nav__footer .workspace { padding: 10px 8px; border: 0; border-radius: var(--r-md); }
+.nav__footer .workspace:hover { background: #f1f1f0; }
+
+/* ---------- Page header ---------- */
+.crumb { font-size: 13px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--ink-muted); margin-bottom: 6px; }
+.crumb__sep { color: var(--line-strong); margin: 0 6px; }
+.h1 { font-size: 28px; line-height: 1.2; letter-spacing: -.02em; margin: 0 0 6px; }
+.h2 { font-size: 18px; margin: 32px 0 12px; }
+.h3 { font-size: 15px; margin: 24px 0 10px; }
+.section-head__title { font-size: 18px; }
+.section-head__sub { font-size: 14px; }
+
+/* ---------- Buttons: one height, one radius, no lift ---------- */
+.note__btn, .table__btn, .conn__btn, .bulksend__btn, .bulkbar__clear, .cta-btn {
+  min-height: var(--control-h); height: auto; padding: 6px 14px; font-size: 14px; font-weight: 600; letter-spacing: 0; line-height: 1.25;
+  border-radius: var(--r-md); transform: none !important; box-shadow: none !important; white-space: normal; text-align: center;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+}
+/* the main action: lime, black text */
+/* everything else: white with a border. Row buttons in tables are secondary so a long list does not shout */
+.note__btn--secondary, .table__btn, .table__btn--ghost, .conn__btn, .bulksend__btn, .bulkbar__clear {
+  background: #fff; color: var(--ink); border: 1px solid var(--line-strong);
+}
+.note__btn--secondary:hover:not(:disabled), .table__btn:hover:not(:disabled), .table__btn--ghost:hover:not(:disabled), .conn__btn:hover:not(:disabled), .bulksend__btn:hover:not(:disabled) {
+  background: #f4f4f3; border-color: var(--ink); transform: none; box-shadow: none;
+}
+.table__btn:disabled, .conn__btn:disabled, .note__btn:disabled { background: #f1f1f0; color: #8a8a8a; border-color: var(--line); }
+/* the main action: lime, black text. Doubled class so it wins over the secondary rule above */
+.note__btn.note__btn--primary, .conn__btn.conn__btn--primary, .cta-btn { background: var(--accent); color: var(--ink); border: 1px solid var(--accent-line); }
+.note__btn.note__btn--primary:hover:not(:disabled), .conn__btn.conn__btn--primary:hover:not(:disabled), .cta-btn:hover { background: var(--accent-hover); border-color: var(--accent-line); }
+.conn__btn.conn__btn--primary:disabled, .note__btn.note__btn--primary:disabled { background: #e6efd3; color: #7b8a62; border-color: #d3dec0; }
+.conn__btn i, .table__btn i:not(.ti-arrow-left), .cta-btn i { display: none; }
+
+.chip { border-width: 1px; font-size: 14px; border-radius: var(--r-md); min-height: var(--control-h); padding: 0 14px; }
+.chip--active { box-shadow: none; }
+.chips { gap: 6px; margin-bottom: 16px; }
+.langtoggle { border-width: 1px; border-radius: var(--r-md); }
+.langtoggle button { border-radius: 4px; }
+
+/* ---------- Panels: flat, one border ---------- */
+.card, .metric, .conn, .bv-card, .state, .how-status, .how-reply, .how-checks, .sec-note, .welcome__card, .bulksend, .conv__thread, .log, .table-wrap {
+  box-shadow: none; border-radius: var(--r-lg);
+}
+.card { padding: 20px; }
+.card__title { font-size: 12px; }
+
+/* metrics: one strip, not four floating cards */
+.metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: var(--r-lg); overflow: hidden; margin-bottom: 24px; }
+.metric { background: #fff; border: 0; border-radius: 0; padding: 16px 20px; }
+.metric:hover { transform: none; box-shadow: none; }
+.metric__label { font-size: 12px; letter-spacing: .05em; min-height: 2.4em; line-height: 1.2; }
+.metric__value { font-size: 28px; margin-top: 4px; }
+.metric__delta { font-size: 13px; margin-top: 4px; }
+@media (max-width: 1100px) { .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* connections: one list */
+.conns { display: block; border: 1px solid var(--line); border-radius: var(--r-lg); background: #fff; overflow: hidden; }
+.conn { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 14px 20px; }
+.conn:last-child { border-bottom: 0; }
+.conn:hover { transform: none; box-shadow: none; background: #fcfcfb; border-color: var(--line); }
+.conn__logo { border-radius: var(--r-md); }
+
+/* ---------- Tables ---------- */
+.table-wrap { overflow-x: auto; background: #fff; }
+.table { width: 100%; }
+.table th { padding: 10px 16px; font-size: 12px; letter-spacing: .04em; background: #fbfbfa; white-space: nowrap; }
+.table td { padding: 12px 16px; font-size: 14px; vertical-align: middle; }
+.table td:last-child { text-align: right; width: 1%; }
+.table th:last-child { text-align: right; }
+.table td.nowrap { white-space: nowrap; }
+.table__name { font-size: 14px; }
+.table__sub { font-size: 12px; }
+.table tbody tr:hover { background: #fafaf9; }
+@media (max-width: 1100px) { .table th { padding: 10px 12px; } .table td { padding: 12px; } }
+
+/* ---------- Badges: soft tint, one shape. Colour only where it means risk ---------- */
+.note__badge, .risk-pill { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: var(--r-sm); background: #ecece9; color: #3a3a3a; letter-spacing: 0; }
+.badge--critical { background: #fbe9e7; color: #8f2323; }
+.badge--high { background: #fdf0d9; color: #7a4a08; }
+.badge--watch, .badge--growth, .badge--recovery, .badge--upsell { background: #ecece9; color: #3a3a3a; }
+
+/* ---------- Today list: plain white rows of one colour, not pastel cards ---------- */
+.notes { grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 16px; }
+.note, .note--growth, .note--recovery, .note--upsell, .note--standard { background: #fff; border: 1px solid var(--line); border-radius: var(--r-lg); padding: 18px; box-shadow: none; }
+.note:hover { box-shadow: none; border-color: var(--line-strong); }
+.note .note__name, .note .note__action { color: var(--ink); }
+.note .note__context, .note .note__action-label { color: var(--ink-muted); }
+.note .note__preview { background: #f7f7f6; color: var(--ink); border-radius: var(--r-md); padding: 12px; }
+.note .note__btn--secondary { color: var(--ink); border-color: var(--line-strong); }
+.note__channels { border-radius: var(--r-md); }
+.note__channel { border-radius: 4px; }
+.note__tick { display: none; }
+.bulksend { background: #fff; padding: 12px 16px; margin: 0 0 20px; }
+.bulksend__btn { border-radius: var(--r-md); }
+.bulkbar { border-radius: var(--r-lg); }
+
+/* ---------- Tabs ---------- */
+.tabs { flex-wrap: wrap; overflow: visible; gap: 0 4px; margin-bottom: 24px; }
+.tabs__item { padding: 10px 12px; font-size: 14px; border-radius: 0; border-bottom-width: 2px; }
+.tabs__item:hover { background: transparent; color: var(--ink); }
+.tabs__item i { display: none; }
+.tabs__item--active { border-bottom-color: var(--accent-line); }
+
+/* ---------- Forms ---------- */
+.note__edit, .input, .composer__input { border-width: 1px; border-radius: var(--r-md); padding: 8px 12px; font-size: 14px; }
+.input { min-height: var(--control-h); }
+.note__edit:focus, .input:focus, .composer__input:focus, select:focus, textarea:focus { border-color: var(--accent-line); box-shadow: 0 0 0 3px rgba(184,247,106,.45); }
+.field { font-size: 12px; letter-spacing: .04em; }
+.modal .input, .modal .conn__btn { min-height: var(--control-h); }
+.modal { border-radius: var(--r-lg); padding: 24px; }
+.modal h2 { font-size: 20px; }
+.modal-backdrop { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(10,10,10,.45); }
+.toast { border-radius: var(--r-md); }
+
+/* ---------- States ---------- */
+.state { border: 1px solid var(--line); padding: 40px 24px; background: #fff; }
+.state--error { background: #fdf1f0; border-color: #f0c1bc; }
+.skeleton { border-radius: var(--r-md); }
+.demo-banner { border-radius: var(--r-md); font-size: 13px; padding: 10px 14px; }
+
+/* ---------- Conversations: a list, not a stack of cards ---------- */
+.conv { gap: 16px; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); }
+.conv__list { gap: 0; padding: 0; background: #fff; border: 1px solid var(--line); border-radius: var(--r-lg); max-height: 72vh; }
+.conv__item { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; box-shadow: none; padding: 12px 16px; }
+.conv__item:last-child { border-bottom: 0; }
+.conv__item:hover { transform: none; box-shadow: none; background: #fafaf9; }
+.conv__item--active, .conv__item--active:hover { background: var(--accent-tint); box-shadow: inset 3px 0 0 var(--accent-line); border-color: var(--line); }
+.bubble { border-radius: var(--r-lg); box-shadow: none; font-size: 14px; }
+.bubble--in { border-bottom-left-radius: 2px; }
+.bubble--out { border-bottom-right-radius: 2px; }
+.conv__state, .conv__auto { border-radius: var(--r-sm); }
+.conv__msgs { background: var(--canvas); }
+.composer__input { min-height: 72px; }
+.draft { border-radius: var(--r-md); }
+.draft__title i, .bv-guard__title i, .bv-preview__title i, .bv-version i, .sec-roadmap__item i { display: none; }
+.conv__thread { overflow: hidden; }
+
+/* ---------- Sign-in and public pages ---------- */
+.login { background: var(--canvas); }
+.login__card { box-shadow: none; border: 1px solid var(--line); border-radius: var(--r-lg); padding: 36px 32px 28px; }
+.login__card .conn__btn--primary, .login__card button[type="submit"] { width: 100%; }
+
+/* ---------- Welcome / demo overview ---------- */
+.welcome__card:hover { transform: none; box-shadow: none; }
+.pill { border-radius: var(--r-md); }
+
+/* the Back button is for the phone layout, where the list and the thread are one column */
+@media (min-width: 901px) { .conv__back { display: none; } }
+
+/* tables inside a dialog: the last column keeps its text on one line instead of squeezing it */
+.modal .table td:last-child { width: auto; text-align: left; white-space: nowrap; font-size: 12px; }
+.modal .table th:last-child { text-align: left; }
+.modal .table th, .modal .table td { padding: 8px 12px; }
