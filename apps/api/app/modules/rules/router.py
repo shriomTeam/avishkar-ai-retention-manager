@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.core.db import get_db
 from app.core.security import Principal, current_principal
 from app.modules import actions, patients, reports
+from app.modules.rules.service import run_rules
 from app.modules.tenancy import get_tenant, tenant_setting
 
 router = APIRouter(tags=["intelligence"])
@@ -82,3 +83,12 @@ def dormant(bucket: str | None = None, p: Principal = Depends(current_principal)
             "in_outreach": r.id in open_ids,
         } for r in rows],
     }
+
+
+@router.post("/rules/run")
+def run_now(p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    """The 'Run rules' button: score this clinic's patients again and create new actions."""
+    new_ids = run_rules(db, get_tenant(db, p.tenant_id))
+    db.commit()
+    actions.request_analysis(new_ids)  # after commit, so the worker can see the rows
+    return {"created": len(new_ids)}

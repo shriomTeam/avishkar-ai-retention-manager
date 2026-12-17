@@ -17,6 +17,7 @@ export default function DormantPage() {
   const [sortAsc, setSortAsc] = useState(false);
   const { data, error, loading, reload } = useApi<Data>(`/dormant${bucket === "all" ? "" : `?bucket=${encodeURIComponent(bucket)}`}`);
   const toast = useToast();
+  const [running, setRunning] = useState(false);
   const m = data?.metrics;
   const rows = [...(data?.rows ?? [])].sort((a, b) => (sortAsc ? a.ltv - b.ltv : b.ltv - a.ltv));
 
@@ -25,10 +26,20 @@ export default function DormantPage() {
     catch (e) { toast(e instanceof Error ? e.message : t("Could not start outreach"), true); }
   };
 
+  const runRules = async () => {
+    setRunning(true);
+    try { const r = await post<{ created: number }>("/rules/run"); toast(t("Rules updated. {n} new actions.", { n: r.created })); await reload(); }
+    catch (e) { toast(e instanceof Error ? e.message : t("Could not run the rules"), true); }
+    finally { setRunning(false); }
+  };
+
   return (
     <section className="page page--active">
       <Crumb items={[t("Workspace"), t("Intelligence"), t("Dormant patients")]} />
-      <h1 className="h1">{t("Dormant patients")}</h1>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <h1 className="h1" style={{ margin: 0 }}>{t("Dormant patients")}</h1>
+        <button className="conn__btn conn__btn--primary" disabled={running} onClick={runRules}>{running ? t("Running…") : t("Run rules")}</button>
+      </div>
       <div className="sub">{t("Patients who've already lapsed. Ranked by recovery value.")}</div>
 
       <div className="metrics">
