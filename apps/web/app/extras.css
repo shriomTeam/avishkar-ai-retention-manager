@@ -497,3 +497,11 @@ a.nav__item { text-decoration: none; }
   .nurture__result { grid-template-columns: repeat(2, 1fr); }
   .nurture__clip { max-width: 160px; }
 }
+/* Nurture workflow editor: steps the clinic can add, change and remove */
+.nurture__stephead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.nurture__stephead .input, .nurture__when .input, .nurture__instructions { margin-top: 0; }
+.nurture__input--name { width: 280px; font-weight: 600; }
+.nurture__select { width: auto; min-height: 36px !important; padding: 6px 10px !important; }
+.nurture__instructions { display: block; margin-top: 10px !important; max-width: 620px; font-size: 13px; }
+.nurture__stepadd { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.nurture__off .how-stage__body > *:not(.nurture__stephead) { opacity: .5; }

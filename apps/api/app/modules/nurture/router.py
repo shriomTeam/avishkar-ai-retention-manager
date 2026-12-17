@@ -104,14 +104,18 @@ def suggest(p: Principal = Depends(require_owner), db: Session = Depends(get_db)
     return service.suggest_again(db, get_tenant(db, p.tenant_id))
 
 
+class StepBody(BaseModel):
+    id: str | None = Field(default=None, max_length=40)
+    name: str = Field(max_length=60)
+    anchor: str
+    days: int
+    action: str
+    enabled: bool = True
+    instructions: str = Field(default="", max_length=400)
+
+
 class WorkflowBody(BaseModel):
-    thanks_enabled: bool | None = None
-    thanks_after_days: int | None = None
-    reminder_days_before: int | None = None
-    followup_enabled: bool | None = None
-    followup_days_after: int | None = None
-    call_enabled: bool | None = None
-    call_days_after: int | None = None
+    steps: list[StepBody] | None = Field(default=None, max_length=10)
     lapse_days_after: int | None = None
     daily_limit: int | None = None
 

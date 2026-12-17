@@ -61,6 +61,9 @@ const MISSING: [string, string][] = [
 const D = String.raw`(\d{4})-(\d{2})-(\d{2})`;
 const frDate = (m: RegExpMatchArray, i: number) => `${m[i + 2]}/${m[i + 1]}/${m[i]}`;
 
+// The default nurture step names, as the API names them in its messages.
+const stepFr = (name: string) => ({ "Thank-you": "Remerciement", Reminder: "Rappel", "Follow-up": "Relance", Call: "Appel" } as Record<string, string>)[name] ?? name;
+
 const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
   // Bulk email messages
   [/^The subject is empty\.?$/, () => "L'objet est vide"],
@@ -91,7 +94,14 @@ const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
   [new RegExp(`^(.+) · due ${D} · every (\\d+) days$`), (m) => `${m[1]} · à renouveler le ${frDate(m, 2)} · tous les ${m[5]} jours`],
   [new RegExp(`^(.+) · due ${D} · no consent for messages: call to rebook$`), (m) => `${m[1]} · à renouveler le ${frDate(m, 2)} · pas de consentement aux messages : appeler pour reprendre rendez-vous`],
   [new RegExp(`^(.+) · overdue by (\\d+) days · reminder sent ${D}$`), (m) => `${m[1]} · ${m[2]} jours de retard · rappel envoyé le ${frDate(m, 3)}`],
-  [/^(.+) · overdue by (\d+) days · no booking after 2 messages$/, (m) => `${m[1]} · ${m[2]} jours de retard · pas de réservation après 2 messages`],
+  [/^(.+) · overdue by (\d+) days · no booking after (\d+) messages$/, (m) => `${m[1]} · ${m[2]} jours de retard · pas de réservation après ${m[3]} messages`],
+  // nurture workflow errors
+  [/^(.+) and (.+) are on the same day; move one of them$/, (m) => `${stepFr(m[1])} et ${stepFr(m[2])} tombent le même jour ; déplacez l'une des deux`],
+  [/^A client can only lapse after the last step$/, () => "Le cycle ne peut s'arrêter qu'après la dernière étape"],
+  [/^Every step needs a name$/, () => "Chaque étape doit avoir un nom"],
+  [/^(.+): days must be between (\d+) and (\d+)$/, (m) => `${stepFr(m[1])} : le nombre de jours doit être entre ${m[2]} et ${m[3]}`],
+  [/^(.+): choose when it happens and what it does$/, (m) => `${stepFr(m[1])} : choisissez quand elle a lieu et ce qu'elle fait`],
+  [/^A workflow has at most (\d+) steps$/, (m) => `Un parcours compte au plus ${m[1]} étapes`],
   [/^(\d+) patients? needs? you today$/, (m) => `${m[1]} ${plural(+m[1], "patient a", "patients ont")} besoin de vous aujourd'hui`],
   [/^(.+), (\d+) (\w+) · (\d+) contacted · (\d+) completed yesterday · \$([\d,]+) recovered this week$/,
     (m) => `${DAYS[m[1]] ?? m[1]} ${m[2]} ${FULL_MONTHS[m[3]] ?? m[3]} · ${m[4]} ${plural(+m[4], "contacté", "contactés")} · ${m[5]} terminés hier · ${money(m[6])} récupérés cette semaine`],

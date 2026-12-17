@@ -32,25 +32,36 @@ from app.modules.tenancy import Tenant, merge_settings, tenant_lang
 log = logging.getLogger(__name__)
 SOURCE = "csv"  # same source as the generic CSV pipe, so the same client in two files is one patient
 
+# The workflow is a list of steps the clinic can change, add to and remove from. The four below are the default;
+# their ids stay the same so journeys keep their history. A step fires `days` after the visit, before the due date,
+# or after it (the due date = last visit + the service's interval). "message" = text or email, "call" = a front-desk task.
+ANCHORS = ("after_visit", "before_due", "after_due")
+STEP_ACTIONS = ("message", "call")
+DEFAULT_STEPS = [
+    {"id": "thanks", "name": "Thank-you", "anchor": "after_visit", "days": 1, "action": "message", "enabled": True,
+     "instructions": ""},
+    {"id": "reminder", "name": "Reminder", "anchor": "before_due", "days": 7, "action": "message", "enabled": True,
+     "instructions": ""},
+    {"id": "followup", "name": "Follow-up", "anchor": "after_due", "days": 7, "action": "message", "enabled": True,
+     "instructions": ""},
+    {"id": "call", "name": "Call", "anchor": "after_due", "days": 21, "action": "call", "enabled": True,
+     "instructions": ""},
+]
 DEFAULT_WORKFLOW = {
-    "thanks_enabled": True, "thanks_after_days": 1,
-    "reminder_days_before": 7,
-    "followup_enabled": True, "followup_days_after": 7,
-    "call_enabled": True, "call_days_after": 21,
+    "steps": DEFAULT_STEPS,
     "lapse_days_after": 90,  # after this the client is dormant: the dormant list takes over
     "daily_limit": 30,
 }
-WORKFLOW_LIMITS = {
-    "thanks_after_days": (0, 7), "reminder_days_before": (0, 60), "followup_days_after": (1, 60),
-    "call_days_after": (2, 120), "lapse_days_after": (14, 365), "daily_limit": (1, 500),
-}
-STEP_KIND = {"thanks": "nurture_thanks", "reminder": "nurture_reminder", "followup": "nurture_followup",
-             "call": "nurture_call"}
+MAX_STEPS = 10
+DAYS_LIMITS = {"after_visit": (0, 60), "before_due": (0, 120), "after_due": (1, 365)}
+WORKFLOW_LIMITS = {"lapse_days_after": (14, 730), "daily_limit": (1, 500)}
+OVERDUE_AFTER = 7  # days past the due date before a client counts as overdue rather than due
+KINDS = ("nurture_thanks", "nurture_reminder", "nurture_followup", "nurture_call")
 STEP_BADGE = {  # (badge type, label, card colour, priority)
-    "thanks": ("growth", "Thank you", "growth", 45),
-    "reminder": ("watch", "Due soon", "standard", 50),
-    "followup": ("high", "Overdue", "standard", 62),
-    "call": ("high", "Call", "standard", 66),
+    "nurture_thanks": ("growth", "Thank you", "growth", 45),
+    "nurture_reminder": ("watch", "Due soon", "standard", 50),
+    "nurture_followup": ("high", "Overdue", "standard", 62),
+    "nurture_call": ("high", "Call", "standard", 66),
 }
 
 
@@ -62,27 +73,98 @@ class NurtureError(Exception):
 # Workflow settings
 # ---------------------------------------------------------------------------
 
+def _legacy_steps(saved: dict) -> list[dict]:
+    """The settings before steps could be added or removed: four fixed steps with on/off and days."""
+    steps = [dict(s) for s in DEFAULT_STEPS]
+    by_id = {s["id"]: s for s in steps}
+    for sid, days_key, on_key in (("thanks", "thanks_after_days", "thanks_enabled"),
+                                  ("reminder", "reminder_days_before", None),
+                                  ("followup", "followup_days_after", "followup_enabled"),
+                                  ("call", "call_days_after", "call_enabled")):
+        if isinstance(saved.get(days_key), int):
+            by_id[sid]["days"] = saved[days_key]
+        if on_key and isinstance(saved.get(on_key), bool):
+            by_id[sid]["enabled"] = saved[on_key]
+    return steps
+
+
 def workflow(tenant: Tenant) -> dict:
     saved = (tenant.settings or {}).get("nurture") or {}
-    return {**DEFAULT_WORKFLOW, **{k: v for k, v in saved.items() if k in DEFAULT_WORKFLOW}}
+    steps = saved["steps"] if isinstance(saved.get("steps"), list) else _legacy_steps(saved)
+    return {"steps": [dict(s) for s in steps],
+            **{k: saved.get(k, DEFAULT_WORKFLOW[k]) for k in ("lapse_days_after", "daily_limit")}}
+
+
+def step_offset(step: dict) -> int:
+    """Where a due-date step sits, in days from the due date (before = negative)."""
+    return -step["days"] if step["anchor"] == "before_due" else step["days"]
+
+
+def due_steps(cfg: dict) -> list[dict]:
+    """The enabled steps tied to the due date, in the order they happen."""
+    return sorted((s for s in cfg["steps"] if s["enabled"] and s["anchor"] != "after_visit"), key=step_offset)
+
+
+def visit_steps(cfg: dict) -> list[dict]:
+    return sorted((s for s in cfg["steps"] if s["enabled"] and s["anchor"] == "after_visit"), key=lambda s: s["days"])
+
+
+def step_kind(step: dict, cfg: dict) -> str:
+    """The card kind, which sets the badge and how the AI writes: a call, a thank-you or check-in after the visit,
+    the first message about the due date (reminder), or a later one (follow-up)."""
+    if step["action"] == "call":
+        return "nurture_call"
+    if step["anchor"] == "after_visit":
+        return "nurture_thanks"
+    first = next((s for s in due_steps(cfg) if s["action"] == "message"), None)
+    return "nurture_reminder" if first is None or first["id"] == step["id"] else "nurture_followup"
+
+
+def _clean_step(raw: dict, used: set[str]) -> dict:
+    if not isinstance(raw, dict):
+        raise NurtureError("A step is not valid")
+    name = str(raw.get("name") or "").strip()[:60]
+    if not name:
+        raise NurtureError("Every step needs a name")
+    anchor, action = raw.get("anchor"), raw.get("action")
+    if anchor not in ANCHORS or action not in STEP_ACTIONS:
+        raise NurtureError(f"{name}: choose when it happens and what it does")
+    days = raw.get("days")
+    lo, hi = DAYS_LIMITS[anchor]
+    if not isinstance(days, int) or isinstance(days, bool) or not lo <= days <= hi:
+        raise NurtureError(f"{name}: days must be between {lo} and {hi}")
+    sid = str(raw.get("id") or "").strip()[:40]
+    if not sid or sid in used:
+        sid = "s" + uuid.uuid4().hex[:8]
+    used.add(sid)
+    return {"id": sid, "name": name, "anchor": anchor, "days": days, "action": action,
+            "enabled": bool(raw.get("enabled", True)), "instructions": str(raw.get("instructions") or "").strip()[:400]}
 
 
 def save_workflow(db: Session, tenant: Tenant, values: dict) -> dict:
     cfg = workflow(tenant)
-    for k, v in values.items():
-        if k not in DEFAULT_WORKFLOW or v is None:
+    for k, (lo, hi) in WORKFLOW_LIMITS.items():
+        v = values.get(k)
+        if v is None:
             continue
-        if isinstance(DEFAULT_WORKFLOW[k], bool):
-            cfg[k] = bool(v)
-        else:
-            lo, hi = WORKFLOW_LIMITS[k]
-            if not isinstance(v, int) or not lo <= v <= hi:
-                raise NurtureError(f"{k.replace('_', ' ')} must be between {lo} and {hi}")
-            cfg[k] = v
-    if cfg["call_days_after"] <= cfg["followup_days_after"]:
-        raise NurtureError("The call must come after the follow-up")
-    if cfg["lapse_days_after"] <= cfg["call_days_after"]:
-        raise NurtureError("A client can only lapse after the call step")
+        if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
+            raise NurtureError(f"{k.replace('_', ' ')} must be between {lo} and {hi}")
+        cfg[k] = v
+    if values.get("steps") is not None:
+        raw = values["steps"]
+        if not isinstance(raw, list) or len(raw) > MAX_STEPS:
+            raise NurtureError(f"A workflow has at most {MAX_STEPS} steps")
+        used: set[str] = set()
+        cfg["steps"] = [_clean_step(s, used) for s in raw]
+    seen: dict[int, str] = {}
+    for s in due_steps(cfg):
+        o = step_offset(s)
+        if o in seen:
+            raise NurtureError(f"{seen[o]} and {s['name']} are on the same day; move one of them")
+        seen[o] = s["name"]
+    last = max((step_offset(s) for s in due_steps(cfg)), default=0)
+    if cfg["lapse_days_after"] <= last:
+        raise NurtureError("A client can only lapse after the last step")
     merge_settings(db, tenant, {"nurture": cfg})
     return cfg
 
@@ -316,16 +398,19 @@ def update_service(db: Session, tenant: Tenant, service_id: uuid.UUID, values: d
 def stage_for(today: date, last_visit: date, due_on: date, next_appt: date | None, cfg: dict, paused: bool = False) -> str:
     if paused:
         return "paused"
-    if (today - last_visit).days <= cfg["thanks_after_days"] + 2:  # the same window as the thank-you step
+    first_visit_step = next(iter(visit_steps(cfg)), None)
+    just = (first_visit_step["days"] if first_visit_step else 1) + 2  # the same window as the first after-visit step
+    if (today - last_visit).days <= just:
         return "thanks"
     if next_appt and next_appt >= today:
         return "rebooked"
     d = (today - due_on).days  # below zero: not due yet
-    if d < -cfg["reminder_days_before"]:
+    soon = max([7] + [-step_offset(s) for s in due_steps(cfg) if step_offset(s) < 0])
+    if d < -soon:
         return "waiting"
     if d < 0:
         return "due_soon"
-    if d < cfg["followup_days_after"]:
+    if d < OVERDUE_AFTER:
         return "due"
     if d < cfg["lapse_days_after"]:
         return "overdue"
@@ -334,25 +419,26 @@ def stage_for(today: date, last_visit: date, due_on: date, next_appt: date | Non
 
 def next_step(today: date, last_visit: date, due_on: date, next_appt: date | None, steps: dict, cfg: dict,
               paused: bool = False) -> str | None:
-    """The step to create today for this journey, or None."""
+    """The id of the step to create today for this journey, or None. Steps after the visit run in their own window
+    (their day and two more); steps tied to the due date run in order, stop on a booking, and never two messages
+    within 3 days."""
     if paused:
         return None
     since = (today - last_visit).days
-    if cfg["thanks_enabled"] and "thanks" not in steps and cfg["thanks_after_days"] <= since <= cfg["thanks_after_days"] + 2:
-        return "thanks"
+    last_step_day = max((date.fromisoformat(v["at"][:10]) for v in steps.values() if v.get("at")), default=None)
+    rested = last_step_day is None or (today - last_step_day).days >= 3
+    for s in visit_steps(cfg):
+        if s["id"] not in steps and s["days"] <= since <= s["days"] + 2 and (rested or not steps):
+            return s["id"]
     if next_appt and next_appt >= today:
         return None  # booked: nothing to remind
     d = (today - due_on).days
     if d >= cfg["lapse_days_after"] or since < 2:
         return None
-    last_step_day = max((date.fromisoformat(v["at"][:10]) for v in steps.values() if v.get("at")), default=None)
-    rested = last_step_day is None or (today - last_step_day).days >= 3  # never two messages within 3 days
-    if "reminder" not in steps:
-        return "reminder" if d >= -cfg["reminder_days_before"] and rested else None
-    if cfg["followup_enabled"] and "followup" not in steps:
-        return "followup" if d >= cfg["followup_days_after"] and rested else None
-    if cfg["call_enabled"] and "call" not in steps:
-        return "call" if d >= cfg["call_days_after"] and rested else None
+    for s in due_steps(cfg):
+        if s["id"] in steps:
+            continue
+        return s["id"] if d >= step_offset(s) and rested else None
     return None
 
 
@@ -402,8 +488,8 @@ def refresh_journeys(db: Session, tenant: Tenant, now: datetime | None = None) -
         j.stage = stage_for(today, visit_day, j.due_on, nxt, cfg, j.paused)
         if j.paused:
             _withdraw_open(db, j.steps)
-        elif j.stage == "rebooked":
-            _withdraw_open(db, j.steps, ("reminder", "followup", "call"))  # booked: no need to ask them to book
+        elif j.stage == "rebooked":  # booked: no need to ask them to book
+            _withdraw_open(db, j.steps, tuple(s["id"] for s in cfg["steps"] if s["anchor"] != "after_visit"))
     db.flush()
     return len(last)
 
@@ -439,19 +525,20 @@ def set_paused(db: Session, tenant: Tenant, journey_id: uuid.UUID, paused: bool)
 # Running the steps
 # ---------------------------------------------------------------------------
 
-def _context(step: str, j: NurtureJourney, today: date, tz: ZoneInfo) -> str:
+def _context(kind: str, j: NurtureJourney, today: date, tz: ZoneInfo, no_consent: bool = False) -> str:
     visit = j.last_visit_at.astimezone(tz).date().isoformat()
     late = (today - j.due_on).days
-    if step == "thanks":
+    if kind == "nurture_thanks":
         return f"{j.service_name} · visited {visit} · next due {j.due_on.isoformat()}"
-    if step == "reminder":
-        return f"{j.family} · due {j.due_on.isoformat()} · every {j.interval_days} days"
-    if step == "call" and (j.steps.get("reminder") or {}).get("skipped"):
+    if no_consent:
         return f"{j.family} · due {j.due_on.isoformat()} · no consent for messages: call to rebook"
-    sent = (j.steps.get("reminder") or {}).get("at", "")[:10]
-    if step == "followup":
-        return f"{j.family} · overdue by {late} days · reminder sent {sent}"
-    return f"{j.family} · overdue by {late} days · no booking after 2 messages"
+    if kind == "nurture_reminder" or late <= 0:
+        return f"{j.family} · due {j.due_on.isoformat()} · every {j.interval_days} days"
+    sent = [v for k, v in (j.steps or {}).items()  # records from before custom steps have no "message" flag
+            if v.get("at") and not v.get("skipped") and v.get("message", k != "call")]
+    if kind == "nurture_followup" and sent:
+        return f"{j.family} · overdue by {late} days · reminder sent {max(v['at'] for v in sent)[:10]}"
+    return f"{j.family} · overdue by {late} days · no booking after {len(sent)} messages"
 
 
 def run_nurture(db: Session, tenant: Tenant, now: datetime | None = None, limit: int | None = None) -> list[uuid.UUID]:
@@ -460,15 +547,16 @@ def run_nurture(db: Session, tenant: Tenant, now: datetime | None = None, limit:
     now = now or datetime.now(timezone.utc)
     refresh_journeys(db, tenant, now)
     cfg = workflow(tenant)
+    by_id = {s["id"]: s for s in cfg["steps"]}
     tz = ZoneInfo(tenant.timezone or "UTC")
     today = now.astimezone(tz).date()
     todo = []
     for j in db.scalars(select(NurtureJourney).where(NurtureJourney.tenant_id == tenant.id,
                                                      NurtureJourney.paused.is_(False))):
         nxt = j.next_appt_at.astimezone(tz).date() if j.next_appt_at else None
-        step = next_step(today, j.last_visit_at.astimezone(tz).date(), j.due_on, nxt, j.steps or {}, cfg)
-        if step:
-            todo.append((list(STEP_KIND).index(step), j.due_on, step, j))
+        sid = next_step(today, j.last_visit_at.astimezone(tz).date(), j.due_on, nxt, j.steps or {}, cfg)
+        if sid:
+            todo.append((KINDS.index(step_kind(by_id[sid], cfg)), j.due_on, sid, j))
     todo.sort(key=lambda x: (x[0], x[1]))
     cap = limit or cfg["daily_limit"]
     created: list[uuid.UUID] = []
@@ -476,7 +564,7 @@ def run_nurture(db: Session, tenant: Tenant, now: datetime | None = None, limit:
     by_patient: dict[uuid.UUID, list[NurtureJourney]] = defaultdict(list)
     for _o, _d, _s, j in todo:
         by_patient[j.patient_id].append(j)
-    for _order, _due, step, j in todo:
+    for _order, _due, sid, j in todo:
         if len(created) >= cap:
             break
         if j.patient_id in done_patients:
@@ -484,30 +572,38 @@ def run_nurture(db: Session, tenant: Tenant, now: datetime | None = None, limit:
         patient = patients.get_patient(db, tenant.id, j.patient_id)
         if patient is None:
             continue
-        if step != "call" and actions.choose_channel(patient) == "call":
-            # No consent for texts or emails: no thank-you, and one call from the front desk instead of messages.
+        step, no_consent = by_id[sid], False
+        if step["action"] == "message" and actions.choose_channel(patient) == "call":
+            # No consent for texts or emails: no message steps, and one call from the front desk instead.
             skip = {"at": now.isoformat(), "skipped": "no consent"}
-            if step == "thanks":
-                j.steps = {**(j.steps or {}), "thanks": skip}
+            if step["anchor"] == "after_visit":
+                j.steps = {**(j.steps or {}), sid: skip}
                 continue
-            j.steps = {**{"reminder": skip, "followup": skip}, **(j.steps or {})}
-            step = "call"
-        badge, label, variant, priority = STEP_BADGE[step]
-        meta = {"step": step, "treatment": j.family, "service": j.service_name,
+            j.steps = {**{s["id"]: skip for s in due_steps(cfg) if s["action"] == "message"}, **(j.steps or {})}
+            call = next((s for s in due_steps(cfg) if s["action"] == "call" and s["id"] not in j.steps), None)
+            if call is None:
+                continue  # the workflow has no call step: nothing we may do for this client
+            step, sid, no_consent = call, call["id"], True
+        kind = step_kind(step, cfg)
+        badge, label, variant, priority = STEP_BADGE[kind]
+        meta = {"step": sid, "step_name": step["name"], "treatment": j.family, "service": j.service_name,
                 "last_visit": j.last_visit_at.astimezone(tz).date().isoformat(), "due_on": j.due_on.isoformat(),
                 "days_until_due": (j.due_on - today).days, "journey_id": str(j.id)}
-        a = actions.create_action(db, patient, STEP_KIND[step], source="nurture", priority=priority, badge_type=badge,
-                                  badge_label=label, variant=variant, context=_context(step, j, today, tz),
-                                  channel="call" if step == "call" else None, meta=meta)
+        if step.get("instructions"):
+            meta["instructions"] = step["instructions"]
+        a = actions.create_action(db, patient, kind, source="nurture", priority=priority, badge_type=badge,
+                                  badge_label=label, variant=variant, context=_context(kind, j, today, tz, no_consent),
+                                  channel="call" if kind == "nurture_call" else None, meta=meta)
         if a is None:
             continue  # an open card of this kind exists for this client
-        mark = {"action_id": str(a.id), "at": now.isoformat()}
-        j.steps = {**(j.steps or {}), step: mark}
-        if step == "thanks":  # one thank-you per visit, even when the visit had two families
+        mark = {"action_id": str(a.id), "at": now.isoformat(), "name": step["name"],
+                "message": step["action"] == "message"}
+        j.steps = {**(j.steps or {}), sid: mark}
+        if step["anchor"] == "after_visit":  # one message per visit and step, even when the visit had two families
             visit_day = j.last_visit_at.astimezone(tz).date()
             for other in by_patient[j.patient_id]:
                 if other is not j and other.last_visit_at.astimezone(tz).date() == visit_day:
-                    other.steps = {**(other.steps or {}), "thanks": mark}
+                    other.steps = {**(other.steps or {}), sid: mark}
         created.append(a.id)
         done_patients.add(j.patient_id)
     db.flush()
@@ -540,15 +636,20 @@ def overview(db: Session, tenant: Tenant, stage: str | None = None, now: datetim
     action_ids = [uuid.UUID(v["action_id"]) for j in journeys for v in (j.steps or {}).values() if v.get("action_id")]
     acts = {a.id: a for a in db.scalars(select(actions.Action).where(actions.Action.id.in_(action_ids)))} if action_ids else {}
     cfg = workflow(tenant)
+    names = {s["id"]: s["name"] for s in cfg["steps"]}
+    plan = [{"id": s["id"], "name": s["name"], "action": s["action"]} for s in visit_steps(cfg) + due_steps(cfg)]
     rows = []
     for j in journeys:
         p = people.get(j.patient_id)
         steps = []
-        for name in STEP_KIND:
-            s = (j.steps or {}).get(name)
+        recorded = j.steps or {}
+        order = [s["id"] for s in cfg["steps"]] + [k for k in recorded if k not in names]  # removed steps keep their history
+        for sid in order:
+            s = recorded.get(sid)
             a = acts.get(uuid.UUID(s["action_id"])) if s and s.get("action_id") else None
             if s:
-                steps.append({"step": name, "at": s["at"][:10], "action_id": s.get("action_id"),
+                steps.append({"step": sid, "name": s.get("name") or names.get(sid) or sid, "at": s["at"][:10],
+                              "action_id": s.get("action_id"),
                               "status": a.status if a else ("skipped" if s.get("skipped") else "unknown"),
                               "channel": a.channel if a else None,
                               "draft": (a.draft_body if a else None), "subject": (a.draft_subject if a else None),
@@ -563,13 +664,13 @@ def overview(db: Session, tenant: Tenant, stage: str | None = None, now: datetim
             "family": j.family, "service": j.service_name, "last_visit": visit_day.isoformat(),
             "interval_days": j.interval_days, "due_on": j.due_on.isoformat(), "days_until_due": (j.due_on - today).days,
             "next_appt": nxt.isoformat() if nxt else None, "stage": j.stage, "paused": j.paused,
-            "steps": steps, "next_step": upcoming,
+            "steps": steps, "next_step": upcoming, "next_step_name": names.get(upcoming) if upcoming else None,
         })
     month_ago = now - timedelta(days=30)
     rebooked_30 = db.scalar(select(func.count()).select_from(NurtureJourney).where(
         NurtureJourney.tenant_id == tenant.id, NurtureJourney.rebooked_at >= month_ago)) or 0
     waiting = db.scalar(select(func.count()).select_from(actions.Action).where(
-        actions.Action.tenant_id == tenant.id, actions.Action.kind.in_(tuple(STEP_KIND.values())),
+        actions.Action.tenant_id == tenant.id, actions.Action.kind.in_(KINDS),
         actions.Action.status.in_(("pending_ai", "awaiting_approval")))) or 0
     last_import = db.scalar(select(NurtureImport).where(NurtureImport.tenant_id == tenant.id)
                             .order_by(NurtureImport.created_at.desc()).limit(1))
@@ -581,7 +682,7 @@ def overview(db: Session, tenant: Tenant, stage: str | None = None, now: datetim
             "rebooked_30d": rebooked_30, "waiting_approval": waiting, "ready_today": ready,
         },
         "counts": {s: counts.get(s, 0) for s in STAGES},
-        "rows": rows, "workflow": cfg,
+        "rows": rows, "workflow": cfg, "plan": plan,
         "last_import": {"filename": last_import.filename, "at": last_import.created_at.isoformat(),
                         "stats": last_import.stats} if last_import else None,
     }

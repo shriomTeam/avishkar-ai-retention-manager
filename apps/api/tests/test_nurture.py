@@ -268,9 +268,77 @@ def test_staff_can_change_an_interval_and_the_workflow(db, paris):
     botox = db.scalar(select(NurtureService).where(NurtureService.tenant_id == paris.id, NurtureService.name == "Botox - front"))
     row = nurture.update_service(db, paris, botox.id, {"interval_days": 120})
     assert row["source"] == "staff" and _journeys(db, paris)["Chloé"].due_on == date(2026, 12, 18)
-    with pytest.raises(nurture.NurtureError):
-        nurture.save_workflow(db, paris, {"call_days_after": 3, "followup_days_after": 7})
-    assert nurture.save_workflow(db, paris, {"reminder_days_before": 14})["reminder_days_before"] == 14
+    steps = [dict(s) for s in nurture.DEFAULT_STEPS]
+    steps[1]["days"] = 14
+    cfg = nurture.save_workflow(db, paris, {"steps": steps})
+    assert next(s for s in cfg["steps"] if s["id"] == "reminder")["days"] == 14
+
+
+def _step(name, anchor, days, action="message", **kw):
+    return {"name": name, "anchor": anchor, "days": days, "action": action, **kw}
+
+
+@pytest.mark.parametrize("steps,lapse,error", [
+    ([_step("A", "after_due", 7), _step("B", "after_due", 7)], None, "same day"),
+    ([_step("A", "before_due", 7), _step("B", "after_due", 120)], 90, "lapse"),
+    ([_step("", "after_due", 7)], None, "name"),
+    ([_step("A", "after_due", 0)], None, "between"),
+    ([_step("A", "sometime", 3)], None, "when"),
+    ([_step(f"S{i}", "after_due", i + 1) for i in range(11)], None, "at most"),
+])
+def test_workflow_is_checked(db, paris, steps, lapse, error):
+    with pytest.raises(nurture.NurtureError, match=error):
+        nurture.save_workflow(db, paris, {"steps": steps, **({"lapse_days_after": lapse} if lapse else {})})
+
+
+def test_old_saved_settings_become_steps(db, paris):
+    merge_settings(db, paris, {"nurture": {"thanks_enabled": False, "reminder_days_before": 10, "call_days_after": 30}})
+    steps = {s["id"]: s for s in nurture.workflow(paris)["steps"]}
+    assert not steps["thanks"]["enabled"] and steps["reminder"]["days"] == 10 and steps["call"]["days"] == 30
+
+
+def test_added_and_removed_steps_change_the_cycle():
+    cfg = {"steps": [
+        _step("Thank-you", "after_visit", 1, id="thanks", enabled=True),
+        _step("Aftercare check-in", "after_visit", 5, id="care", enabled=True),
+        _step("Early note", "before_due", 14, id="early", enabled=True),
+        _step("Reminder", "before_due", 3, id="reminder", enabled=True),
+        _step("Call", "after_due", 10, "call", id="call", enabled=True),
+    ], "lapse_days_after": 90, "daily_limit": 30}  # no follow-up: removed
+    visit, due = date(2026, 11, 1), date(2026, 11, 29)
+    step = lambda today, steps: nurture.next_step(today, visit, due, None, steps, cfg)  # noqa: E731
+    assert step(date(2026, 11, 2), {}) == "thanks"
+    done = {"thanks": {"at": "2026-11-02"}}
+    assert step(date(2026, 11, 6), done) == "care"
+    done["care"] = {"at": "2026-11-06"}
+    assert step(date(2026, 11, 15), done) == "early"  # 14 days before the due date
+    done["early"] = {"at": "2026-11-15"}
+    assert step(date(2026, 11, 26), done) == "reminder"
+    done["reminder"] = {"at": "2026-11-26"}
+    assert step(date(2026, 12, 5), done) is None and step(date(2026, 12, 9), done) == "call"
+    by_id = {s["id"]: s for s in cfg["steps"]}
+    assert nurture.step_kind(by_id["care"], cfg) == "nurture_thanks"
+    assert nurture.step_kind(by_id["early"], cfg) == "nurture_reminder"
+    assert nurture.step_kind(by_id["reminder"], cfg) == "nurture_followup"
+    assert nurture.stage_for(date(2026, 11, 16), visit, due, None, cfg) == "due_soon"  # due soon = 14 days here
+
+
+def test_custom_step_carries_its_name_and_instructions(db, paris):
+    _import(db, paris)
+    steps = [dict(s) for s in nurture.DEFAULT_STEPS]
+    steps[1].update(name="Rebooking nudge", instructions="Mention our new evening slots.")
+    nurture.save_workflow(db, paris, {"steps": steps})
+    ids = nurture.run_nurture(db, paris, now=NOW)
+    a = next(a for a in (actions.get_action(db, i) for i in ids) if a.kind == "nurture_reminder")
+    assert a.meta["step_name"] == "Rebooking nudge" and a.meta["instructions"] == "Mention our new evening slots."
+    row = next(r for r in nurture.overview(db, paris, now=NOW)["rows"] if r["steps"] and r["steps"][-1]["step"] == "reminder")
+    assert row["steps"][-1]["name"] == "Rebooking nudge"
+
+
+def test_no_call_step_and_no_consent_means_nothing_is_sent(db, paris):
+    _import(db, paris, consent=False)
+    nurture.save_workflow(db, paris, {"steps": [s for s in nurture.DEFAULT_STEPS if s["id"] != "call"]})
+    assert nurture.run_nurture(db, paris, now=NOW) == []
 
 
 def test_overview(db, paris):
