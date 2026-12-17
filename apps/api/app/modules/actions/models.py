@@ -44,6 +44,8 @@ class Action(Base):
     status: Mapped[str] = mapped_column(String(24), default="pending_ai", index=True)
     priority: Mapped[int] = mapped_column(Integer, default=0)
     context: Mapped[str] = mapped_column(Text, default="")
+    # Structured facts for the AI and the templates, e.g. a nurture step's treatment and due date
+    meta: Mapped[dict] = mapped_column(JSONB, default=dict)
     action_text: Mapped[str] = mapped_column(Text, default="")
 
     # AI output

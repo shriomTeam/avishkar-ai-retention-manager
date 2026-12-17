@@ -1,0 +1,564 @@
+"""Nurture: keep every client on their treatment cycle.
+
+1. Import: any export (CSV or Excel, any columns, English or French) becomes patients and visits in the canonical
+   tables, through the same normalizer as the other pipes. The mapping staff confirmed is kept for the next file.
+2. Services: each service gets an interval (days until the next session), a family (services that share one cycle)
+   and an add-on flag. The AI suggests them; simple rules are the backup; staff can change any of them.
+3. Journeys: one per client and family, from the last visit. Stages: thanks (just visited), waiting, due_soon,
+   due, overdue, lapsed, rebooked (a visit is booked), paused (staff stopped it).
+4. Steps: thank-you after the visit, a reminder before the due date, a follow-up after it, then a call task for the
+   front desk. Each step is an action: the AI writes the draft and a person approves it, like every other card.
+   A new visit starts a new cycle. A booking stops the reminders.
+"""
+
+import hashlib
+import logging
+import uuid
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.modules import actions, ai_agent, audit, patients
+from app.modules.connectors import AppointmentDTO, CanonicalEvent, GuestDTO
+from app.modules.nurture import importer, intervals
+from app.modules.nurture.models import NurtureImport, NurtureJourney, NurtureService
+from app.modules.sync import Normalizer
+from app.modules.tenancy import Tenant, merge_settings, tenant_lang
+
+log = logging.getLogger(__name__)
+SOURCE = "csv"  # same source as the generic CSV pipe, so the same client in two files is one patient
+
+DEFAULT_WORKFLOW = {
+    "thanks_enabled": True, "thanks_after_days": 1,
+    "reminder_days_before": 7,
+    "followup_enabled": True, "followup_days_after": 7,
+    "call_enabled": True, "call_days_after": 21,
+    "lapse_days_after": 90,  # after this the client is dormant: the dormant list takes over
+    "daily_limit": 30,
+}
+WORKFLOW_LIMITS = {
+    "thanks_after_days": (0, 7), "reminder_days_before": (0, 60), "followup_days_after": (1, 60),
+    "call_days_after": (2, 120), "lapse_days_after": (14, 365), "daily_limit": (1, 500),
+}
+STEP_KIND = {"thanks": "nurture_thanks", "reminder": "nurture_reminder", "followup": "nurture_followup",
+             "call": "nurture_call"}
+STEP_BADGE = {  # (badge type, label, card colour, priority)
+    "thanks": ("growth", "Thank you", "growth", 45),
+    "reminder": ("watch", "Due soon", "standard", 50),
+    "followup": ("high", "Overdue", "standard", 62),
+    "call": ("high", "Call", "standard", 66),
+}
+
+
+class NurtureError(Exception):
+    """A problem the API shows to staff as a 400."""
+
+
+# ---------------------------------------------------------------------------
+# Workflow settings
+# ---------------------------------------------------------------------------
+
+def workflow(tenant: Tenant) -> dict:
+    saved = (tenant.settings or {}).get("nurture") or {}
+    return {**DEFAULT_WORKFLOW, **{k: v for k, v in saved.items() if k in DEFAULT_WORKFLOW}}
+
+
+def save_workflow(db: Session, tenant: Tenant, values: dict) -> dict:
+    cfg = workflow(tenant)
+    for k, v in values.items():
+        if k not in DEFAULT_WORKFLOW or v is None:
+            continue
+        if isinstance(DEFAULT_WORKFLOW[k], bool):
+            cfg[k] = bool(v)
+        else:
+            lo, hi = WORKFLOW_LIMITS[k]
+            if not isinstance(v, int) or not lo <= v <= hi:
+                raise NurtureError(f"{k.replace('_', ' ')} must be between {lo} and {hi}")
+            cfg[k] = v
+    if cfg["call_days_after"] <= cfg["followup_days_after"]:
+        raise NurtureError("The call must come after the follow-up")
+    if cfg["lapse_days_after"] <= cfg["call_days_after"]:
+        raise NurtureError("A client can only lapse after the call step")
+    merge_settings(db, tenant, {"nurture": cfg})
+    return cfg
+
+
+# ---------------------------------------------------------------------------
+# Import
+# ---------------------------------------------------------------------------
+
+def _saved_mapping(db: Session, tenant_id: uuid.UUID, signature: str) -> dict | None:
+    row = db.scalar(select(NurtureImport).where(NurtureImport.tenant_id == tenant_id, NurtureImport.signature == signature)
+                    .order_by(NurtureImport.created_at.desc()).limit(1))
+    return row.mapping if row else None
+
+
+def preview_file(db: Session, tenant: Tenant, data: bytes, filename: str, sheet: str | None = None,
+                 use_ai: bool = True) -> dict:
+    """What we found in the file, and our best mapping. Nothing is saved."""
+    try:
+        table, sheets = importer.find_table(importer.read_file(data, filename), sheet)
+    except ValueError as exc:
+        raise NurtureError(str(exc)) from None
+    signature = importer.header_signature(table.headers)
+    mapping, source = table.mapping, "rules"
+    saved = _saved_mapping(db, tenant.id, signature)
+    if saved:
+        mapping, source = importer.clean_mapping(saved, table.headers), "saved"
+    elif use_ai:
+        ai = ai_agent.suggest_column_mapping(importer.FIELDS, importer.column_profile(table), table.mapping)
+        if ai and importer.mapping_score(ai) >= importer.mapping_score(table.mapping) - 20:
+            mapping, source = importer.clean_mapping(ai, table.headers), "ai"
+    lang = tenant_lang(tenant)
+    return {
+        "sheet": table.sheet, "sheets": sheets, "header_row": table.header_row + 1, "headers": table.headers,
+        "samples": table.samples(5), "rows": len(table.rows), "mapping": mapping, "mapping_source": source,
+        "fields": importer.FIELDS, "missing": importer.missing_required(mapping),
+        "date_order": importer.date_order(table.column(mapping.get("visit_date")), lang),
+    }
+
+
+@dataclass
+class _Client:
+    key: str
+    first: str = ""
+    last: str = ""
+    email: str = ""
+    phone: str = ""
+    sms: bool | None = None
+    email_ok: bool | None = None
+
+
+def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, sheet: str | None, mapping: dict,
+                consent: bool, user_email: str, now: datetime | None = None) -> dict:
+    """Save the clients and visits of the file, learn its services, and bring the journeys up to date."""
+    now = now or datetime.now(timezone.utc)
+    try:
+        table, _ = importer.find_table(importer.read_file(data, filename), sheet)
+    except ValueError as exc:
+        raise NurtureError(str(exc)) from None
+    mapping = importer.clean_mapping(mapping, table.headers)
+    missing = importer.missing_required(mapping)
+    if missing:
+        raise NurtureError("Choose a column for: " + ", ".join(missing))
+    tz = ZoneInfo(tenant.timezone or "UTC")
+    col = {k: (table.headers.index(h) if h else None) for k, h in mapping.items()}
+    get = lambda row, k: (row[col[k]].strip() if col.get(k) is not None and col[k] < len(row) else "")  # noqa: E731
+    order = importer.date_order(table.column(mapping["visit_date"]), tenant_lang(tenant))
+    booked_order = importer.date_order(table.column(mapping.get("booked_date")), tenant_lang(tenant))
+
+    clients: dict[str, _Client] = {}
+    visits: list[AppointmentDTO] = []
+    services: dict[str, dict] = {}
+    skipped: list[str] = []
+    for i, row in enumerate(table.rows, start=table.header_row + 2):
+        full = get(row, "full_name")
+        first, last = get(row, "first_name"), get(row, "last_name")
+        if not (first or last) and full:
+            first, last = importer.split_name(full)
+        email, phone = get(row, "email"), get(row, "phone")
+        key = importer.client_key(get(row, "client_id"), email, phone, f"{first} {last}")
+        service = get(row, "service")
+        d, t = importer.parse_date(get(row, "visit_date"), order)
+        if not key:
+            skipped.append(f"row {i}: no client name, email or phone")
+            continue
+        if not service or d is None:
+            skipped.append(f"row {i}: needs a service and a visit date")
+            continue
+        if t is None and mapping.get("visit_time"):
+            t = importer.parse_time(get(row, "visit_time"))
+        start = importer.to_utc(d, t, tz)
+        c = clients.setdefault(key, _Client(key=key))
+        c.first = c.first or importer.nice_first_name(first)
+        c.last = c.last or last
+        c.email = c.email or email
+        c.phone = c.phone or phone
+        for attr, field in (("sms", "sms_opt_in"), ("email_ok", "email_opt_in")):
+            v = importer.parse_bool(get(row, field)) if mapping.get(field) else None
+            if v is not None:
+                setattr(c, attr, v)
+        bd, bt = importer.parse_date(get(row, "booked_date"), booked_order)
+        visits.append(AppointmentDTO(
+            external_id="h:" + hashlib.sha256(f"{key}|{start.isoformat()}|{service}".encode()).hexdigest()[:24],
+            guest_external_id=key, service_name=service[:200], provider_name=(get(row, "provider") or None),
+            start_at=start, booked_at=importer.to_utc(bd, bt, tz) if bd else None,
+            status=importer.visit_status(get(row, "status"), start, now),
+            price=importer.parse_money(get(row, "price")), invoice_external_id=None))
+        skey = importer.norm(service)[:200]
+        s = services.setdefault(skey, {"name": service[:300], "category": get(row, "category")[:300] or None, "visits": 0})
+        s["visits"] += 1
+
+    if not visits:
+        raise NurtureError("No row could be read. Check the date and service columns." +
+                           (f" First problem: {skipped[0]}" if skipped else ""))
+
+    norm = Normalizer(db, tenant.id, SOURCE)
+    for c in clients.values():
+        existing = patients.find_patient_by_external(db, tenant.id, SOURCE, c.key)
+        # No consent column: the tick box decides for new clients; known clients keep what they had.
+        sms = c.sms if c.sms is not None else (consent or bool(existing and existing.sms_opt_in))
+        mail = c.email_ok if c.email_ok is not None else (consent or bool(existing and existing.email_opt_in))
+        norm.apply_one(CanonicalEvent.upsert(GuestDTO(
+            external_id=c.key, first_name=c.first[:100], last_name=c.last[:100], email=c.email or None,
+            phone=c.phone or None, sms_opt_in=sms, email_opt_in=mail)))
+    for v in visits:
+        norm.apply_one(CanonicalEvent.upsert(v))
+    patients.recompute_stats(db, tenant.id, now=now, patient_ids=norm.touched)
+
+    new_services = learn_services(db, tenant, services)
+    journeys = refresh_journeys(db, tenant, now)
+    stats = {"rows": len(table.rows), "clients": len(clients), "visits": len(visits), "skipped": len(skipped),
+             "services": len(services), "new_services": new_services, "journeys": journeys}
+    db.add(NurtureImport(tenant_id=tenant.id, filename=filename[:200], sheet=table.sheet[:200],
+                         signature=importer.header_signature(table.headers), mapping=mapping,
+                         options={"consent": consent, "date_order": order}, stats=stats, created_by=user_email))
+    audit.record(db, tenant.id, "nurture_import",
+                 f"Nurture import ({filename[:80]}): {len(clients)} clients, {len(visits)} visits, {len(skipped)} rows skipped"
+                 + (" · clients' consent to messages confirmed by staff" if consent else ""),
+                 status="sent", actor_type="user", actor_id=user_email, meta=stats)
+    return {"stats": stats, "skipped": skipped[:20]}
+
+
+# ---------------------------------------------------------------------------
+# Services and intervals
+# ---------------------------------------------------------------------------
+
+def learn_services(db: Session, tenant: Tenant, seen: dict[str, dict]) -> int:
+    """Add services we have not seen, with the AI's interval (or the rule's). Count visits for all. Returns new ones."""
+    existing = {s.key: s for s in db.scalars(select(NurtureService).where(NurtureService.tenant_id == tenant.id))}
+    new = []
+    for key, s in seen.items():
+        if key in existing:
+            existing[key].visits = (existing[key].visits or 0) + s["visits"]
+            if not existing[key].category and s.get("category"):
+                existing[key].category = s["category"]
+            continue
+        days, why = intervals.rule_interval(s["name"], s.get("category"))
+        row = NurtureService(tenant_id=tenant.id, key=key, name=s["name"], category=s.get("category"),
+                             family=intervals.family_for(s["name"], s.get("category")), interval_days=days,
+                             is_addon=intervals.is_addon(s["name"]), source="rule", reason=why, visits=s["visits"])
+        db.add(row)
+        new.append(row)
+    db.flush()
+    if new:
+        _apply_ai(new, tenant_lang(tenant))
+    return len(new)
+
+
+def _apply_ai(rows: list[NurtureService], lang: str) -> int:
+    advice = ai_agent.suggest_service_intervals([{"name": r.name, "category": r.category} for r in rows], lang)
+    if not advice:
+        return 0
+    by_name = {a["name"]: a for a in advice}
+    n = 0
+    for r in rows:
+        a = by_name.get(r.name)
+        if a is None or r.source == "staff":
+            continue
+        r.interval_days, r.is_addon, r.family = a["interval_days"], a["is_addon"], a["family"] or r.family
+        r.reason, r.source = a["reason"], "ai"
+        if r.is_addon:
+            r.interval_days = None
+        n += 1
+    return n
+
+
+def suggest_again(db: Session, tenant: Tenant, now: datetime | None = None) -> dict:
+    """Ask the AI again for every service staff did not change by hand."""
+    rows = list(db.scalars(select(NurtureService).where(NurtureService.tenant_id == tenant.id,
+                                                        NurtureService.source != "staff")))
+    n = _apply_ai(rows, tenant_lang(tenant))
+    db.flush()
+    refresh_journeys(db, tenant, now)
+    return {"updated": n, "ai": n > 0}
+
+
+def list_services(db: Session, tenant_id: uuid.UUID) -> list[dict]:
+    rows = db.scalars(select(NurtureService).where(NurtureService.tenant_id == tenant_id)
+                      .order_by(NurtureService.family, NurtureService.visits.desc()))
+    return [{"id": str(s.id), "name": s.name, "category": s.category, "family": s.family, "interval_days": s.interval_days,
+             "is_addon": s.is_addon, "enabled": s.enabled, "source": s.source, "reason": s.reason, "visits": s.visits}
+            for s in rows]
+
+
+def update_service(db: Session, tenant: Tenant, service_id: uuid.UUID, values: dict) -> dict:
+    s = db.get(NurtureService, service_id)
+    if s is None or s.tenant_id != tenant.id:
+        raise LookupError("service not found")
+    if "interval_days" in values:
+        v = values["interval_days"]
+        if v is not None and not (isinstance(v, int) and 1 <= v <= 730):
+            raise NurtureError("The interval must be between 1 and 730 days")
+        s.interval_days = v
+    if "family" in values:
+        fam = (values["family"] or "").strip()[:200]
+        if not fam:
+            raise NurtureError("The family needs a name")
+        s.family = fam
+    for k in ("is_addon", "enabled"):
+        if k in values and values[k] is not None:
+            setattr(s, k, bool(values[k]))
+    s.source = "staff"
+    db.flush()
+    refresh_journeys(db, tenant)
+    return next(x for x in list_services(db, tenant.id) if x["id"] == str(s.id))
+
+
+# ---------------------------------------------------------------------------
+# Journeys
+# ---------------------------------------------------------------------------
+
+def stage_for(today: date, last_visit: date, due_on: date, next_appt: date | None, cfg: dict, paused: bool = False) -> str:
+    if paused:
+        return "paused"
+    if (today - last_visit).days <= cfg["thanks_after_days"] + 2:  # the same window as the thank-you step
+        return "thanks"
+    if next_appt and next_appt >= today:
+        return "rebooked"
+    d = (today - due_on).days  # below zero: not due yet
+    if d < -cfg["reminder_days_before"]:
+        return "waiting"
+    if d < 0:
+        return "due_soon"
+    if d < cfg["followup_days_after"]:
+        return "due"
+    if d < cfg["lapse_days_after"]:
+        return "overdue"
+    return "lapsed"
+
+
+def next_step(today: date, last_visit: date, due_on: date, next_appt: date | None, steps: dict, cfg: dict,
+              paused: bool = False) -> str | None:
+    """The step to create today for this journey, or None."""
+    if paused:
+        return None
+    since = (today - last_visit).days
+    if cfg["thanks_enabled"] and "thanks" not in steps and cfg["thanks_after_days"] <= since <= cfg["thanks_after_days"] + 2:
+        return "thanks"
+    if next_appt and next_appt >= today:
+        return None  # booked: nothing to remind
+    d = (today - due_on).days
+    if d >= cfg["lapse_days_after"] or since < 2:
+        return None
+    last_step_day = max((date.fromisoformat(v["at"][:10]) for v in steps.values() if v.get("at")), default=None)
+    rested = last_step_day is None or (today - last_step_day).days >= 3  # never two messages within 3 days
+    if "reminder" not in steps:
+        return "reminder" if d >= -cfg["reminder_days_before"] and rested else None
+    if cfg["followup_enabled"] and "followup" not in steps:
+        return "followup" if d >= cfg["followup_days_after"] and rested else None
+    if cfg["call_enabled"] and "call" not in steps:
+        return "call" if d >= cfg["call_days_after"] and rested else None
+    return None
+
+
+def refresh_journeys(db: Session, tenant: Tenant, now: datetime | None = None) -> int:
+    """Rebuild where every client stands, from their visits. Keeps the steps of a cycle that is still running."""
+    now = now or datetime.now(timezone.utc)
+    tz = ZoneInfo(tenant.timezone or "UTC")
+    today = now.astimezone(tz).date()
+    cfg = workflow(tenant)
+    svc = {s.key: s for s in db.scalars(select(NurtureService).where(NurtureService.tenant_id == tenant.id))}
+    last: dict[tuple, tuple] = {}  # (patient, family) -> (start, service name, interval)
+    next_appt: dict[uuid.UUID, datetime] = {}
+    for a in db.scalars(select(patients.Appointment).where(patients.Appointment.tenant_id == tenant.id,
+                                                           patients.Appointment.status.in_(("closed", "booked")))):
+        if a.status == "booked" and a.start_at > now:
+            if a.patient_id not in next_appt or a.start_at < next_appt[a.patient_id]:
+                next_appt[a.patient_id] = a.start_at
+            continue
+        if a.status != "closed" or a.start_at > now:
+            continue
+        s = svc.get(importer.norm(a.service_name)[:200])
+        if s is None or not s.enabled or s.is_addon or not s.interval_days:
+            continue
+        k = (a.patient_id, s.family)
+        if k not in last or a.start_at > last[k][0]:
+            last[k] = (a.start_at, a.service_name, s.interval_days)
+    current = {(j.patient_id, j.family): j for j in db.scalars(
+        select(NurtureJourney).where(NurtureJourney.tenant_id == tenant.id))}
+    for k, j in current.items():
+        if k not in last:
+            db.delete(j)  # service switched off or turned into an add-on
+    for (pid, family), (start, service_name, interval) in last.items():
+        j = current.get((pid, family))
+        if j is None:
+            j = NurtureJourney(tenant_id=tenant.id, patient_id=pid, family=family, steps={}, paused=False)
+            db.add(j)
+        elif j.last_visit_at != start:
+            if j.last_visit_at and start > j.last_visit_at and j.steps:
+                j.rebooked_at = start  # the reminders worked, or the client came back on their own
+            j.steps = {}
+        j.service_name, j.last_visit_at, j.interval_days = service_name[:300], start, interval
+        visit_day = start.astimezone(tz).date()
+        j.due_on = visit_day + timedelta(days=interval)
+        j.next_appt_at = next_appt.get(pid)
+        nxt = j.next_appt_at.astimezone(tz).date() if j.next_appt_at else None
+        j.stage = stage_for(today, visit_day, j.due_on, nxt, cfg, j.paused)
+    db.flush()
+    return len(last)
+
+
+def set_paused(db: Session, tenant: Tenant, journey_id: uuid.UUID, paused: bool) -> None:
+    j = db.get(NurtureJourney, journey_id)
+    if j is None or j.tenant_id != tenant.id:
+        raise LookupError("journey not found")
+    j.paused = paused
+    db.flush()
+    refresh_journeys(db, tenant)
+
+
+# ---------------------------------------------------------------------------
+# Running the steps
+# ---------------------------------------------------------------------------
+
+def _context(step: str, j: NurtureJourney, today: date, tz: ZoneInfo) -> str:
+    visit = j.last_visit_at.astimezone(tz).date().isoformat()
+    late = (today - j.due_on).days
+    if step == "thanks":
+        return f"{j.service_name} · visited {visit} · next due {j.due_on.isoformat()}"
+    if step == "reminder":
+        return f"{j.family} · due {j.due_on.isoformat()} · every {j.interval_days} days"
+    if step == "call" and (j.steps.get("reminder") or {}).get("skipped"):
+        return f"{j.family} · due {j.due_on.isoformat()} · no consent for messages: call to rebook"
+    sent = (j.steps.get("reminder") or {}).get("at", "")[:10]
+    if step == "followup":
+        return f"{j.family} · overdue by {late} days · reminder sent {sent}"
+    return f"{j.family} · overdue by {late} days · no booking after 2 messages"
+
+
+def run_nurture(db: Session, tenant: Tenant, now: datetime | None = None, limit: int | None = None) -> list[uuid.UUID]:
+    """Bring the journeys up to date and create today's steps. Returns new action ids (caller commits, then asks
+    the AI for drafts). At most one step per client per run, and at most the daily limit."""
+    now = now or datetime.now(timezone.utc)
+    refresh_journeys(db, tenant, now)
+    cfg = workflow(tenant)
+    tz = ZoneInfo(tenant.timezone or "UTC")
+    today = now.astimezone(tz).date()
+    todo = []
+    for j in db.scalars(select(NurtureJourney).where(NurtureJourney.tenant_id == tenant.id,
+                                                     NurtureJourney.paused.is_(False))):
+        nxt = j.next_appt_at.astimezone(tz).date() if j.next_appt_at else None
+        step = next_step(today, j.last_visit_at.astimezone(tz).date(), j.due_on, nxt, j.steps or {}, cfg)
+        if step:
+            todo.append((list(STEP_KIND).index(step), j.due_on, step, j))
+    todo.sort(key=lambda x: (x[0], x[1]))
+    cap = limit or cfg["daily_limit"]
+    created: list[uuid.UUID] = []
+    done_patients: set[uuid.UUID] = set()
+    by_patient: dict[uuid.UUID, list[NurtureJourney]] = defaultdict(list)
+    for _o, _d, _s, j in todo:
+        by_patient[j.patient_id].append(j)
+    for _order, _due, step, j in todo:
+        if len(created) >= cap:
+            break
+        if j.patient_id in done_patients:
+            continue
+        patient = patients.get_patient(db, tenant.id, j.patient_id)
+        if patient is None:
+            continue
+        if step != "call" and actions.choose_channel(patient) == "call":
+            # No consent for texts or emails: no thank-you, and one call from the front desk instead of messages.
+            skip = {"at": now.isoformat(), "skipped": "no consent"}
+            if step == "thanks":
+                j.steps = {**(j.steps or {}), "thanks": skip}
+                continue
+            j.steps = {**{"reminder": skip, "followup": skip}, **(j.steps or {})}
+            step = "call"
+        badge, label, variant, priority = STEP_BADGE[step]
+        meta = {"step": step, "treatment": j.family, "service": j.service_name,
+                "last_visit": j.last_visit_at.astimezone(tz).date().isoformat(), "due_on": j.due_on.isoformat(),
+                "days_until_due": (j.due_on - today).days, "journey_id": str(j.id)}
+        a = actions.create_action(db, patient, STEP_KIND[step], source="nurture", priority=priority, badge_type=badge,
+                                  badge_label=label, variant=variant, context=_context(step, j, today, tz),
+                                  channel="call" if step == "call" else None, meta=meta)
+        if a is None:
+            continue  # an open card of this kind exists for this client
+        mark = {"action_id": str(a.id), "at": now.isoformat()}
+        j.steps = {**(j.steps or {}), step: mark}
+        if step == "thanks":  # one thank-you per visit, even when the visit had two families
+            visit_day = j.last_visit_at.astimezone(tz).date()
+            for other in by_patient[j.patient_id]:
+                if other is not j and other.last_visit_at.astimezone(tz).date() == visit_day:
+                    other.steps = {**(other.steps or {}), "thanks": mark}
+        created.append(a.id)
+        done_patients.add(j.patient_id)
+    db.flush()
+    if created:
+        audit.record(db, tenant.id, "nurture_run", f"Nurture: {len(created)} new steps for staff to approve",
+                     status="queued", meta={"created": len(created)})
+    return created
+
+
+# ---------------------------------------------------------------------------
+# Page data
+# ---------------------------------------------------------------------------
+
+STAGES = ("thanks", "due_soon", "due", "overdue", "waiting", "rebooked", "lapsed", "paused")
+
+
+def overview(db: Session, tenant: Tenant, stage: str | None = None, now: datetime | None = None) -> dict:
+    now = now or datetime.now(timezone.utc)
+    tz = ZoneInfo(tenant.timezone or "UTC")
+    today = now.astimezone(tz).date()
+    counts = dict(db.execute(select(NurtureJourney.stage, func.count()).where(NurtureJourney.tenant_id == tenant.id)
+                             .group_by(NurtureJourney.stage)).all())
+    q = select(NurtureJourney).where(NurtureJourney.tenant_id == tenant.id)
+    if stage == "action":
+        q = q.where(NurtureJourney.stage.in_(("thanks", "due_soon", "due", "overdue")))
+    elif stage:
+        q = q.where(NurtureJourney.stage == stage)
+    journeys = list(db.scalars(q.order_by(NurtureJourney.due_on).limit(500)))
+    people = patients.get_patients(db, tenant.id, list({j.patient_id for j in journeys}))
+    action_ids = [uuid.UUID(v["action_id"]) for j in journeys for v in (j.steps or {}).values() if v.get("action_id")]
+    acts = {a.id: a for a in db.scalars(select(actions.Action).where(actions.Action.id.in_(action_ids)))} if action_ids else {}
+    cfg = workflow(tenant)
+    rows = []
+    for j in journeys:
+        p = people.get(j.patient_id)
+        steps = []
+        for name in STEP_KIND:
+            s = (j.steps or {}).get(name)
+            a = acts.get(uuid.UUID(s["action_id"])) if s and s.get("action_id") else None
+            if s:
+                steps.append({"step": name, "at": s["at"][:10], "action_id": s.get("action_id"),
+                              "status": a.status if a else ("skipped" if s.get("skipped") else "unknown"),
+                              "channel": a.channel if a else None,
+                              "draft": (a.draft_body if a else None), "subject": (a.draft_subject if a else None)})
+        visit_day = j.last_visit_at.astimezone(tz).date()
+        nxt = j.next_appt_at.astimezone(tz).date() if j.next_appt_at else None
+        upcoming = next_step(today, visit_day, j.due_on, nxt, j.steps or {}, cfg, j.paused)
+        rows.append({
+            "id": str(j.id), "patient_id": str(j.patient_id), "name": p.full_name if p else "Patient",
+            "contact": {"sms": bool(p and p.phone and p.sms_opt_in and not p.sms_opted_out_at),
+                        "email": bool(p and p.email and p.email_opt_in), "phone": bool(p and p.phone)},
+            "family": j.family, "service": j.service_name, "last_visit": visit_day.isoformat(),
+            "interval_days": j.interval_days, "due_on": j.due_on.isoformat(), "days_until_due": (j.due_on - today).days,
+            "next_appt": nxt.isoformat() if nxt else None, "stage": j.stage, "paused": j.paused,
+            "steps": steps, "next_step": upcoming,
+        })
+    month_ago = now - timedelta(days=30)
+    rebooked_30 = db.scalar(select(func.count()).select_from(NurtureJourney).where(
+        NurtureJourney.tenant_id == tenant.id, NurtureJourney.rebooked_at >= month_ago)) or 0
+    waiting = db.scalar(select(func.count()).select_from(actions.Action).where(
+        actions.Action.tenant_id == tenant.id, actions.Action.kind.in_(tuple(STEP_KIND.values())),
+        actions.Action.status.in_(("pending_ai", "awaiting_approval")))) or 0
+    last_import = db.scalar(select(NurtureImport).where(NurtureImport.tenant_id == tenant.id)
+                            .order_by(NurtureImport.created_at.desc()).limit(1))
+    ready = sum(1 for r in rows if r["next_step"]) if stage in (None, "action") else None
+    return {
+        "metrics": {
+            "active": sum(v for k, v in counts.items() if k not in ("lapsed", "paused")),
+            "due_7d": counts.get("due_soon", 0), "overdue": counts.get("due", 0) + counts.get("overdue", 0),
+            "rebooked_30d": rebooked_30, "waiting_approval": waiting, "ready_today": ready,
+        },
+        "counts": {s: counts.get(s, 0) for s in STAGES},
+        "rows": rows, "workflow": cfg,
+        "last_import": {"filename": last_import.filename, "at": last_import.created_at.isoformat(),
+                        "stats": last_import.stats} if last_import else None,
+    }
+

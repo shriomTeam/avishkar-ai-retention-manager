@@ -12,6 +12,8 @@ ATTRIBUTION_DAYS = 14
 KIND_LABELS = {
     "reactivation": "Dormant reactivation", "recall": "Treatment-cycle recall",
     "package_expiry": "Package expiration recovery", "service_recovery": "Service recovery calls",
+    "nurture_thanks": "Nurture: thank-you", "nurture_reminder": "Nurture: treatment due",
+    "nurture_followup": "Nurture: follow-up", "nurture_call": "Nurture: rebooking call",
 }
 
 

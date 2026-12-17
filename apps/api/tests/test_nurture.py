@@ -1,0 +1,265 @@
+"""Nurture: reading any export (French Planity-style Excel, semicolon CSV), intervals, journeys and the steps."""
+
+import io
+from datetime import date, datetime, timezone
+
+import pytest
+from openpyxl import Workbook
+from sqlalchemy import select
+
+from app.modules import actions, ai_agent
+from app.modules.nurture import NurtureJourney, NurtureService, importer, intervals
+from app.modules.nurture import service as nurture
+from app.modules.patients import normalize_phone
+from app.modules.tenancy import merge_settings
+
+NOW = datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc)  # 10:00 in Paris
+
+HEADERS = ["Salon", "Date du RDV", "Heure du RDV", "Date de prise de RDV", "Heure de prise de RDV", "Nom du client",
+           "E-Mail", "Telephone", "Code postal", "Date anniversaire", "Genre", "Categorie prestation", "Nom prestation",
+           "Duree prestation en minutes", "Prix prestation", "Collaborateur", "Venu"]
+FACIAL_CAT = "Soins du Visage Coréen - KOREAN SKIN CARE"
+ROWS = [
+    # yesterday: a facial and an add-on -> one thank-you
+    ["Studio", "2026-12-16", "17:00", "2026-12-10", "10:00", "Alice MARTIN", "alice@example.com", "+33612345678", None,
+     "26-09-1998", "Femme", FACIAL_CAT, "Soin du Visage Coréen - Korean Skin Care - (45min)", "50", "130", "AMINA", "Oui"],
+    ["Studio", "2026-12-16", "17:50", "2026-12-16", "16:56", "Alice MARTIN", "alice@example.com", "+33612345678", None,
+     "26-09-1998", "Femme", FACIAL_CAT, "Option Luminothérapie LED - (15min)", "15", "30", "AMINA", "Oui"],
+    # facial on 25 Nov: due 23 Dec, in 6 days -> reminder
+    ["Studio", "2026-11-25", "11:00", "2026-11-20", "09:00", "Bruno Petit", "bruno@example.com", "06 11 22 33 44", None,
+     None, "Homme", FACIAL_CAT, "Soin du Visage Coréen - Korean Skin Care - (45min)", "50", "130", "SHAUNA", "Oui"],
+    # botox in August: long overdue -> reminder first
+    ["Studio", "2026-08-20", "10:00", "2026-08-01", "09:00", "Mme Chloé DURAND", "chloe@example.com", "+33698765432",
+     None, None, "Femme", "Injections", "Botox - front", "30", "300", "SHAUNA", ""],
+    # facial in November and a booking next week -> nothing to send
+    ["Studio", "2026-11-18", "12:00", "2026-11-10", "09:00", "Dina Roux", "dina@example.com", "+33600000001", None,
+     None, "Femme", FACIAL_CAT, "Soin du Visage Coréen - Korean Skin Care - (45min)", "50", "130", "AMINA", "Oui"],
+    ["Studio", "2026-12-21", "12:00", "2026-12-15", "09:00", "Dina Roux", "dina@example.com", "+33600000001", None,
+     None, "Femme", FACIAL_CAT, "Soin du Visage Coréen - Korean Skin Care - (45min)", "50", "130", "AMINA", ""],
+    # did not come -> no journey
+    ["Studio", "2026-11-25", "15:00", "2026-11-20", "09:00", "Eva Blanc", None, "+33600000002", None, None, "Femme",
+     FACIAL_CAT, "Soin du Visage Coréen - Korean Skin Care - (45min)", "50", "130", "AMINA", "Non"],
+    # no date -> skipped
+    ["Studio", None, None, None, None, "Fanny Noir", None, "+33600000003", None, None, "Femme", FACIAL_CAT,
+     "Soin du Visage Coréen - Korean Skin Care - (45min)", "50", "130", "AMINA", "Oui"],
+]
+
+
+def planity_xlsx(rows=ROWS) -> bytes:
+    wb = Workbook()
+    stats = wb.active
+    stats.title = "Statistiques prestations"
+    stats.append(["Total prestation", "Total prestations", "Pris en salon", "Total des RDV"])
+    stats.append(["Soin du Visage Coréen", "25", "4", "3250€"])
+    detail = wb.create_sheet("Détails RDV")
+    detail.append(HEADERS)
+    for r in rows:
+        detail.append(r)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+@pytest.fixture
+def paris(db, tenant):
+    tenant.timezone = "Europe/Paris"
+    merge_settings(db, tenant, {"language": "fr"})
+    return tenant
+
+
+# ---------- reading files (no database) ----------
+
+def test_finds_the_visit_sheet_and_maps_french_columns():
+    table, sheets = importer.find_table(importer.read_file(planity_xlsx(), "export.xlsx"))
+    assert table.sheet == "Détails RDV" and len(sheets) == 2
+    m = table.mapping
+    assert m["full_name"] == "Nom du client" and m["email"] == "E-Mail" and m["phone"] == "Telephone"
+    assert m["service"] == "Nom prestation" and m["category"] == "Categorie prestation"
+    assert m["visit_date"] == "Date du RDV" and m["visit_time"] == "Heure du RDV"
+    assert m["booked_date"] == "Date de prise de RDV" and m["status"] == "Venu"
+    assert m["price"] == "Prix prestation" and m["provider"] == "Collaborateur"
+    assert m["first_name"] is None and m["last_name"] is None  # "Date anniversaire" or "Code postal" never map
+    assert importer.missing_required(m) == []
+
+
+def test_semicolon_csv_with_day_first_dates_and_other_column_names():
+    csv = ("Prénom;Nom;Portable;Soin;Date;Statut\n"
+           "julie;Moreau;06 12 34 56 78;Peeling;03/11/2026;Venue\n"
+           "Marc;Dupont;0611111111;Peeling;25/11/2026;Annulé\n").encode("cp1252")
+    table, _ = importer.find_table(importer.read_file(csv, "clients.csv"))
+    m = table.mapping
+    assert (m["first_name"], m["last_name"], m["phone"], m["service"], m["visit_date"], m["status"]) == (
+        "Prénom", "Nom", "Portable", "Soin", "Date", "Statut")
+    assert importer.date_order(table.column("Date"), "en") == "dmy"  # 25/11 can only be day first
+    assert importer.parse_date("03/11/2026", "dmy")[0] == date(2026, 11, 3)
+
+
+def test_us_export_is_month_first():
+    csv = b"Client Name,Email,Service,Appointment Date\nAna Lee,ana@example.com,Botox,11/25/2026 09:45 AM\n"
+    table, _ = importer.find_table(importer.read_file(csv, "us.csv"))
+    assert importer.date_order(table.column(table.mapping["visit_date"]), "en") == "mdy"
+    d, t = importer.parse_date("11/25/2026 09:45 AM", "mdy")
+    assert d == date(2026, 11, 25) and t.hour == 9
+
+
+@pytest.mark.parametrize("raw,first,last", [
+    ("Tatiana NNOMO", "Tatiana", "NNOMO"), ("Elsa Mme Konan", "Elsa", "Konan"), ("Mme Sophie MARTIN", "Sophie", "MARTIN"),
+    ("DUPONT Marie", "Marie", "DUPONT"), ("Martin, Sophie", "Sophie", "Martin"), ("Cher", "Cher", ""),
+])
+def test_split_name(raw, first, last):
+    assert importer.split_name(raw) == (first, last)
+
+
+def test_values():
+    assert str(importer.parse_money("3250€")) == "3250"
+    assert str(importer.parse_money("1 260,50 €")) == "1260.50"
+    assert str(importer.parse_money("$1,260.50")) == "1260.50"
+    assert importer.visit_status("Non", NOW, NOW) == "no_show"
+    assert importer.visit_status("", datetime(2027, 1, 1, tzinfo=timezone.utc), NOW) == "booked"
+    assert importer.visit_status("Oui", datetime(2026, 1, 1, tzinfo=timezone.utc), NOW) == "closed"
+    assert normalize_phone("+33 6 12 34 56 78") == "+33612345678"
+    assert normalize_phone("06 12 34 56 78") == "+33612345678"
+    assert normalize_phone("+33 (0)6 12 34 56 78") == "+33612345678"
+    assert normalize_phone("(602) 555-1234") == "+16025551234"
+
+
+def test_masked_examples_for_the_ai():
+    table, _ = importer.find_table(importer.read_file(planity_xlsx(), "x.xlsx"))
+    prof = {c["header"]: c for c in importer.column_profile(table)}
+    assert "alice@example.com" not in str(prof["E-Mail"]) and "MARTIN" not in str(prof["Nom du client"])
+    assert prof["Nom prestation"]["examples"][0].startswith("Soin du Visage")
+
+
+def test_interval_rules():
+    assert intervals.rule_interval("Option Masque PDRN - (15min)")[0] is None
+    assert intervals.rule_interval("Botox - front")[0] == 90
+    assert intervals.rule_interval("Soin du Visage Coréen - Korean Skin Care - (45min)")[0] == 28
+    assert intervals.rule_interval("Ventre - (20min)", "Soin Minceur Corps INDIBA")[0] == 14
+    assert intervals.rule_interval("Soin intensive")[0] == intervals.DEFAULT_DAYS  # "iv" is not inside "intensive"
+    assert intervals.family_for("Ventre - (20min)", None) == "Ventre"
+    assert intervals.family_for("Ventre", "Soin Minceur Corps DEEP COLLAGEN BOOSTER avec la technologie Radio Fréquence "
+                                "INDIBA / Bilan et Diagnostic Minceur (offerts)") == "Soin Minceur Corps DEEP COLLAGEN BOOSTER"
+
+
+# ---------- the cycle (no database) ----------
+
+CFG = dict(nurture.DEFAULT_WORKFLOW)
+
+
+def test_steps_follow_the_cycle():
+    visit, due = date(2026, 11, 1), date(2026, 11, 29)
+    step = lambda today, steps: nurture.next_step(today, visit, due, None, steps, CFG)  # noqa: E731
+    assert step(date(2026, 11, 2), {}) == "thanks"
+    thanks = {"thanks": {"at": "2026-11-02"}}
+    assert step(date(2026, 11, 15), thanks) is None  # not due yet
+    assert step(date(2026, 11, 22), thanks) == "reminder"  # 7 days before
+    sent = {**thanks, "reminder": {"at": "2026-11-22"}}
+    assert step(date(2026, 12, 1), sent) is None
+    assert step(date(2026, 12, 6), sent) == "followup"  # 7 days after
+    sent["followup"] = {"at": "2026-12-06"}
+    assert step(date(2026, 12, 20), sent) == "call"  # 21 days after
+    sent["call"] = {"at": "2026-12-20"}
+    assert step(date(2027, 1, 5), sent) is None
+    # booked: no reminder
+    assert nurture.next_step(date(2026, 11, 22), visit, due, date(2026, 12, 1), thanks, CFG) is None
+    assert nurture.stage_for(date(2026, 11, 22), visit, due, date(2026, 12, 1), CFG) == "rebooked"
+    assert nurture.stage_for(date(2027, 3, 1), visit, due, None, CFG) == "lapsed"
+
+
+# ---------- import and run (database) ----------
+
+def _import(db, tenant, data=None, consent=True):
+    data = data or planity_xlsx()
+    prev = nurture.preview_file(db, tenant, data, "export.xlsx", use_ai=False)
+    return nurture.import_file(db, tenant, data, "export.xlsx", sheet=prev["sheet"], mapping=prev["mapping"],
+                               consent=consent, user_email="owner@example.com", now=NOW)
+
+
+def _journeys(db, tenant):
+    from app.modules.patients import Patient
+
+    rows = db.execute(select(Patient.first_name, NurtureJourney).join(Patient, Patient.id == NurtureJourney.patient_id)
+                      .where(NurtureJourney.tenant_id == tenant.id)).all()
+    return {name: j for name, j in rows}
+
+
+def test_import_learns_services_and_journeys(db, paris):
+    res = _import(db, paris)
+    assert res["stats"]["clients"] == 5 and res["stats"]["visits"] == 7 and res["stats"]["skipped"] == 1
+    svc = {s.name: s for s in db.scalars(select(NurtureService).where(NurtureService.tenant_id == paris.id))}
+    assert svc["Option Luminothérapie LED - (15min)"].is_addon and svc["Option Luminothérapie LED - (15min)"].interval_days is None
+    assert svc["Botox - front"].interval_days == 90
+    j = _journeys(db, paris)
+    assert set(j) == {"Alice", "Bruno", "Chloé", "Dina"}  # Eva did not come
+    assert j["Alice"].stage == "thanks" and j["Bruno"].stage == "due_soon" and j["Chloé"].stage == "overdue"
+    assert j["Dina"].stage == "rebooked" and j["Bruno"].due_on == date(2026, 12, 23)
+    assert j["Alice"].family == FACIAL_CAT
+
+
+def test_run_creates_one_step_per_client_and_is_idempotent(db, paris):
+    _import(db, paris)
+    ids = nurture.run_nurture(db, paris, now=NOW)
+    made = {a.kind: a for a in (actions.get_action(db, i) for i in ids)}
+    assert set(made) == {"nurture_thanks", "nurture_reminder"} and len(ids) == 3  # Alice; Bruno and Chloé
+    reminder = next(a for a in made.values() if a.kind == "nurture_reminder")
+    assert reminder.meta["treatment"] and reminder.meta["due_on"] and reminder.source == "nurture"
+    assert nurture.run_nurture(db, paris, now=NOW) == []  # same day again: nothing new
+
+
+def test_french_template_draft_for_a_reminder(db, paris):
+    _import(db, paris)
+    ids = nurture.run_nurture(db, paris, now=NOW)
+    a = next(a for a in (actions.get_action(db, i) for i in ids) if a.meta.get("due_on") == "2026-12-23")
+    assert ai_agent.analyze_action(db, a.id) == "fallback"  # AI is off in tests
+    assert "23 décembre" in a.draft_body and "Bruno" in a.draft_body
+    assert a.drafts["email"]["subject"]
+
+
+def test_a_new_visit_starts_a_new_cycle(db, paris):
+    _import(db, paris)
+    nurture.run_nurture(db, paris, now=NOW)
+    assert "reminder" in _journeys(db, paris)["Bruno"].steps
+    later = NOW.replace(day=28)
+    rebook = [["Studio", "2026-12-27", "11:00", None, None, "Bruno Petit", "bruno@example.com", "06 11 22 33 44", None,
+               None, "Homme", FACIAL_CAT, "Soin du Visage Coréen - Korean Skin Care - (45min)", "50", "130", "SHAUNA", "Oui"]]
+    data = planity_xlsx(rebook)
+    prev = nurture.preview_file(db, paris, data, "export.xlsx", use_ai=False)
+    assert prev["mapping_source"] == "saved"
+    nurture.import_file(db, paris, data, "export.xlsx", sheet=None, mapping=prev["mapping"], consent=True,
+                        user_email="o@example.com", now=later)
+    j = _journeys(db, paris)["Bruno"]
+    assert j.steps == {} and j.rebooked_at is not None and j.due_on == date(2027, 1, 24)
+
+
+def test_no_consent_means_one_call_instead_of_messages(db, paris):
+    _import(db, paris, consent=False)
+    ids = nurture.run_nurture(db, paris, now=NOW)
+    made = [actions.get_action(db, i) for i in ids]
+    assert {a.kind for a in made} == {"nurture_call"} and all(a.channel == "call" for a in made)
+    assert len(made) == 2  # Bruno and Chloé; Alice gets no thank-you
+    assert _journeys(db, paris)["Alice"].steps["thanks"]["skipped"] == "no consent"
+
+
+def test_staff_can_change_an_interval_and_the_workflow(db, paris):
+    _import(db, paris)
+    botox = db.scalar(select(NurtureService).where(NurtureService.tenant_id == paris.id, NurtureService.name == "Botox - front"))
+    row = nurture.update_service(db, paris, botox.id, {"interval_days": 120})
+    assert row["source"] == "staff" and _journeys(db, paris)["Chloé"].due_on == date(2026, 12, 18)
+    with pytest.raises(nurture.NurtureError):
+        nurture.save_workflow(db, paris, {"call_days_after": 3, "followup_days_after": 7})
+    assert nurture.save_workflow(db, paris, {"reminder_days_before": 14})["reminder_days_before"] == 14
+
+
+def test_overview(db, paris):
+    _import(db, paris)
+    nurture.run_nurture(db, paris, now=NOW)
+    page = nurture.overview(db, paris, now=NOW)
+    assert page["metrics"]["active"] == 4 and page["metrics"]["waiting_approval"] == 3
+    alice = next(r for r in page["rows"] if r["name"].startswith("Alice"))
+    assert alice["steps"][0]["step"] == "thanks" and alice["contact"]["sms"]
+
+
+def test_bad_mapping_is_refused(db, paris):
+    with pytest.raises(nurture.NurtureError, match="Service"):
+        nurture.import_file(db, paris, planity_xlsx(), "x.xlsx", sheet=None, mapping={"full_name": "Nom du client"},
+                            consent=False, user_email="o@example.com", now=NOW)

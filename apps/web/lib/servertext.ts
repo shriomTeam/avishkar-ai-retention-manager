@@ -8,6 +8,14 @@ const EXACT: Record<string, string> = {
   "Service recovery": "Rattrapage de service", "Follow up on reply": "Suivi d'une réponse", "Reply to patient": "Réponse au patient",
   "Review request": "Demande d'avis", "Membership pitch": "Proposition d'abonnement", "Text typed by staff": "SMS écrit par l'équipe",
   Text: "SMS", Email: "E-mail", Call: "Appel",
+  // nurture cards
+  "Thank you": "Merci", "Due soon": "Bientôt à renouveler", Overdue: "En retard",
+  "Thank-you message after the visit": "Message de remerciement après la visite", "Follow-up to rebook": "Relance pour reprendre rendez-vous",
+  "Reminder: treatment coming due": "Rappel : soin bientôt à renouveler",
+  "Thank-you after visit": "Remerciement après la visite", "Treatment due reminder": "Rappel de soin à renouveler",
+  "Rebooking follow-up": "Relance de prise de rendez-vous", "Rebooking call": "Appel de prise de rendez-vous",
+  "Nurture: thank-you": "Fidélisation : remerciement", "Nurture: treatment due": "Fidélisation : soin à renouveler",
+  "Nurture: follow-up": "Fidélisation : relance", "Nurture: rebooking call": "Fidélisation : appel",
   "Draft to approve": "Brouillon à approuver", "Needs a person": "Besoin d'une personne", "Patient wrote": "Le patient a écrit",
   "AI replied": "L'IA a répondu", Sent: "Envoyé", Patient: "Patient", "Automatic reply": "Réponse automatique",
   "AI reply (auto-reply)": "Réponse de l'IA (réponse automatique)", Message: "Message",
@@ -50,6 +58,9 @@ const MISSING: [string, string][] = [
   ["invoice id", "numéro de facture"], ["sale date", "date de vente"], ["amount", "montant"],
 ];
 
+const D = String.raw`(\d{4})-(\d{2})-(\d{2})`;
+const frDate = (m: RegExpMatchArray, i: number) => `${m[i + 2]}/${m[i + 1]}/${m[i]}`;
+
 const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
   // Bulk email messages
   [/^The subject is empty\.?$/, () => "L'objet est vide"],
@@ -75,6 +86,12 @@ const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^No column found for: (.+)\. Columns in the file: (.*)$/, (m) =>
     `Colonne introuvable : ${MISSING.reduce((s, [en, fr]) => s.replace(en, fr), m[1])}. Colonnes du fichier : ${m[2]}`],
   [/^file has more than ([\d,]+) rows; split it$/, (m) => `Le fichier compte plus de ${m[1].replace(/,/g, " ")} lignes ; divisez-le`],
+  // nurture card context lines
+  [new RegExp(`^(.+) · visited ${D} · next due ${D}$`), (m) => `${m[1]} · visite le ${frDate(m, 2)} · prochaine séance conseillée le ${frDate(m, 5)}`],
+  [new RegExp(`^(.+) · due ${D} · every (\\d+) days$`), (m) => `${m[1]} · à renouveler le ${frDate(m, 2)} · tous les ${m[5]} jours`],
+  [new RegExp(`^(.+) · due ${D} · no consent for messages: call to rebook$`), (m) => `${m[1]} · à renouveler le ${frDate(m, 2)} · pas de consentement aux messages : appeler pour reprendre rendez-vous`],
+  [new RegExp(`^(.+) · overdue by (\\d+) days · reminder sent ${D}$`), (m) => `${m[1]} · ${m[2]} jours de retard · rappel envoyé le ${frDate(m, 3)}`],
+  [/^(.+) · overdue by (\d+) days · no booking after 2 messages$/, (m) => `${m[1]} · ${m[2]} jours de retard · pas de réservation après 2 messages`],
   [/^(\d+) patients? needs? you today$/, (m) => `${m[1]} ${plural(+m[1], "patient a", "patients ont")} besoin de vous aujourd'hui`],
   [/^(.+), (\d+) (\w+) · (\d+) contacted · (\d+) completed yesterday · \$([\d,]+) recovered this week$/,
     (m) => `${DAYS[m[1]] ?? m[1]} ${m[2]} ${FULL_MONTHS[m[3]] ?? m[3]} · ${m[4]} ${plural(+m[4], "contacté", "contactés")} · ${m[5]} terminés hier · ${money(m[6])} récupérés cette semaine`],

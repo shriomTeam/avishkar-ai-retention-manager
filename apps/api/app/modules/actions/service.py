@@ -20,6 +20,8 @@ KIND_LABELS = {
     "reply_followup": "Follow up on reply", "reply": "Reply to patient",
     "review_request": "Review request", "membership_upsell": "Membership pitch",
     "outreach": "Reach out", "bulk_email": "Campaign",
+    "nurture_thanks": "Thank-you after visit", "nurture_reminder": "Treatment due reminder",
+    "nurture_followup": "Rebooking follow-up", "nurture_call": "Rebooking call",
 }
 
 # The Today list. "outreach" cards come from the one Value + Timing + Urgency score. The three older kinds
@@ -59,7 +61,8 @@ def choose_channel(p: Patient) -> str:
 def create_action(db: Session, patient: Patient, kind: str, *, source: str = "rules", priority: int = 0,
                   badge_type: str | None = None, badge_label: str | None = None, context: str = "",
                   variant: str = "standard", channel: str | None = None, cooldown_days: int | None = None,
-                  score: int | None = None, reason: str = "", listed_on: date | None = None) -> Action | None:
+                  score: int | None = None, reason: str = "", listed_on: date | None = None,
+                  meta: dict | None = None) -> Action | None:
     """Create one action. Returns None when an open or recent action of the same kind already exists."""
     cooldown = get_settings().action_cooldown_days if cooldown_days is None else cooldown_days
     if source == "rules":
@@ -73,7 +76,7 @@ def create_action(db: Session, patient: Patient, kind: str, *, source: str = "ru
     a = Action(tenant_id=patient.tenant_id, patient_id=patient.id, kind=kind, source=source, variant=variant,
                badge_type=badge_type, badge_label=badge_label, channel=channel or choose_channel(patient),
                priority=priority, context=context, action_text=KIND_LABELS.get(kind, kind),
-               score=score, reason=reason, listed_on=listed_on)
+               score=score, reason=reason, listed_on=listed_on, meta=meta or {})
     try:
         with db.begin_nested():
             db.add(a)
@@ -169,7 +172,7 @@ def _linked_copy(db: Session, a: Action, channel: str, user_email: str, *, appro
                context=a.context, action_text=f"{KIND_LABELS.get(a.kind, a.kind)} by {CHANNEL_NAMES[channel]}",
                drafts=a.drafts, channels=[channel], sentiment=a.sentiment, ai_model=a.ai_model,
                ai_fallback=a.ai_fallback, status="awaiting_approval", score=a.score, reason=a.reason,
-               listed_on=a.listed_on)
+               listed_on=a.listed_on, meta=a.meta or {})
     use_draft(c, channel)
     try:
         with db.begin_nested():
