@@ -27,6 +27,11 @@ const EXACT: Record<string, string> = {
   "Add your clinic's postal address in Settings > Connections > Email first (required by anti-spam law)":
     "Ajoutez d'abord l'adresse postale de votre clinique dans Réglages > Connexions > E-mail (exigé par la loi contre le spam)",
   Demo: "Démo", "This week": "Cette semaine", Unattributed: "Non attribué", "—": "—",
+  "The file has no data rows": "Le fichier ne contient aucune ligne de données", "The file is empty": "Le fichier est vide",
+  "File is larger than 20 MB; split it": "Le fichier dépasse 20 Mo ; divisez-le",
+  "This looks like an old Excel (.xls) file. Save it as .xlsx or CSV and try again.": "Ce fichier semble être un ancien fichier Excel (.xls). Enregistrez-le en .xlsx ou en CSV, puis réessayez.",
+  "The file is not a valid Excel (.xlsx) file": "Ce n'est pas un fichier Excel (.xlsx) valide", "The Excel file is too large": "Le fichier Excel est trop volumineux",
+  "No sheet found in the Excel file": "Aucune feuille trouvée dans le fichier Excel",
   Clients: "Clients", Appointments: "Rendez-vous", "Sales / invoices": "Ventes / factures",
   Visit: "Visite", "Last visit": "Dernière visite", Staff: "Équipe", Owner: "Propriétaire",
   sent: "envoyé", queued: "en attente", escalated: "escaladé", replied: "répondu", done: "terminé",
@@ -39,7 +44,21 @@ const EXACT: Record<string, string> = {
 
 const plural = (n: number, one: string, many: string) => (n < 2 ? one : many);
 
+// What a file is missing, as the API names it (see REQUIRED in connectors/csv_ingest.py).
+const MISSING: [string, string][] = [
+  ["client (id, email or phone)", "client (identifiant, e-mail ou téléphone)"], ["start date", "date de début"],
+  ["invoice id", "numéro de facture"], ["sale date", "date de vente"], ["amount", "montant"],
+];
+
 const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
+  // CSV and Excel import messages. These come before the generic "a; b" rule below.
+  [/^row (\d+): needs a client \(id, email or phone\) and a start date$/, (m) => `ligne ${m[1]} : un client (identifiant, e-mail ou téléphone) et une date de début sont requis`],
+  [/^row (\d+): no id, email or phone$/, (m) => `ligne ${m[1]} : ni identifiant, ni e-mail, ni téléphone`],
+  [/^row (\d+): needs an invoice id, a date and an amount$/, (m) => `ligne ${m[1]} : un numéro de facture, une date et un montant sont requis`],
+  [/^row (\d+): date not understood \((.*)\)$/, (m) => `ligne ${m[1]} : date non reconnue (${m[2]})`],
+  [/^No column found for: (.+)\. Columns in the file: (.*)$/, (m) =>
+    `Colonne introuvable : ${MISSING.reduce((s, [en, fr]) => s.replace(en, fr), m[1])}. Colonnes du fichier : ${m[2]}`],
+  [/^file has more than ([\d,]+) rows; split it$/, (m) => `Le fichier compte plus de ${m[1].replace(/,/g, " ")} lignes ; divisez-le`],
   [/^(\d+) patients? needs? you today$/, (m) => `${m[1]} ${plural(+m[1], "patient a", "patients ont")} besoin de vous aujourd'hui`],
   [/^(.+), (\d+) (\w+) · (\d+) waiting for approval · (\d+) completed yesterday · \$([\d,]+) recovered this week$/,
     (m) => `${DAYS[m[1]] ?? m[1]} ${m[2]} ${FULL_MONTHS[m[3]] ?? m[3]} · ${m[4]} en attente d'approbation · ${m[5]} terminés hier · ${money(m[6])} récupérés cette semaine`],

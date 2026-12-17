@@ -1,15 +1,20 @@
 """The CsvIngestor pipe: turn an export file into canonical events.
 
-One generic ingestor understands common column names for clients, appointments and sales. A platform preset
-(e.g. Zenoti) only adds its own column names and status words. Headers are matched loosely: case, spaces and
-punctuation are ignored, so "Guest ID", "guest_id" and "GuestId" are the same column.
+One generic ingestor understands common column names for clients, appointments and sales, in English and French.
+A platform preset (e.g. Zenoti) only adds its own column names and status words. Headers are matched loosely: case,
+accents, spaces and punctuation are ignored, so "Guest ID", "guest_id" and "GuestId" are the same column, and so
+are "Téléphone" and "telephone".
+
+The file may be a CSV (comma, semicolon or tab; UTF-8 or Windows-1252) or an Excel .xlsx workbook, even when it was
+renamed to .csv. French exports are understood: day-first dates (25/12/2026), comma decimals (130,50), separate
+date and time columns, and Oui/Non for "came to the appointment".
 """
 
 import csv
 import hashlib
 import io
 import re
-from collections.abc import Iterator
+import unicodedata
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
@@ -21,54 +26,115 @@ from app.modules.connectors.base import (
     SaleDTO,
     SaleLineDTO,
 )
+from app.modules.connectors.xlsx_ingest import best_sheet
+from app.modules.patients import normalize_phone
 
 MAX_ROWS = 50_000
 _NORM = re.compile(r"[^a-z0-9]")
+_OLE_MAGIC = b"\xd0\xcf\x11\xe0"  # an old Excel .xls file
 
 
 def norm(header: str) -> str:
-    return _NORM.sub("", (header or "").lower())
+    """Lowercase, no accents, letters and digits only."""
+    text = unicodedata.normalize("NFKD", header or "").lower()
+    return _NORM.sub("", "".join(ch for ch in text if not unicodedata.combining(ch)))
 
 
-def read_csv(data: bytes) -> Iterator[dict[str, str]]:
-    """Decode (UTF-8 with BOM, or Latin-1) and yield rows keyed by normalized header."""
+class Table(list):
+    """Rows keyed by normalized header, plus the headers as written in the file (for error messages)."""
+
+    headers: list[str]
+
+    def __init__(self, rows=(), headers=()):
+        super().__init__(rows)
+        self.headers = list(headers)
+
+
+def _decode(data: bytes) -> str:
     try:
-        text = data.decode("utf-8-sig")
+        return data.decode("utf-8-sig")
     except UnicodeDecodeError:
-        text = data.decode("latin-1")
-    reader = csv.DictReader(io.StringIO(text))
+        try:
+            return data.decode("cp1252")  # what French Excel writes
+        except UnicodeDecodeError:
+            return data.decode("latin-1")
+
+
+def read_csv(data: bytes) -> Table:
+    """Read an uploaded file: .xlsx (even if named .csv) or CSV. Returns rows keyed by normalized header."""
+    if data[:4] == b"PK\x03\x04":
+        grid = best_sheet(data, lambda header: sum(1 for h in header if norm(h) in known_headers()), MAX_ROWS)
+        if not grid:
+            raise ValueError("The file has no data rows")
+        headers = [h.strip() for h in grid[0]]
+        rows = [{norm(h): (r[i] if i < len(r) else "") for i, h in enumerate(headers) if h} for r in grid[1:]]
+        return Table(rows, [h for h in headers if h])
+    if data[:4] == _OLE_MAGIC:
+        raise ValueError("This looks like an old Excel (.xls) file. Save it as .xlsx or CSV and try again.")
+    text = _decode(data)
+    first = next((ln for ln in text.splitlines() if ln.strip()), "")
+    delimiter = max((",", ";", "\t"), key=first.count) if any(d in first for d in ",;\t") else ","
+    reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
+    rows: list[dict[str, str]] = []
     for i, row in enumerate(reader):
         if i >= MAX_ROWS:
             raise ValueError(f"file has more than {MAX_ROWS:,} rows; split it")
-        yield {norm(k): (v or "").strip() for k, v in row.items() if k}
+        rows.append({norm(k): (v or "").strip() for k, v in row.items() if k})
+    return Table(rows, [h.strip() for h in (reader.fieldnames or []) if h])
 
 
 GENERIC_COLUMNS: dict[str, tuple[str, ...]] = {
-    # clients
-    "client_id": ("guestid", "clientid", "patientid", "customerid", "id"),
-    "first_name": ("firstname", "first", "givenname"),
-    "last_name": ("lastname", "last", "surname", "familyname"),
-    "full_name": ("name", "guestname", "clientname", "patientname", "customername", "fullname"),
-    "email": ("email", "emailaddress", "guestemail", "clientemail"),
-    "phone": ("mobile", "mobilephone", "mobilenumber", "cell", "cellphone", "phone", "phonenumber"),
-    "sms_opt_in": ("smsoptin", "receivemarketingsms", "marketingsms", "textoptin", "smsconsent"),
-    "email_opt_in": ("emailoptin", "receivemarketingemail", "marketingemail", "emailconsent"),
+    # clients (English, then French)
+    "client_id": ("guestid", "clientid", "patientid", "customerid", "id",
+                  "identifiant", "identifiantclient", "idclient", "numeroclient", "numerodeclient", "codeclient",
+                  "referenceclient", "refclient", "nclient", "ndeclient"),
+    "first_name": ("firstname", "first", "givenname", "prenom", "prenomduclient"),
+    "last_name": ("lastname", "last", "surname", "familyname", "nomdefamille", "nom"),
+    "full_name": ("name", "guestname", "clientname", "patientname", "customername", "fullname",
+                  "nomduclient", "nomcomplet", "client", "cliente", "patient", "patiente", "nometprenom", "nomprenom",
+                  "prenomnom"),
+    "email": ("email", "emailaddress", "guestemail", "clientemail", "courriel", "mail", "adresseemail", "adressemail",
+              "emailduclient"),
+    "phone": ("mobile", "mobilephone", "mobilenumber", "cell", "cellphone", "phone", "phonenumber",
+              "telephone", "tel", "telmobile", "telephonemobile", "portable", "telephoneportable", "gsm",
+              "numerodetelephone", "numerodeportable"),
+    "sms_opt_in": ("smsoptin", "receivemarketingsms", "marketingsms", "textoptin", "smsconsent",
+                   "consentementsms", "acceptesms", "accepterecevoirsms", "recevoirsms", "smsautorise", "optinsms"),
+    "email_opt_in": ("emailoptin", "receivemarketingemail", "marketingemail", "emailconsent",
+                     "consentementemail", "consentementmail", "acceptemail", "recevoiremail", "emailautorise",
+                     "optinemail"),
     # appointments
-    "appointment_id": ("appointmentid", "bookingid", "visitid"),
-    "service": ("service", "servicename", "treatment", "treatmentname", "procedure"),
-    "provider": ("provider", "providername", "therapist", "therapistname", "staff", "staffname", "employee"),
-    "start": ("starttime", "start", "appointmentdate", "appointmentdatetime", "date", "datetime", "visitdate"),
-    "booked_at": ("bookedon", "bookingdate", "createdon", "creationdate", "createdat"),
-    "status": ("status", "appointmentstatus"),
-    "price": ("price", "amount", "serviceprice", "total"),
+    "appointment_id": ("appointmentid", "bookingid", "visitid", "identifiantrdv", "idrdv", "numerordv",
+                       "numerorendezvous", "idrendezvous", "referencerdv", "nrdv", "nderdv"),
+    "service": ("service", "servicename", "treatment", "treatmentname", "procedure",
+                "nomprestation", "prestation", "soin", "acte", "nomdusoin", "nomduservice", "libelle"),
+    "provider": ("provider", "providername", "therapist", "therapistname", "staff", "staffname", "employee",
+                 "collaborateur", "collaboratrice", "praticien", "praticienne", "intervenant", "intervenante",
+                 "employe", "professionnel", "estheticienne"),
+    "start": ("starttime", "start", "appointmentdate", "appointmentdatetime", "date", "datetime", "visitdate",
+              "datedurdv", "datedurendezvous", "daterdv", "datederendezvous", "datedelaprestation", "datedevisite",
+              "datedebut", "debut"),
+    "start_time": ("heuredurdv", "heuredebut", "heuredudebut", "heurerdv", "heure", "heuredelaprestation"),
+    "booked_at": ("bookedon", "bookingdate", "createdon", "creationdate", "createdat",
+                  "datedeprisederdv", "datedereservation", "datedecreation", "creele", "datedeprise"),
+    "booked_time": ("heuredeprisederdv", "heuredereservation", "heuredecreation"),
+    "attended": ("venu", "venue", "present", "presente", "honore", "honoree", "attended", "showedup"),
+    "status": ("status", "appointmentstatus", "statut", "etat", "statutrdv", "statutdurdv"),
+    "price": ("price", "amount", "serviceprice", "total", "prixprestation", "prix", "tarif", "montant", "prixttc",
+              "montantttc", "prixdelaprestation"),
     # sales (one row per invoice line, or one per invoice)
-    "invoice_id": ("invoiceid", "invoiceno", "invoicenumber", "receiptno", "saleid", "transactionid"),
-    "sale_date": ("saledate", "invoicedate", "invoiceCloseddate", "closeddate", "date"),
-    "item_name": ("itemname", "item", "description", "productname", "servicename"),
-    "item_type": ("itemtype", "type", "category"),
-    "quantity": ("qty", "quantity"),
-    "line_total": ("salesinctax", "totalinctax", "linetotal", "amount", "total", "price"),
-    "sale_status": ("status", "invoicestatus"),
+    "invoice_id": ("invoiceid", "invoiceno", "invoicenumber", "receiptno", "saleid", "transactionid",
+                   "numerodefacture", "nofacture", "numerofacture", "facture", "idfacture", "numerodevente", "ticket",
+                   "nfacture", "ndefacture"),
+    "sale_date": ("saledate", "invoicedate", "invoiceCloseddate", "closeddate", "date",
+                  "datedefacture", "datefacture", "datedevente", "datedepaiement", "datedecloture"),
+    "item_name": ("itemname", "item", "description", "productname", "servicename",
+                  "article", "designation", "libelle", "produit", "prestation", "nomprestation"),
+    "item_type": ("itemtype", "type", "category", "typedarticle", "typedelement", "nature"),
+    "quantity": ("qty", "quantity", "quantite", "qte"),
+    "line_total": ("salesinctax", "totalinctax", "linetotal", "amount", "total", "price",
+                   "montant", "montantttc", "totalttc", "ventesttc", "prix"),
+    "sale_status": ("status", "invoicestatus", "statut", "statutfacture", "etatfacture"),
 }
 
 STATUS_WORDS = {
@@ -77,11 +143,43 @@ STATUS_WORDS = {
     "cancelled": "cancelled", "canceled": "cancelled", "deleted": "cancelled",
     "booked": "booked", "new": "booked", "confirmed": "booked", "checkin": "booked", "checkedin": "booked",
     "open": "booked", "scheduled": "booked",
+    # French
+    "termine": "closed", "terminee": "closed", "effectue": "closed", "effectuee": "closed", "honore": "closed",
+    "honoree": "closed", "venu": "closed", "venue": "closed", "paye": "closed", "payee": "closed", "ferme": "closed",
+    "encaisse": "closed",
+    "absent": "no_show", "absente": "no_show", "absence": "no_show", "nonvenu": "no_show", "nonvenue": "no_show",
+    "nonhonore": "no_show", "manque": "no_show", "pasvenu": "no_show", "pasvenue": "no_show",
+    "annule": "cancelled", "annulee": "cancelled", "supprime": "cancelled", "supprimee": "cancelled",
+    "reserve": "booked", "reservee": "booked", "confirme": "booked", "confirmee": "booked", "prevu": "booked",
+    "prevue": "booked", "avenir": "booked", "planifie": "booked", "planifiee": "booked", "enattente": "booked",
+    "ouvert": "booked", "ouverte": "booked",
+}
+# "Venu" columns hold yes or no: did the client come?
+ATTENDED_YES = {"1", "true", "yes", "y", "oui", "o", "vrai", "x", "venu", "venue", "present", "presente"}
+ATTENDED_NO = {"0", "false", "no", "n", "non", "faux", "absent", "absente", "noshow", "nonvenu", "nonvenue"}
+
+ISO_FORMATS = ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d")
+MONTH_FIRST = ("%m/%d/%Y %I:%M %p", "%m/%d/%Y %I:%M:%S %p", "%m/%d/%Y %H:%M", "%m/%d/%Y", "%m/%d/%y",
+               "%d-%b-%Y", "%d %b %Y")
+DAY_FIRST = ("%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d/%m/%Y %Hh%M", "%d/%m/%Y", "%d/%m/%y", "%d-%m-%Y %H:%M:%S",
+             "%d-%m-%Y %H:%M", "%d-%m-%Y", "%d.%m.%Y %H:%M", "%d.%m.%Y", "%d.%m.%y")
+DAY_FIRST_ZONES = ("Europe/", "Africa/", "Asia/", "Australia/", "Indian/", "America/Guadeloupe", "America/Martinique",
+                   "America/Cayenne", "Pacific/Noumea", "Pacific/Tahiti")
+TRUE_WORDS = {"1", "true", "yes", "y", "optedin", "optin", "subscribed", "oui", "o", "vrai", "x", "accepte",
+              "consenti", "abonne"}
+_DATE_PARTS = re.compile(r"^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2,4})")
+
+# What a file must contain, as (name shown in the error, columns of which at least one must exist).
+REQUIRED = {
+    "client": [("client (id, email or phone)", ("client_id", "email", "phone"))],
+    "appointment": [("start date", ("start",)), ("client (id, email or phone)", ("client_id", "email", "phone"))],
+    "sale": [("invoice id", ("invoice_id",)), ("sale date", ("sale_date",)), ("amount", ("line_total",))],
 }
 
-DATE_FORMATS = ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d", "%m/%d/%Y %I:%M %p",
-                "%m/%d/%Y %I:%M:%S %p", "%m/%d/%Y %H:%M", "%m/%d/%Y", "%m/%d/%y", "%d-%b-%Y", "%d %b %Y")
-TRUE_WORDS = {"1", "true", "yes", "y", "optedin", "opt-in", "subscribed"}
+
+def known_headers() -> set[str]:
+    """Every column name we understand (any kind of file). Used to pick the right sheet of a workbook."""
+    return {norm(alias) for aliases in GENERIC_COLUMNS.values() for alias in aliases}
 
 
 class GenericCsvIngestor:
@@ -97,18 +195,22 @@ class GenericCsvIngestor:
             self.tz = ZoneInfo("UTC")
         self.columns = {k: tuple(self.extra_columns.get(k, ())) + v for k, v in GENERIC_COLUMNS.items()}
         self.status_words = {**STATUS_WORDS, **self.extra_status}
+        # 03/04/2026 is 3 April in France and 4 March in the US. A clinic's time zone is the first hint; the file
+        # itself (a date such as 25/12/2026) overrules it in parse().
+        self.dayfirst = (timezone_name or "").startswith(DAY_FIRST_ZONES)
 
     # ----- CsvIngestor contract -----
 
-    def parse(self, entity: str, rows: Iterator[dict[str, str]]) -> Iterator[CanonicalEvent | str]:
-        if entity == "client":
-            yield from self._clients(rows)
-        elif entity == "appointment":
-            yield from self._appointments(rows)
-        elif entity == "sale":
-            yield from self._sales(rows)
-        else:
+    def parse(self, entity: str, rows):
+        if entity not in REQUIRED:
             raise ValueError(f"{self.provider} CSV does not support {entity}")
+        headers = getattr(rows, "headers", None)
+        rows = list(rows)
+        if not rows:
+            raise ValueError("The file has no data rows")
+        self._check_columns(entity, rows[0], headers)
+        self._sniff_dates(rows)
+        yield from {"client": self._clients, "appointment": self._appointments, "sale": self._sales}[entity](rows)
 
     # ----- helpers -----
 
@@ -119,13 +221,40 @@ class GenericCsvIngestor:
                 return v
         return ""
 
+    def has_col(self, row: dict[str, str], key: str) -> bool:
+        """The file has this column (even if this row leaves it blank)."""
+        return any(norm(alias) in row for alias in self.columns.get(key, ()))
+
+    def _check_columns(self, entity: str, first: dict[str, str], headers: list[str] | None) -> None:
+        missing = [label for label, keys in REQUIRED[entity] if not any(self.has_col(first, k) for k in keys)]
+        if missing:
+            found = ", ".join(h[:40] for h in (headers or list(first))[:15])
+            raise ValueError(f"No column found for: {'; '.join(missing)}. Columns in the file: {found}")
+
+    def _sniff_dates(self, rows) -> None:
+        """A date like 25/12/2026 (day over 12) or 12/25/2026 (month over 12) settles the order for the whole file."""
+        for row in rows[:2000]:
+            for key in ("start", "booked_at", "sale_date"):
+                m = _DATE_PARTS.match(self.col(row, key))
+                if not m:
+                    continue
+                a, b = int(m.group(1)), int(m.group(2))
+                if a > 12:
+                    self.dayfirst = True
+                    return
+                if b > 12:
+                    self.dayfirst = False
+                    return
+
     def client_key(self, row: dict[str, str]) -> str | None:
         """Stable client id: the id column, else a hash of email or phone (so files can be joined)."""
         cid = self.col(row, "client_id")
         if cid:
             return cid
-        email, phone = self.col(row, "email").lower(), re.sub(r"\D", "", self.col(row, "phone"))[-10:]
-        basis = email or phone
+        email = self.col(row, "email").lower()
+        raw_phone = self.col(row, "phone")
+        phone = normalize_phone(raw_phone) or raw_phone
+        basis = email or re.sub(r"\D", "", phone)[-10:]
         return "h:" + hashlib.sha256(basis.encode()).hexdigest()[:24] if basis else None
 
     def parse_dt(self, value: str) -> datetime | None:
@@ -136,7 +265,8 @@ class GenericCsvIngestor:
             d = datetime.fromisoformat(v)
         except ValueError:
             d = None
-            for fmt in DATE_FORMATS:
+            order = DAY_FIRST + MONTH_FIRST if self.dayfirst else MONTH_FIRST + DAY_FIRST
+            for fmt in ISO_FORMATS + order:
                 try:
                     d = datetime.strptime(value.strip(), fmt)
                     break
@@ -148,11 +278,25 @@ class GenericCsvIngestor:
             d = d.replace(tzinfo=self.tz)  # exports use the clinic's local time
         return d.astimezone(timezone.utc)
 
+    def when(self, row: dict[str, str], date_key: str, time_key: str) -> tuple[str, datetime | None]:
+        """A date, joined with a separate time column when the file has one (French exports do)."""
+        raw = self.col(row, date_key)
+        t = self.col(row, time_key)
+        if raw and t and ":" not in raw:
+            raw = f"{raw} {t}"
+        return raw, self.parse_dt(raw)
+
     @staticmethod
     def parse_money(value: str) -> Decimal | None:
-        v = (value or "").replace("$", "").replace(",", "").strip()
-        neg = v.startswith("(") and v.endswith(")")
-        v = v.strip("()")
+        """Understands 1,234.50  1.234,50  130,50  3 250 €  $450  (12.00)."""
+        v = re.sub(r"[^\d,.\-()]", "", value or "")  # drops currency signs, letters, spaces (also non-breaking)
+        neg = (v.startswith("(") and v.endswith(")")) or v.startswith("-")
+        v = v.strip("()-")
+        if "," in v and "." in v:
+            decimal = "," if v.rfind(",") > v.rfind(".") else "."
+            v = v.replace("." if decimal == "," else ",", "").replace(decimal, ".")
+        elif "," in v:
+            v = v.replace(",", ".") if re.search(r",\d{1,2}$", v) else v.replace(",", "")
         if not v:
             return None
         try:
@@ -163,34 +307,58 @@ class GenericCsvIngestor:
 
     @staticmethod
     def parse_bool(value: str) -> bool:
-        return (value or "").strip().lower() in TRUE_WORDS
+        return norm(value) in TRUE_WORDS
 
     def map_status(self, value: str) -> str:
         return self.status_words.get(norm(value), "other") if value else "closed"
 
+    def appointment_status(self, row: dict[str, str], start: datetime) -> str:
+        """Closed, no-show, booked... from a status column, or from a yes/no 'came' column (Venu)."""
+        raw = self.col(row, "status")
+        if raw:
+            return self.map_status(raw)
+        future = start > datetime.now(timezone.utc)
+        if self.has_col(row, "attended"):
+            word = norm(self.col(row, "attended"))
+            if word in ATTENDED_YES:
+                return "closed"
+            if word in ATTENDED_NO:
+                return "no_show"
+            return "booked" if future else "other"  # blank: not marked yet, so not counted as a visit
+        return "booked" if future else "closed"  # no status column at all: an export of past visits
+
+    def guest_from_row(self, row: dict[str, str], key: str) -> GuestDTO:
+        first, last = self.col(row, "first_name"), self.col(row, "last_name")
+        if not (first or last):
+            first, _, last = self.col(row, "full_name").partition(" ")
+        return GuestDTO(
+            external_id=key, first_name=first.strip(), last_name=last.strip(),
+            email=self.col(row, "email") or None, phone=self.col(row, "phone") or None,
+            sms_opt_in=self.parse_bool(self.col(row, "sms_opt_in")),
+            email_opt_in=self.parse_bool(self.col(row, "email_opt_in")),
+        )
+
     # ----- entities -----
 
     def _clients(self, rows):
+        seen: set[str] = set()
         for i, row in enumerate(rows, start=2):  # row 1 is the header
             key = self.client_key(row)
-            first, last = self.col(row, "first_name"), self.col(row, "last_name")
-            if not (first or last):
-                full = self.col(row, "full_name")
-                first, _, last = full.partition(" ")
             if not key:
                 yield f"row {i}: no id, email or phone"
                 continue
-            yield CanonicalEvent.upsert(GuestDTO(
-                external_id=key, first_name=first.strip(), last_name=last.strip(),
-                email=self.col(row, "email") or None, phone=self.col(row, "phone") or None,
-                sms_opt_in=self.parse_bool(self.col(row, "sms_opt_in")),
-                email_opt_in=self.parse_bool(self.col(row, "email_opt_in")),
-            ))
+            if key in seen:  # a visits file repeats the client on every row
+                continue
+            seen.add(key)
+            yield CanonicalEvent.upsert(self.guest_from_row(row, key))
 
     def _appointments(self, rows):
         for i, row in enumerate(rows, start=2):
             guest = self.client_key(row)
-            start = self.parse_dt(self.col(row, "start"))
+            raw_start, start = self.when(row, "start", "start_time")
+            if guest and raw_start and not start:
+                yield f"row {i}: date not understood ({raw_start[:30]})"
+                continue
             if not guest or not start:
                 yield f"row {i}: needs a client (id, email or phone) and a start date"
                 continue
@@ -200,10 +368,11 @@ class GenericCsvIngestor:
             yield CanonicalEvent.upsert(AppointmentDTO(
                 external_id=appt_id, guest_external_id=guest, service_name=service,
                 provider_name=self.col(row, "provider") or None, start_at=start,
-                booked_at=self.parse_dt(self.col(row, "booked_at")),
-                status=self.map_status(self.col(row, "status")),
+                booked_at=self.when(row, "booked_at", "booked_time")[1],
+                status=self.appointment_status(row, start),
                 price=self.parse_money(self.col(row, "price")),
                 invoice_external_id=self.col(row, "invoice_id") or None,
+                guest=self.guest_from_row(row, guest),  # lets one file create the clients it mentions
             ))
 
     def _sales(self, rows):
@@ -221,7 +390,8 @@ class GenericCsvIngestor:
                 status = norm(self.col(row, "sale_status")) or "closed"
                 sale = sales[inv] = SaleDTO(
                     external_id=inv, guest_external_id=self.client_key(row), sold_at=when, total=Decimal(0),
-                    status="refunded" if "refund" in status else ("open" if status == "open" else "closed"),
+                    status="refunded" if "refund" in status or "rembours" in status
+                    else ("open" if status in ("open", "ouvert", "ouverte") else "closed"),
                     number=inv)
             qty = self.parse_money(self.col(row, "quantity")) or Decimal(1)
             sale.lines.append(SaleLineDTO(name=self.col(row, "item_name") or "Item",

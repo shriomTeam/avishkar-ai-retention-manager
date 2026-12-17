@@ -69,14 +69,16 @@ class Normalizer:
         p = patients.upsert_patient(
             self.db, self.tenant_id, self.source, g.external_id,
             first_name=g.first_name, last_name=g.last_name, email=g.email,
-            phone=patients.normalize_us_phone(g.phone), sms_opt_in=g.sms_opt_in, email_opt_in=g.email_opt_in,
+            phone=patients.normalize_phone(g.phone), sms_opt_in=g.sms_opt_in, email_opt_in=g.email_opt_in,
         )
         self._patients[g.external_id] = p
         self.touched.add(p.id)
         self.stats["clients"] += 1
         return p
 
-    def patient_for(self, external_id: str | None):
+    def patient_for(self, external_id: str | None, fallback: GuestDTO | None = None):
+        """Find the patient. If missing, create it from `fallback` (client details found on the same row of
+        an appointment file) before falling back to an empty placeholder."""
         if not external_id:
             return None
         p = self._patients.get(external_id) or patients.find_patient_by_external(
@@ -85,6 +87,8 @@ class Normalizer:
             dto = self.resolve_client(external_id)
             if dto:
                 return self._client(dto)
+        if p is None and fallback is not None:
+            return self._client(fallback)
         if p is None:  # placeholder; a later client event or sync fills in the name and consent
             p = patients.upsert_patient(self.db, self.tenant_id, self.source, external_id)
             self.stats["placeholder_clients"] += 1
@@ -92,7 +96,7 @@ class Normalizer:
         return p
 
     def _appointment(self, a: AppointmentDTO):
-        p = self.patient_for(a.guest_external_id)
+        p = self.patient_for(a.guest_external_id, a.guest)
         patients.upsert_appointment(
             self.db, self.tenant_id, self.source, a.external_id, patient_id=p.id,
             service_name=a.service_name, provider_name=a.provider_name, start_at=a.start_at,

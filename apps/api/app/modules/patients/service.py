@@ -1,3 +1,4 @@
+import re
 import statistics
 import uuid
 from collections import Counter, defaultdict
@@ -51,6 +52,21 @@ def normalize_us_phone(raw: str | None) -> str | None:
     if len(digits) == 11 and digits.startswith("1"):
         digits = digits[1:]
     return f"+1{digits}" if len(digits) == 10 else None
+
+
+def normalize_phone(raw: str | None) -> str | None:
+    """E.164 for what we can be sure of: US 10-digit numbers, numbers written with + or 00 and a country code
+    (for example +33 7 50 19 92 97), and French local numbers (07 50 19 92 97). Anything else is None."""
+    if not raw:
+        return None
+    s = re.sub(r"\(0\)", "", str(raw).strip())  # "+33 (0)7 50 ..."
+    digits = "".join(ch for ch in s if ch.isdigit())
+    if s.startswith("+") or s.startswith("00"):
+        digits = digits[2:] if s.startswith("00") else digits
+        return f"+{digits}" if 8 <= len(digits) <= 15 else None
+    if len(digits) == 10 and digits.startswith("0"):  # US numbers never start with 0
+        return f"+33{digits[1:]}"
+    return normalize_us_phone(s)
 
 
 # ---------- writes used by sync ----------

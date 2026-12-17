@@ -49,6 +49,7 @@ class AppointmentDTO:
     status: str  # AppointmentStatus
     price: Decimal | None
     invoice_external_id: str | None = None
+    guest: GuestDTO | None = None  # client details from the same file row; used only if the client is unknown
 
 
 @dataclass
