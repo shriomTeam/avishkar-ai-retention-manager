@@ -99,7 +99,8 @@ class Normalizer:
         p = self.patient_for(a.guest_external_id, a.guest)
         patients.upsert_appointment(
             self.db, self.tenant_id, self.source, a.external_id, patient_id=p.id,
-            service_name=a.service_name, provider_name=a.provider_name, start_at=a.start_at,
+            service_name=a.service_name, service_category=a.service_category, provider_name=a.provider_name,
+            start_at=a.start_at,
             booked_at=a.booked_at, status=a.status, price=a.price,
         )
         self.touched.add(p.id)

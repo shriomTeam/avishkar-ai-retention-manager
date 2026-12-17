@@ -107,7 +107,9 @@ GENERIC_COLUMNS: dict[str, tuple[str, ...]] = {
     "last_visit": ("lastvisit", "lastvisitdate", "lastvisiton", "datelastvisit", "lastappointment",
                    "lastappointmentdate", "derniervisite", "dernierevisite", "datedederniervisite",
                    "datedeladernierevisite", "dernierrdv", "derniererdv", "datedudernierrdv", "datedernierrdv",
-                   "datedernierevisite"),
+                   "datedernierevisite", "datededernierevisite", "datedudernierrendezvous", "dernierrendezvous",
+                   "dernierpassage", "datedudernierpassage", "datedernierpassage", "derniereprestation",
+                   "datedeladerniereprestation"),
     "total_spent": ("totalspent", "lifetimevalue", "lifetimespend", "ltv", "totalspend", "totalspending",
                     "totaldepense", "totaldepenses", "montanttotaldepense", "caclient", "cacumule"),
     # appointments
@@ -115,6 +117,9 @@ GENERIC_COLUMNS: dict[str, tuple[str, ...]] = {
                        "numerorendezvous", "idrendezvous", "referencerdv", "nrdv", "nderdv"),
     "service": ("service", "servicename", "treatment", "treatmentname", "procedure",
                 "nomprestation", "prestation", "soin", "acte", "nomdusoin", "nomduservice", "libelle"),
+    "service_category": ("servicecategory", "treatmentcategory", "categorieprestation", "categoriedeprestation",
+                         "categoriedelaprestation", "categoriedesoin", "categorieservice", "familledeprestation",
+                         "familleprestation", "categorie"),
     "provider": ("provider", "providername", "therapist", "therapistname", "staff", "staffname", "employee",
                  "collaborateur", "collaboratrice", "praticien", "praticienne", "intervenant", "intervenante",
                  "employe", "professionnel", "estheticienne"),
@@ -189,6 +194,34 @@ REQUIRED = {
     "appointment": [("start date", ("start",)), ("client (id, email or phone)", ("client_id", "email", "phone"))],
     "sale": [("invoice id", ("invoice_id",)), ("sale date", ("sale_date",)), ("amount", ("line_total",))],
 }
+
+
+# Titles in a "full name" column ("Elsa Mme Konan", "Mme Sophie MARTIN"): never part of the name.
+CIVILITIES = {"mme", "mlle", "m", "mr", "mrs", "ms", "miss", "madame", "monsieur", "mademoiselle", "dr", "docteur"}
+
+
+def split_full_name(full: str) -> tuple[str, str]:
+    """'Elsa Mme Konan' -> ('Elsa', 'Konan'); 'Mme Sophie MARTIN' -> ('Sophie', 'MARTIN');
+    'DUPONT Marie' -> ('Marie', 'DUPONT'); 'Martin, Sophie' -> ('Sophie', 'Martin')."""
+    full = re.sub(r"\s+", " ", (full or "").strip())
+    if "," in full:
+        last, _, first = full.partition(",")
+        full = f"{first.strip()} {last.strip()}"
+    words = [w for w in full.split(" ") if norm(w) not in CIVILITIES]
+    if not words:
+        return "", ""
+    if len(words) == 1:
+        return words[0], ""
+    if words[0].isupper() and len(words[0]) > 1 and not words[-1].isupper():  # surname in capitals first
+        return " ".join(words[1:]), words[0]
+    return words[0], " ".join(words[1:])
+
+
+def nice_first_name(name: str) -> str:
+    """'TATIANA' -> 'Tatiana', 'jean-marc' -> 'Jean-Marc'. Mixed case is kept as the clinic wrote it."""
+    if name and (name.isupper() or name.islower()):
+        return "-".join(p[:1].upper() + p[1:].lower() for p in name.split("-"))
+    return name
 
 
 def known_headers() -> set[str]:
@@ -270,7 +303,7 @@ class GenericCsvIngestor:
     def _sniff_dates(self, rows) -> None:
         """A date like 25/12/2026 (day over 12) or 12/25/2026 (month over 12) settles the order for the whole file."""
         for row in rows[:2000]:
-            for key in ("start", "booked_at", "sale_date"):
+            for key in ("start", "booked_at", "sale_date", "last_visit"):
                 m = _DATE_PARTS.match(self.col(row, key))
                 if not m:
                     continue
@@ -366,7 +399,8 @@ class GenericCsvIngestor:
     def guest_from_row(self, row: dict[str, str], key: str) -> GuestDTO:
         first, last = self.col(row, "first_name"), self.col(row, "last_name")
         if not (first or last):
-            first, _, last = self.col(row, "full_name").partition(" ")
+            first, last = split_full_name(self.col(row, "full_name"))
+            first = nice_first_name(first)
         return GuestDTO(
             external_id=key, first_name=first.strip(), last_name=last.strip(),
             email=self.col(row, "email") or None, phone=self.col(row, "phone") or None,
@@ -422,6 +456,7 @@ class GenericCsvIngestor:
                 f"{guest}|{start.isoformat()}|{service}".encode()).hexdigest()[:24]
             yield CanonicalEvent.upsert(AppointmentDTO(
                 external_id=appt_id, guest_external_id=guest, service_name=service,
+                service_category=self.col(row, "service_category")[:200] or None,
                 provider_name=self.col(row, "provider") or None, start_at=start,
                 booked_at=self.when(row, "booked_at", "booked_time")[1],
                 status=self.appointment_status(row, start),

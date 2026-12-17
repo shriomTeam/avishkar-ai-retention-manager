@@ -276,6 +276,7 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
         visits.append(AppointmentDTO(
             external_id="h:" + hashlib.sha256(f"{key}|{start.isoformat()}|{service}".encode()).hexdigest()[:24],
             guest_external_id=key, service_name=service[:200], provider_name=(get(row, "provider") or None),
+            service_category=get(row, "category")[:200] or None,
             start_at=start, booked_at=importer.to_utc(bd, bt, tz) if bd else None,
             status=importer.visit_status(get(row, "status"), start, now),
             price=importer.parse_money(get(row, "price")), invoice_external_id=None))
@@ -320,12 +321,14 @@ def sync_from_visits(db: Session, tenant: Tenant, *, filename: str = "", stats: 
     the clinic's visits and rebuild every client's cycle. Creates no cards: "Find who to contact today" and the
     morning job do that."""
     seen: dict[str, dict] = {}
-    for name, n in db.execute(select(patients.Appointment.service_name, func.count())
-                              .where(patients.Appointment.tenant_id == tenant.id,
-                                     patients.Appointment.status == "closed",
-                                     patients.Appointment.service_name != "")
-                              .group_by(patients.Appointment.service_name)):
+    for name, category, n in db.execute(
+            select(patients.Appointment.service_name, patients.Appointment.service_category, func.count())
+            .where(patients.Appointment.tenant_id == tenant.id, patients.Appointment.status == "closed",
+                   patients.Appointment.service_name != "")
+            .group_by(patients.Appointment.service_name, patients.Appointment.service_category)
+            .order_by(func.count().desc())):
         s = seen.setdefault(importer.norm(name)[:200], {"name": name[:300], "category": None, "visits": 0})
+        s["category"] = s["category"] or category  # the export's category names the treatment (most visits first)
         s["visits"] += n
     new_services = learn_services(db, tenant, seen, recount=True)
     journeys = refresh_journeys(db, tenant, now)
@@ -498,8 +501,9 @@ def refresh_journeys(db: Session, tenant: Tenant, now: datetime | None = None) -
     current = {(j.patient_id, j.family): j for j in db.scalars(
         select(NurtureJourney).where(NurtureJourney.tenant_id == tenant.id))}
     for k, j in current.items():
-        if k not in last:
-            db.delete(j)  # service switched off or turned into an add-on
+        if k not in last:  # service switched off or made an add-on, or the visit is no longer counted (not "Venu")
+            _withdraw_open(db, j.steps)  # its unsent cards must not stay in Today
+            db.delete(j)
     for (pid, family), (start, service_name, interval) in last.items():
         j = current.get((pid, family))
         if j is None:

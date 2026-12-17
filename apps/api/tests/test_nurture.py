@@ -254,6 +254,21 @@ def test_pausing_takes_the_unsent_card_off_today(db, paris):
     assert "reminder" not in _journeys(db, paris)["Bruno"].steps  # the withdrawn reminder can be made again
 
 
+def test_a_cycle_that_ends_takes_its_unsent_card_off_today(db, paris):
+    """A later export says the visit did not happen (or was never confirmed): the cycle goes, and so does its card."""
+    from app.modules.patients import Appointment
+
+    _import(db, paris)
+    nurture.run_nurture(db, paris, now=NOW)
+    j = _journeys(db, paris)["Bruno"]
+    card = actions.get_action(db, j.steps["reminder"]["action_id"])
+    assert card.status in ("pending_ai", "awaiting_approval")
+    for a in db.scalars(select(Appointment).where(Appointment.patient_id == j.patient_id)):
+        a.status = "other"
+    nurture.refresh_journeys(db, paris, NOW)
+    assert "Bruno" not in _journeys(db, paris) and card.status == "withdrawn"
+
+
 def test_no_consent_means_one_call_instead_of_messages(db, paris):
     _import(db, paris, consent=False)
     ids = nurture.run_nurture(db, paris, now=NOW)

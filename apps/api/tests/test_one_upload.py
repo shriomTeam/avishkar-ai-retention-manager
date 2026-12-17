@@ -67,3 +67,22 @@ def test_visits_under_other_column_names_are_not_saved_as_a_bare_client_list(db,
     r = _upload(db, tenant, data)
     assert r["read_by"] == "matching" and r["stats"]["appointments"] == 1 and r["nurture"]["journeys"] == 1
     assert _by_email(db, tenant, "marie@example.com").visit_count == 1
+
+
+# Planity's real layout: a category column, and titles inside the client name.
+PLANITY_FULL = ("Nom du client;E-Mail;Telephone;Categorie prestation;Nom prestation;Date du RDV;Venu\n"
+                f"Elsa Mme Konan;elsa@example.com;06 12 34 56 70;Soin Minceur Corps DEEP COLLAGEN BOOSTER;"
+                f"Ventre - (20min);{day(10)};Oui\n"
+                f"Mme TATIANA ROUX;tatiana@example.com;06 12 34 56 71;Soin Minceur Corps DEEP COLLAGEN BOOSTER;"
+                f"Fesses, Culotte de cheval - (20min);{day(12)};Oui\n").encode()
+
+
+def test_planity_names_lose_their_title_and_the_category_names_the_treatment(db, tenant):
+    _upload(db, tenant, PLANITY_FULL)
+    elsa, tatiana = _by_email(db, tenant, "elsa@example.com"), _by_email(db, tenant, "tatiana@example.com")
+    assert (elsa.first_name, elsa.last_name) == ("Elsa", "Konan")
+    assert (tatiana.first_name, tatiana.last_name) == ("Tatiana", "ROUX")
+    visit = db.scalar(select(patients.Appointment).where(patients.Appointment.patient_id == elsa.id))
+    assert visit.service_category == "Soin Minceur Corps DEEP COLLAGEN BOOSTER"
+    families = set(db.scalars(select(NurtureJourney.family).where(NurtureJourney.tenant_id == tenant.id)))
+    assert families == {"Soin Minceur Corps DEEP COLLAGEN BOOSTER"}  # never "Ventre" (belly) as the treatment

@@ -165,8 +165,11 @@ software has no API (Planity, Fresha, a spreadsheet): the owner uploads an expor
    services and rebuilds every client's cycle. Known column names are read first (French and English, any sheet of an
    .xlsx). When they find no visit date in an "any other file" upload, Nurture's column matching (by name and values,
    the AI's when it is on, which sees masked examples only) looks at the file before anything is saved, so a visits
-   file is never saved as a bare client list. Dates can be ISO, day first or month first; "Venu: Oui / Non" becomes
-   attended or no-show; +33 and 06… phone numbers are kept.
+   file is never saved as a bare client list. Dates can be ISO, day first or month first (a date such as 12/25 or 25/12
+   anywhere in the file, last-visit columns included, settles the order); "Venu: Oui / Non" becomes attended or
+   no-show, and a blank "Venu" on a past appointment is not counted as a visit; +33 and 06… phone numbers are kept.
+   Titles in a full-name column ("Elsa Mme Konan") are dropped, and Planity's "Categorie prestation" is kept on each
+   visit: it names the treatment in Nurture.
 2. **Services and intervals.** Each service gets the days until the next session, a group (services that share one
    reminder) and an add-on flag ("Option …" never gets its own reminder). The AI suggests them; keyword rules are the
    backup; staff can change any of them.

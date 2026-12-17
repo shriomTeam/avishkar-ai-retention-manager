@@ -64,6 +64,7 @@ class Appointment(Base):
     source: Mapped[str] = mapped_column(String(32))
     external_id: Mapped[str] = mapped_column(String(64))
     service_name: Mapped[str] = mapped_column(String(200), default="")
+    service_category: Mapped[str | None] = mapped_column(String(200))  # the export's category, when it has one
     provider_name: Mapped[str | None] = mapped_column(String(120))
     start_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     booked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
