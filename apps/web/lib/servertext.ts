@@ -4,7 +4,7 @@ import type { Lang } from "@/lib/i18n";
    This turns the known ones into French. Anything it does not know stays as the API sent it. */
 const EXACT: Record<string, string> = {
   Critical: "Critique", High: "Élevé", Watch: "À surveiller", Growth: "Croissance", Upsell: "Vente additionnelle",
-  Reactivation: "Réactivation", "CSV upload": "Import CSV", "Dormant reactivation": "Réactivation des inactifs", "Treatment-cycle recall": "Rappel du cycle de soin", "Package expiration recovery": "Récupération de forfaits expirants", "Service recovery calls": "Appels de rattrapage", "Treatment recall": "Rappel de soin", "Package expiring": "Forfait bientôt expiré",
+  "Reach out": "Contact", Reactivation: "Réactivation", "CSV upload": "Import CSV", "Dormant reactivation": "Réactivation des inactifs", "Treatment-cycle recall": "Rappel du cycle de soin", "Package expiration recovery": "Récupération de forfaits expirants", "Service recovery calls": "Appels de rattrapage", "Treatment recall": "Rappel de soin", "Package expiring": "Forfait bientôt expiré",
   "Service recovery": "Rattrapage de service", "Follow up on reply": "Suivi d'une réponse", "Reply to patient": "Réponse au patient",
   "Review request": "Demande d'avis", "Membership pitch": "Proposition d'abonnement", "Text typed by staff": "SMS écrit par l'équipe",
   Text: "SMS", Email: "E-mail", Call: "Appel",
@@ -60,8 +60,20 @@ const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
     `Colonne introuvable : ${MISSING.reduce((s, [en, fr]) => s.replace(en, fr), m[1])}. Colonnes du fichier : ${m[2]}`],
   [/^file has more than ([\d,]+) rows; split it$/, (m) => `Le fichier compte plus de ${m[1].replace(/,/g, " ")} lignes ; divisez-le`],
   [/^(\d+) patients? needs? you today$/, (m) => `${m[1]} ${plural(+m[1], "patient a", "patients ont")} besoin de vous aujourd'hui`],
-  [/^(.+), (\d+) (\w+) · (\d+) waiting for approval · (\d+) completed yesterday · \$([\d,]+) recovered this week$/,
-    (m) => `${DAYS[m[1]] ?? m[1]} ${m[2]} ${FULL_MONTHS[m[3]] ?? m[3]} · ${m[4]} en attente d'approbation · ${m[5]} terminés hier · ${money(m[6])} récupérés cette semaine`],
+  [/^(.+), (\d+) (\w+) · (\d+) contacted · (\d+) completed yesterday · \$([\d,]+) recovered this week$/,
+    (m) => `${DAYS[m[1]] ?? m[1]} ${m[2]} ${FULL_MONTHS[m[3]] ?? m[3]} · ${m[4]} ${plural(+m[4], "contacté", "contactés")} · ${m[5]} terminés hier · ${money(m[6])} récupérés cette semaine`],
+  // Why a patient is on the Today list: "Top spender, 100 days overdue", "Package ends in 5 days" ...
+  [/^(?:(?:Top spender|High spender|\d+ days overdue|Package ends (?:today|in \d+ days?)|Missed last appointment)(?:, |$))+$/, (m) =>
+    m[0].split(", ").map((part) => {
+      let x: RegExpMatchArray | null;
+      if (part === "Top spender") return "Meilleur client";
+      if (part === "High spender") return "Gros client";
+      if (part === "Missed last appointment") return "Dernier rendez-vous manqué";
+      if (part === "Package ends today") return "Le forfait se termine aujourd'hui";
+      if ((x = part.match(/^(\d+) days overdue$/))) return `${x[1]} jours de retard`;
+      if ((x = part.match(/^Package ends in (\d+) days?$/))) return `Le forfait se termine dans ${x[1]} ${plural(+x[1], "jour", "jours")}`;
+      return part;
+    }).map((x, i) => (i ? x.charAt(0).toLowerCase() + x.slice(1) : x)).join(", ")],
   [/^(.+?) · overdue by (\d+) days · (\$[\d,]+) LTV$/, (m) => `${m[1]} · ${m[2]} jours de retard · ${ltv(m[3])}`],
   [/^(.+?) · (\$[\d,]+) LTV$/, (m) => `${m[1]} · ${ltv(m[2])}`],
   [/^(.+?) · overdue by (\d+) days$/, (m) => `${m[1]} · ${m[2]} jours de retard`],

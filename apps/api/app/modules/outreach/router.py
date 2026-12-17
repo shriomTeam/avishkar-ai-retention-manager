@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.security import Principal, current_principal, require_owner
-from app.modules import audit, rules
+from app.modules import actions, audit, rules
 from app.modules.outreach import conversations, email_config, numbers, status
 from app.modules.outreach.providers import ProviderError
 from app.modules.outreach.service import (
@@ -60,10 +60,9 @@ def sending_rules(p: Principal = Depends(current_principal), db: Session = Depen
         "clinic": t.name, "timezone": t.timezone,
         "quiet_hours": {"start": QUIET_START, "end": QUIET_END, "off": quiet_hours_off(t)},
         "weekly_limit": int(tenant_setting(t, "max_messages_per_patient_per_7d")),
-        "daily_new_actions": int(tenant_setting(t, "daily_new_actions_limit")),
         "positive_daily_cap": rules.POSITIVE_DAILY_CAP,
         "cooldown_days": get_settings().action_cooldown_days,
-        "max_dormant_days": rules.MAX_DORMANT_DAYS,
+        "today_size": int(tenant_setting(t, "today_digest_size")), "retry_days": actions.RETRY_AFTER_DAYS,
         "demo": {"enabled": demo["enabled"], "has_phone": bool(demo["phone"]), "has_email": bool(demo["email"])},
         "auto_reply": auto_reply_enabled(t), "auto_replies_per_day": AUTO_REPLIES_PER_DAY,
         "sms_footer": sms_footer(t).strip(),

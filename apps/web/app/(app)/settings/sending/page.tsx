@@ -8,7 +8,7 @@ import { T, useT } from "@/lib/i18n";
 type Rules = {
   clinic: string; timezone: string;
   quiet_hours: { start: number; end: number; off: boolean };
-  weekly_limit: number; daily_new_actions: number; positive_daily_cap: number; cooldown_days: number; max_dormant_days: number;
+  weekly_limit: number; today_size: number; retry_days: number; positive_daily_cap: number; cooldown_days: number;
   demo: { enabled: boolean; has_phone: boolean; has_email: boolean };
   auto_reply: boolean; auto_replies_per_day: number; sms_footer: string;
   email_ready: boolean; has_review_link: boolean; has_booking_link: boolean;
@@ -138,13 +138,13 @@ export default function HowSendingWorksPage() {
               {t("A patient never gets two open suggestions of the same kind at once.")}
             </Rule>
             <Rule icon="ti-calendar-off" title={t("No repeats for {n} days", { n: r.cooldown_days })}>
-              {t("If we suggested a message of the same kind in the last {n} days, we wait.", { n: r.cooldown_days })}
+              {t("If we suggested a review request or membership pitch of the same kind in the last {n} days, we wait.", { n: r.cooldown_days })}
             </Rule>
-            <Rule icon="ti-list-numbers" title={t("At most {n} new cards a day", { n: r.daily_new_actions })}>
-              {t("Most urgent patients first, so your team is never flooded. Review requests and membership pitches have their own small limit of {n} each.", { n: r.positive_daily_cap })}
+            <Rule icon="ti-list-numbers" title={t("Today holds {n} patients", { n: r.today_size })}>
+              {t("Highest score first, so your team is never flooded. Patients nobody has contacted stay for tomorrow. Review requests and membership pitches keep a place in the list and have their own small limit of {n} each a day.", { n: r.positive_daily_cap })}
             </Rule>
-            <Rule icon="ti-snowflake" title={t("Patients gone more than {n} days are left alone", { n: r.max_dormant_days })}>
-              {t("After a year without a visit, an automatic message is more likely to annoy than help.")}
+            <Rule icon="ti-snowflake" title={t("A patient we contacted comes back after {n} days", { n: r.retry_days })}>
+              {t("If they have not booked by then, they can be on Today again. Patients you skip stay off until you restore them.")}
             </Rule>
             <Rule icon="ti-star" title={t("Review requests only to loyal, happy patients")}>
               {t("Three or more visits, no missed appointments, 2 to 10 days after a visit, and only when your review link is set")}{" "}

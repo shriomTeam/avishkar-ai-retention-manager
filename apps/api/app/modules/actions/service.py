@@ -1,6 +1,6 @@
 import logging
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.tasks import enqueue
 from app.modules import audit
-from app.modules.actions.models import OPEN_STATUSES, Action, Outbox
+from app.modules.actions.models import OPEN_STATUSES, Action, Outbox, TodayState
 from app.modules.patients import Patient
 
 log = logging.getLogger(__name__)
@@ -19,7 +19,15 @@ KIND_LABELS = {
     "package_expiry": "Package expiring", "service_recovery": "Service recovery",
     "reply_followup": "Follow up on reply", "reply": "Reply to patient",
     "review_request": "Review request", "membership_upsell": "Membership pitch",
+    "outreach": "Reach out",
 }
+
+# The Today list. "outreach" cards come from the one Value + Timing + Urgency score. The three older kinds
+# were made by earlier versions of the rules; their sent and completed history stays.
+POSITIVE_KINDS = ("review_request", "membership_upsell")
+OUTREACH_KINDS = ("outreach", "recall", "reactivation", "package_expiry")
+SKIP_REASONS = ("wrong_number", "not_interested", "other")
+RETRY_AFTER_DAYS = 14  # contacted, no booking: the patient may come back to Today
 
 # Tasks for a person, not messages: a phone call, or a talking point at the next visit.
 TASK_CHANNELS = ("call", "in_person")
@@ -50,7 +58,8 @@ def choose_channel(p: Patient) -> str:
 
 def create_action(db: Session, patient: Patient, kind: str, *, source: str = "rules", priority: int = 0,
                   badge_type: str | None = None, badge_label: str | None = None, context: str = "",
-                  variant: str = "standard", channel: str | None = None, cooldown_days: int | None = None) -> Action | None:
+                  variant: str = "standard", channel: str | None = None, cooldown_days: int | None = None,
+                  score: int | None = None, reason: str = "", listed_on: date | None = None) -> Action | None:
     """Create one action. Returns None when an open or recent action of the same kind already exists."""
     cooldown = get_settings().action_cooldown_days if cooldown_days is None else cooldown_days
     if source == "rules":
@@ -63,7 +72,8 @@ def create_action(db: Session, patient: Patient, kind: str, *, source: str = "ru
         badge_type, badge_label = urgency(priority)
     a = Action(tenant_id=patient.tenant_id, patient_id=patient.id, kind=kind, source=source, variant=variant,
                badge_type=badge_type, badge_label=badge_label, channel=channel or choose_channel(patient),
-               priority=priority, context=context, action_text=KIND_LABELS.get(kind, kind))
+               priority=priority, context=context, action_text=KIND_LABELS.get(kind, kind),
+               score=score, reason=reason, listed_on=listed_on)
     try:
         with db.begin_nested():
             db.add(a)
@@ -158,7 +168,8 @@ def _linked_copy(db: Session, a: Action, channel: str, user_email: str, *, appro
                badge_type=a.badge_type, badge_label=a.badge_label, channel=channel, priority=a.priority,
                context=a.context, action_text=f"{KIND_LABELS.get(a.kind, a.kind)} by {CHANNEL_NAMES[channel]}",
                drafts=a.drafts, channels=[channel], sentiment=a.sentiment, ai_model=a.ai_model,
-               ai_fallback=a.ai_fallback, status="awaiting_approval")
+               ai_fallback=a.ai_fallback, status="awaiting_approval", score=a.score, reason=a.reason,
+               listed_on=a.listed_on)
     use_draft(c, channel)
     try:
         with db.begin_nested():
@@ -198,7 +209,7 @@ BULK_LIMIT = 200
 
 def _awaiting(db: Session, tenant_id: uuid.UUID, ids: list[uuid.UUID] | None) -> list[Action]:
     stmt = select(Action).where(Action.tenant_id == tenant_id, Action.status == "awaiting_approval")
-    if ids:
+    if ids is not None:  # an empty list means nobody, not everybody
         stmt = stmt.where(Action.id.in_(ids))
     return list(db.scalars(stmt.order_by(Action.priority.desc(), Action.created_at).limit(BULK_LIMIT)))
 
@@ -315,24 +326,54 @@ def approve(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email:
     if not a.draft_body:
         raise ActionError("There is no message to send")
     a.status, a.approved_by, a.approved_at = "approved", user_email, datetime.now(timezone.utc)
-    db.add(Outbox(tenant_id=tenant_id, action_id=a.id, kind="send"))
+    a.block_reason = None  # a card that came back after an error is being tried again
+    row = db.scalar(select(Outbox).where(Outbox.action_id == a.id, Outbox.kind == "send"))
+    if row is None:
+        db.add(Outbox(tenant_id=tenant_id, action_id=a.id, kind="send"))
+    else:  # one outbox row per action: send it again
+        row.status, row.run_at, row.dispatched_at, row.last_error = "pending", None, None, None
+        row.attempts += 1
     audit.record(db, tenant_id, "approval", f"{patient.full_name} - {a.channel.upper()} approved",
                  status="sent", actor_type="user", actor_id=user_email, patient_id=patient.id, action_id=a.id)
     db.flush()
     return a
 
 
-def skip(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email: str) -> Action:
+def skip(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email: str, reason: str | None = None) -> Action:
     a = _load(db, tenant_id, action_id, lock=True)
     if a.status != "awaiting_approval":
         raise ActionError(f"Action is {a.status}, not awaiting approval")
-    a.status, a.skipped_by, a.completed_at = "skipped", user_email, datetime.now(timezone.utc)
-    audit.record(db, tenant_id, "skip", f"{_name(db, a)} - action skipped", actor_type="user", actor_id=user_email,
-                 patient_id=a.patient_id, action_id=a.id)
+    if a.kind == "outreach" and reason not in SKIP_REASONS:
+        raise ActionError("Say why: wrong number, not interested or other")
+    if reason is not None and reason not in SKIP_REASONS:
+        raise ActionError("Unknown skip reason")
+    _skip(db, a, user_email, reason)
     return a
 
 
-CALL_OUTCOMES = {"reached", "no_answer", "left_voicemail", "booked", "declined", "flagged"}
+def _skip(db: Session, a: Action, user_email: str, reason: str | None) -> None:
+    a.status, a.skipped_by, a.completed_at = "skipped", user_email, datetime.now(timezone.utc)
+    a.skip_reason = reason
+    why = f" ({reason.replace('_', ' ')})" if reason else ""
+    audit.record(db, a.tenant_id, "skip", f"{_name(db, a)} - action skipped{why}", actor_type="user", actor_id=user_email,
+                 patient_id=a.patient_id, action_id=a.id)
+
+
+def restore(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email: str) -> None:
+    """Take a patient off Skipped. They can be chosen for Today again at the next fill."""
+    a = _load(db, tenant_id, action_id, lock=True)
+    if a.status != "skipped" or a.skip_reason is None or a.restored_at is not None:
+        raise ActionError("This patient is not on the skipped list")
+    now = datetime.now(timezone.utc)
+    for old in db.scalars(select(Action).where(Action.tenant_id == tenant_id, Action.patient_id == a.patient_id,
+                                               Action.status == "skipped", Action.skip_reason.is_not(None),
+                                               Action.restored_at.is_(None))):
+        old.restored_at = now
+    audit.record(db, tenant_id, "restore", f"{_name(db, a)} - taken off the skipped list", actor_type="user",
+                 actor_id=user_email, patient_id=a.patient_id, action_id=a.id)
+
+
+CALL_OUTCOMES = {"reached", "no_answer", "left_voicemail", "booked", "declined", "flagged", "wrong_number", "not_interested"}
 
 
 def mark_called(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email: str, outcome: str = "reached") -> Action:
@@ -341,8 +382,23 @@ def mark_called(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_em
     a = _load(db, tenant_id, action_id, lock=True)
     if a.channel not in TASK_CHANNELS or a.status != "awaiting_approval":
         raise ActionError("This is not an open task")
-    a.status, a.call_outcome, a.completed_at = "done", outcome, datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc)
+    if a.kind == "outreach":
+        if outcome == "no_answer":  # no one was reached: the patient stays on Today and the card shows the attempt
+            a.attempts, a.attempted_at, a.call_outcome = (a.attempts or 0) + 1, now, outcome
+            audit.record(db, tenant_id, "call_attempt", f"{_name(db, a)} - called, no answer (try {a.attempts})",
+                         status="done", actor_type="user", actor_id=user_email, patient_id=a.patient_id, action_id=a.id)
+            return a
+        if outcome in ("wrong_number", "not_interested"):  # leaves Today and does not come back by itself
+            a.call_outcome = outcome
+            _skip(db, a, user_email, outcome)
+            return a
+    elif outcome in ("wrong_number", "not_interested"):
+        raise ActionError("Unknown call outcome")
+    a.status, a.call_outcome, a.completed_at = "done", outcome, now
     a.sent_at = a.completed_at
+    if outcome == "booked":
+        a.booked_at = now
     what = "flagged for the next visit" if a.channel == "in_person" else f"call completed ({outcome.replace('_', ' ')})"
     audit.record(db, tenant_id, "call_done", f"{_name(db, a)} - {what}",
                  status="sent", actor_type="user", actor_id=user_email, patient_id=a.patient_id, action_id=a.id)
@@ -423,14 +479,31 @@ def mark_sent(db: Session, action: Action) -> None:
     action.status, action.sent_at = "sent", datetime.now(timezone.utc)
 
 
+def _keep_on_today(db: Session, action: Action, reason: str) -> bool:
+    """A Today card whose send was blocked or failed stays on Today with the error, so staff can fix it and try
+    again. A second channel of a patient who was already reached keeps the old behaviour."""
+    if action.kind != "outreach":
+        return False
+    now = datetime.now(timezone.utc)
+    reached = db.scalar(select(func.count()).select_from(Action).where(
+        Action.patient_id == action.patient_id, Action.kind == "outreach", Action.id != action.id,
+        Action.status.in_(("approved", "sent")), Action.approved_at >= now - timedelta(days=1)))
+    if reached:
+        return False
+    action.status, action.block_reason, action.attempted_at, action.completed_at = "awaiting_approval", reason[:64], now, None
+    return True
+
+
 def mark_blocked(db: Session, action: Action, reason: str) -> None:
-    action.status, action.block_reason, action.completed_at = "blocked", reason, datetime.now(timezone.utc)
+    if not _keep_on_today(db, action, reason):
+        action.status, action.block_reason, action.completed_at = "blocked", reason, datetime.now(timezone.utc)
     audit.record(db, action.tenant_id, "blocked", f"{_name(db, action)} - not sent ({reason.replace('_', ' ')})",
                  status="escalated", patient_id=action.patient_id, action_id=action.id, meta={"reason": reason})
 
 
 def mark_failed(db: Session, action: Action, reason: str) -> None:
-    action.status, action.block_reason, action.completed_at = "failed", reason[:64], datetime.now(timezone.utc)
+    if not _keep_on_today(db, action, reason):
+        action.status, action.block_reason, action.completed_at = "failed", reason[:64], datetime.now(timezone.utc)
     audit.record(db, action.tenant_id, "send_failed", f"{_name(db, action)} - send failed", status="escalated",
                  patient_id=action.patient_id, action_id=action.id, meta={"reason": reason[:200]})
 
@@ -451,3 +524,84 @@ def count_in_outreach(db: Session, tenant_id: uuid.UUID) -> int:
 def patients_in_outreach(db: Session, tenant_id: uuid.UUID) -> set[uuid.UUID]:
     return set(db.scalars(select(Action.patient_id).where(
         Action.tenant_id == tenant_id, Action.status.in_(OPEN_STATUSES))))
+
+
+# ---------- the Today list ----------
+
+def today_state(db: Session, tenant_id: uuid.UUID) -> TodayState:
+    """The fill state of the clinic's Today list. Locked, so two runs cannot fill the same places twice."""
+    st = db.scalar(select(TodayState).where(TodayState.tenant_id == tenant_id).with_for_update())
+    if st is None:
+        st = TodayState(tenant_id=tenant_id, day=None, filled=0)
+        try:
+            with db.begin_nested():
+                db.add(st)
+                db.flush()
+        except IntegrityError:
+            st = db.scalar(select(TodayState).where(TodayState.tenant_id == tenant_id).with_for_update())
+    return st
+
+
+def withdraw_untouched_legacy(db: Session, tenant_id: uuid.UUID) -> int:
+    """Cards from the old rules (recall, reactivation, package) that nobody acted on. Sent and completed ones stay."""
+    rows = db.scalars(select(Action).where(
+        Action.tenant_id == tenant_id, Action.source == "rules", Action.kind.in_(("recall", "reactivation", "package_expiry")),
+        Action.status.in_(("pending_ai", "awaiting_approval")), Action.edited.is_(False)).with_for_update()).all()
+    for a in rows:
+        a.status, a.completed_at = "withdrawn", datetime.now(timezone.utc)
+    return len(rows)
+
+
+def open_today_cards(db: Session, tenant_id: uuid.UUID) -> list[Action]:
+    """Cards on the Today list that nobody has acted on."""
+    return list(db.scalars(select(Action).where(
+        Action.tenant_id == tenant_id, Action.kind == "outreach", Action.status.in_(("pending_ai", "awaiting_approval")))
+        .with_for_update()))
+
+
+def withdraw(db: Session, a: Action) -> None:
+    a.status, a.completed_at = "withdrawn", datetime.now(timezone.utc)
+
+
+def contacted_since(db: Session, tenant_id: uuid.UUID, since: datetime) -> set[uuid.UUID]:
+    """Patients we reached out to since `since`: a text or email approved, or a call where we spoke or left a voicemail."""
+    when = func.coalesce(Action.sent_at, Action.approved_at, Action.completed_at)
+    return set(db.scalars(select(Action.patient_id).where(
+        Action.tenant_id == tenant_id, Action.kind.in_(OUTREACH_KINDS), Action.status.in_(("approved", "sent", "done")),
+        when >= since)))
+
+
+def skipped_patients(db: Session, tenant_id: uuid.UUID) -> set[uuid.UUID]:
+    return set(db.scalars(select(Action.patient_id).where(
+        Action.tenant_id == tenant_id, Action.kind.in_(OUTREACH_KINDS), Action.status == "skipped",
+        Action.skip_reason.is_not(None), Action.restored_at.is_(None))))
+
+
+BOOKING_WINDOW_DAYS = 30  # a booking this soon after we contacted the patient moves them to Booked
+
+
+def contacted_unbooked(db: Session, tenant_id: uuid.UUID, now: datetime) -> list[Action]:
+    return list(db.scalars(select(Action).where(
+        Action.tenant_id == tenant_id, Action.kind.in_(OUTREACH_KINDS), Action.status.in_(("sent", "done")),
+        Action.booked_at.is_(None), Action.sent_at >= now - timedelta(days=BOOKING_WINDOW_DAYS))))
+
+
+def close_stale_sent(db: Session, tenant_id: uuid.UUID, before: datetime) -> None:
+    """A message sent long ago with no booking and no reply stops being an open card, so the patient can get a new one."""
+    now = datetime.now(timezone.utc)
+    for a in db.scalars(select(Action).where(
+            Action.tenant_id == tenant_id, Action.kind.in_(OUTREACH_KINDS), Action.status == "sent",
+            Action.sent_at < before).with_for_update()):
+        a.status, a.completed_at = "done", now
+
+
+def patients_waiting_for_staff(db: Session, tenant_id: uuid.UUID) -> set[uuid.UUID]:
+    """Patients who already have a card staff still have to deal with (a reply, a manual card ...)."""
+    return set(db.scalars(select(Action.patient_id).where(
+        Action.tenant_id == tenant_id, Action.status.in_(("pending_ai", "awaiting_approval")))))
+
+
+def positive_kinds_waiting(db: Session, tenant_id: uuid.UUID) -> set[str]:
+    return set(db.scalars(select(Action.kind).where(
+        Action.tenant_id == tenant_id, Action.kind.in_(POSITIVE_KINDS), Action.source == "rules",
+        Action.status.in_(("pending_ai", "awaiting_approval")))))

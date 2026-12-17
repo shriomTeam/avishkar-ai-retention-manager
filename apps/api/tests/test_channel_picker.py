@@ -23,7 +23,7 @@ def client(db, tenant):
 
 
 def _drafted(db, patient, channel="sms"):
-    a = actions.create_action(db, patient, "reactivation", priority=85, context="Away 200 days", channel=channel)
+    a = actions.create_action(db, patient, "outreach", priority=85, score=85, context="Away 200 days", channel=channel)
     ai_agent.analyze_action(db, a.id, final_attempt=True)  # AI is off in tests: template drafts
     return a
 
@@ -39,7 +39,7 @@ def test_switching_uses_the_stored_draft(db, tenant, make_patient):
     a = _drafted(db, make_patient())
     actions.switch_channel(db, tenant.id, a.id, "email", "o@example.com")
     assert a.channel == "email" and a.draft_subject == a.drafts["email"]["subject"]
-    assert a.action_text == "Reactivation by email"
+    assert a.action_text == "Reach out by email"
     actions.switch_channel(db, tenant.id, a.id, "call", "o@example.com")
     assert a.channel == "call" and a.call_script == a.drafts["call"]["script"] and a.draft_subject is None
 
@@ -88,7 +88,7 @@ def test_approve_after_switching_to_email(client, db, make_patient):
 def test_bulk_text_sends_to_consenting_patients_and_skips_the_rest(client, db, tenant, make_patient):
     yes = [_drafted(db, make_patient(), channel="email") for _ in range(2)]  # switched to text by the bulk send
     no = _drafted(db, make_patient(sms_opt_in=False), channel="email")
-    today = client.get("/api/today?view=awaiting").json()
+    today = client.get("/api/today").json()
     assert today["bulk"]["total"] == 3 and today["bulk"]["sms"] == 2 and today["bulk"]["email"] == 3
     r = client.post("/api/actions/bulk-send", json={"channel": "sms"})
     assert r.status_code == 200, r.text
@@ -132,7 +132,7 @@ def test_card_sends_text_and_email_and_adds_a_call_task(client, db, tenant, make
     assert card["selected"] == ["sms", "email", "call"] and card["channel"] == "sms"
     assert [p["channel"] for p in card["previews"]] == ["sms", "email", "call"]
     assert card["previews"][1]["subject"] and card["previews"][2]["script"]
-    assert card["action"] == "Reactivation by text message + email + phone call"
+    assert card["action"] == "Reach out by text message + email + phone call"
 
     r = client.post(f"/api/actions/{a.id}/approve")
     assert r.status_code == 200 and r.json()["sent"] == ["sms", "email"] and r.json()["call_task"]

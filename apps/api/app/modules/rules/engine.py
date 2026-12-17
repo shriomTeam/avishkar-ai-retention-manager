@@ -13,6 +13,8 @@ Score (0 to 100), each part is shown to staff as a signal:
 - package:      10 points if a package with sessions left expires within 30 days.
 """
 
+import math
+from bisect import bisect_left
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -88,3 +90,101 @@ def assess(f: Features, th: Thresholds) -> Assessment:
     if level is None:
         return Assessment("active", score=score, signals=signals)
     return Assessment("at_risk", score, level, signals, max(dormant_after - days, 0))
+
+
+# ---------- Today priority: Value + Timing + Urgency (0 to 100) ----------
+#
+# One number decides who staff should contact today.
+#   Value   (max 35): 35 x the patient's percentile rank by total spend in the clinic.
+#   Timing  (max 35): from days overdue = days since last visit minus the usual gap.
+#                     0 or less: 0 | 1 to 90: rises 0 to 35 | 90 to 180: 35 | 180 to 365: falls 35 to 10 | over 365: 10
+#   Urgency (max 30): the highest one only. Package ends within 7 days: 30 | in 8 to 14 days: 20 | missed last visit: 15
+
+VALUE_MAX = 35
+TIMING_MAX = 35
+DEFAULT_GAP_DAYS = 60  # usual gap when there is only one visit
+
+
+def spend_percentiles(spends: dict) -> dict:
+    """Percentile rank (0 to 1) of each patient's total spend within the clinic.
+    Share of patients who spent strictly less, divided by (patients - 1). Equal spend gives equal rank, zero spend gives 0.
+    A clinic with one patient has nobody to compare with: that patient is the top spender if they spent anything."""
+    n = len(spends)
+    if n == 0:
+        return {}
+    ordered = sorted(spends.values())
+    out = {}
+    for pid, v in spends.items():
+        if v <= 0:
+            out[pid] = 0.0
+        elif n == 1:
+            out[pid] = 1.0
+        else:
+            below = bisect_left(ordered, v)
+            out[pid] = below / (n - 1)
+    return out
+
+
+def timing_points(days_overdue: int) -> float:
+    d = days_overdue
+    if d <= 0:
+        return 0.0
+    if d <= 90:
+        return TIMING_MAX * d / 90
+    if d <= 180:
+        return float(TIMING_MAX)
+    if d <= 365:
+        return TIMING_MAX - 25 * (d - 180) / 185
+    return 10.0
+
+
+def urgency_points(package_days: int | None, missed_last: bool) -> tuple[int, str | None]:
+    """(points, why). Highest one only. A package that already ended (package_days is None) gives nothing."""
+    if package_days is not None and package_days <= 7:
+        return 30, "package"
+    if package_days is not None and package_days <= 14:
+        return 20, "package"
+    if missed_last:
+        return 15, "missed"
+    return 0, None
+
+
+@dataclass
+class Priority:
+    score: int
+    value: float
+    timing: float
+    urgency: int
+    reason: str
+    days_overdue: int
+
+
+def _half_up(x: float) -> int:
+    return int(math.floor(x + 0.5))
+
+
+def priority(f: Features, percentile: float) -> Priority | None:
+    """The Today score for one patient, or None when they should not be on the list at all:
+    never visited, a visit already booked, or nothing to act on (no Timing and no Urgency)."""
+    if f.visit_count == 0 or f.days_since_last_visit is None or f.has_future_appt:
+        return None
+    gap = f.cadence_days if (f.visit_count > 1 and f.cadence_days) else DEFAULT_GAP_DAYS
+    overdue = f.days_since_last_visit - gap
+    timing = timing_points(overdue)
+    urgency, why = urgency_points(f.expiring_package_days, f.consecutive_misses > 0)
+    if timing == 0 and urgency == 0:
+        return None
+    value = VALUE_MAX * (percentile if f.ltv > 0 else 0.0)
+    parts = []
+    if percentile >= 0.9 and f.ltv > 0:
+        parts.append("Top spender")
+    elif percentile >= 0.7 and f.ltv > 0:
+        parts.append("High spender")
+    if timing > 0:
+        parts.append(f"{overdue} days overdue")
+    if why == "package":
+        d = f.expiring_package_days
+        parts.append("Package ends today" if d == 0 else f"Package ends in {d} day{'s' if d != 1 else ''}")
+    elif why == "missed":
+        parts.append("Missed last appointment")
+    return Priority(_half_up(value + timing + urgency), value, timing, urgency, ", ".join(parts), overdue)

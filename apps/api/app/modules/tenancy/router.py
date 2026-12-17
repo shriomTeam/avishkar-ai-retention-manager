@@ -158,7 +158,6 @@ class SettingsBody(BaseModel):
     sms_from_number: str | None = None
     hipaa_baa_signed_on: date | None = None
     dormant_days: int = Field(ge=14, le=365)
-    daily_new_actions_limit: int = Field(ge=1, le=200)
     today_digest_size: int = Field(ge=1, le=50)
     max_messages_per_patient_per_7d: int = Field(ge=1, le=5)
     booking_url: str = Field(default="", max_length=300)

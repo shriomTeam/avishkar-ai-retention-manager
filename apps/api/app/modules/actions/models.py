@@ -74,6 +74,27 @@ class Action(Base):
     due_on: Mapped[date | None] = mapped_column(Date)
     created_at: Mapped[datetime] = created_col()
 
+    # Today list (kind "outreach"): the score and why, plus what happened after staff acted.
+    score: Mapped[int | None] = mapped_column(Integer)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    listed_on: Mapped[date | None] = mapped_column(Date)  # clinic day the patient first appeared on Today
+    attempts: Mapped[int] = mapped_column(Integer, default=0)  # calls with no answer
+    attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    booked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # patient booked after being contacted
+    skip_reason: Mapped[str | None] = mapped_column(String(24))  # wrong_number | not_interested | other
+    restored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # staff took the patient off Skipped
+
+
+class TodayState(Base):
+    """Which clinic day the Today list was last filled, and how many places were filled that day.
+    Places freed later the same day (contacted, booked, skipped) wait for tomorrow."""
+
+    __tablename__ = "today_state"
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.tenants.id"), primary_key=True)
+    day: Mapped[date | None] = mapped_column(Date)
+    filled: Mapped[int] = mapped_column(Integer, default=0)
+
 
 class Outbox(Base):
     """Transactional outbox: written in the same transaction as the approval. The dispatcher submits the task."""

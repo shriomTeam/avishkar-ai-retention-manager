@@ -3,26 +3,41 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { post, useApi, money } from "@/lib/api";
 import { useToast } from "@/components/toast";
 import { Chips, Crumb, Empty, ErrorState, Loading, Modal } from "@/components/ui";
-import { useT } from "@/lib/i18n";
+import { T, locale, useT } from "@/lib/i18n";
 
 type Card = {
   id: string; patient: { id: string; name: string }; context: string; variant: string;
-  badge: { label: string; type: string }; action: string; channel: "sms" | "email" | "call" | "in_person"; status: string;
+  badge: { label: string; type: string }; action: string; channel: "sms" | "email" | "call" | "in_person"; status: string; kind: string;
   preview: { type: "message" | "context"; label?: string; text: string };
   subject: string | null; call_script: string | null; primary_label: string; secondary_label: string;
   ready: boolean; ai_fallback: boolean; edited: boolean; block_reason: string | null;
+  score: number | null; reason: string; attempts: number; attempted_at: string | null; contacted_at: string | null;
+  booked_at: string | null; skip_reason: string | null; call_outcome: string | null;
   channels: { key: "sms" | "email" | "call"; label: string; available: boolean; reason: string | null }[];
   selected: string[];
   previews: { channel: "sms" | "email" | "call"; label: string; text: string; subject?: string | null; script?: string | null }[];
 };
 type Today = {
-  heading: string; sub: string; counts: { today: number; awaiting: number; sent: number; done: number };
+  heading: string; sub: string; counts: { today: number; contacted: number; booked: number; skipped: number };
   cards: Card[]; footer: { completed_today: number; bookings_revenue: number };
-  bulk: { total: number; sms: number; email: number; both: number; email_problem: string | null };
+  bulk: { total: number; sms: number; email: number; both: number; ids: string[]; email_problem: string | null };
 };
 type BulkResult = { sent: number; messages: number; skipped: { reason: string; count: number }[] };
 type BulkAsk = { channel: "sms" | "email" | "both"; ids: string[] | null; reach: number; total: number };
-type View = "today" | "awaiting" | "sent" | "done";
+type View = "today" | "contacted" | "booked" | "skipped";
+
+const SKIP_REASONS = [
+  { key: "wrong_number", label: T("Wrong number") },
+  { key: "not_interested", label: T("Not interested") },
+  { key: "other", label: T("Other") },
+] as const;
+const CALL_RESULTS = [
+  { key: "reached", label: T("Spoke with the patient") },
+  { key: "left_voicemail", label: T("Left a voicemail") },
+  { key: "no_answer", label: T("No answer") },
+  { key: "wrong_number", label: T("Wrong number") },
+  { key: "not_interested", label: T("Not interested") },
+] as const;
 
 export default function TodayPage() {
   const { t, tn, ts } = useT();
@@ -45,7 +60,8 @@ export default function TodayPage() {
     if (!ask) return;
     setSending(true);
     try {
-      const r = await post<BulkResult>("/actions/bulk-send", { channel: ask.channel, ids: ask.ids });
+      // "Everyone" means everyone on the list, never cards that are not shown.
+      const r = await post<BulkResult>("/actions/bulk-send", { channel: ask.channel, ids: ask.ids ?? data?.bulk.ids ?? [] });
       const skipped = r.skipped.reduce((n, s) => n + s.count, 0);
       toast(t("{messages} to {patients} approved and sending", { messages: tn(r.messages, "{n} message", "{n} messages"), patients: tn(r.sent, "{n} patient", "{n} patients") }) +
         (skipped ? ` · ${t("{n} skipped ({why})", { n: skipped, why: r.skipped.map((s) => ts(s.reason.toLowerCase())).join(", ") })}` : ""));
@@ -56,9 +72,9 @@ export default function TodayPage() {
 
   const chips: { key: View; label: string }[] = [
     { key: "today", label: t("Today ({n})", { n: data?.counts.today ?? 0 }) },
-    { key: "awaiting", label: t("Awaiting approval ({n})", { n: data?.counts.awaiting ?? 0 }) },
-    { key: "sent", label: t("Sent, waiting ({n})", { n: data?.counts.sent ?? 0 }) },
-    { key: "done", label: t("Done today ({n})", { n: data?.counts.done ?? 0 }) },
+    { key: "contacted", label: t("Contacted ({n})", { n: data?.counts.contacted ?? 0 }) },
+    { key: "booked", label: t("Booked ({n})", { n: data?.counts.booked ?? 0 }) },
+    { key: "skipped", label: t("Skipped ({n})", { n: data?.counts.skipped ?? 0 }) },
   ];
 
   return (
@@ -68,7 +84,7 @@ export default function TodayPage() {
       <div className="sub">{data ? ts(data.sub) : " "}</div>
       <Chips items={chips} value={view} onChange={(v) => { setView(v); setSelected(new Set()); }} />
 
-      {data && (view === "today" || view === "awaiting") && data.bulk.total > 0 && (
+      {data && view === "today" && data.bulk.total > 0 && (
         <div className="bulksend">
           <div className="bulksend__text">
             <strong>{t("Send to everyone waiting")}</strong>
@@ -96,7 +112,7 @@ export default function TodayPage() {
       {error ? <ErrorState message={error} onRetry={reload} /> : loading && !data ? <Loading rows={6} height={230} /> : data && (
         data.cards.length === 0 ? (
           <Empty title={view === "today" ? t("You are all caught up") : t("Nothing here")}
-            text={view === "today" ? t("New patients appear here after the next daily sync.") : undefined} />
+            text={view === "today" ? t("The list fills again tomorrow with the patients who matter most.") : undefined} />
         ) : (
           <div className="notes">
             {data.cards.map((c) => (
@@ -202,13 +218,16 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
   const toast = useToast();
   useEffect(() => { setText(c.preview.text); setEditing(false); }, [c.preview.text, c.channel]);
 
-  const open = c.status === "awaiting_approval";
+  const open = c.status === "awaiting_approval" && view === "today";
+  const [asking, setAsking] = useState<"skip" | "call" | null>(null);
+  const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(locale(), { day: "numeric", month: "short" }) : "");
+  const needsReason = c.kind === "outreach";
   const picks = (c.selected ?? []) as string[];
   const messages = picks.filter((k): k is "sms" | "email" => k === "sms" || k === "email");
   const withCall = picks.includes("call");
   const isTask = messages.length === 0;  // call only, or an in-person talking point: a person does it
-  const selectable = open && !isTask && view !== "done";  // only messages can be sent in bulk
-  const canPick = open && view !== "done" && c.channels.length > 0;
+  const selectable = open && !isTask;  // only messages can be sent in bulk
+  const canPick = open && c.channels.length > 0;
   const variant = c.variant !== "standard" ? ` note--${c.variant}` : "";
 
   const act = async (fn: () => Promise<unknown>, ok: string) => { setBusy(true); await run(fn, ok); setBusy(false); };
@@ -216,8 +235,9 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
     ? t("Send {what}", { what: messages.map((m) => NAMES[m]).join(" + ") })
     : ts(c.primary_label);
   const primary = () => isTask
-    ? act(() => post(`/actions/${c.id}/called`, { outcome: c.channel === "in_person" ? "flagged" : "reached" }),
-        c.channel === "in_person" ? t("Flagged for the next visit") : t("Marked as called"))
+    ? (needsReason && c.channel === "call" ? setAsking("call")
+      : act(() => post(`/actions/${c.id}/called`, { outcome: c.channel === "in_person" ? "flagged" : "reached" }),
+          c.channel === "in_person" ? t("Flagged for the next visit") : t("Marked as called")))
     : act(() => post(`/actions/${c.id}/approve`, editing ? { body: text } : {}),
         t("{what} approved. Sending now.", { what: messages.map((m) => NAMES[m][0].toUpperCase() + NAMES[m].slice(1)).join(t(" and ")) }) +
         (withCall ? ` ${t("Call task added.")}` : ""));
@@ -260,6 +280,19 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
         </div>
         <span className={`note__badge badge--${c.badge.type}`}>{ts(c.badge.label)}</span>
       </div>
+      {c.score != null && c.kind === "outreach" && (
+        <div className="note__context" style={{ marginBottom: 6 }}>
+          <strong>{t("Score {n}", { n: c.score })}</strong>{c.reason ? ` · ${ts(c.reason)}` : ""}
+        </div>
+      )}
+      {view === "contacted" && <div className="note__context" style={{ marginBottom: 6 }}>{t("Contacted {date}", { date: day(c.contacted_at) })}</div>}
+      {view === "booked" && <div className="note__context" style={{ marginBottom: 6 }}>{t("Booked after we contacted them ({date})", { date: day(c.booked_at) })}</div>}
+      {view === "skipped" && <div className="note__context" style={{ marginBottom: 6 }}>
+        {t("Skipped: {why}", { why: t(SKIP_REASONS.find((r) => r.key === c.skip_reason)?.label ?? "Other") })}</div>}
+      {open && c.attempts > 0 && (
+        <div className="note__context" style={{ marginBottom: 6 }}>
+          {t("Tried {n} time(s), no answer. Last try {date}.", { n: c.attempts, date: day(c.attempted_at) })}</div>
+      )}
       <div className="note__action"><span className="note__action-label">{t("Action:")}</span> {show(c.action)}</div>
 
       {canPick && (
@@ -324,12 +357,18 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
       )}
 
       {c.ai_fallback && open && <div className="note__context" style={{ marginBottom: 8 }}>{t("Standard draft: the AI was busy.")}</div>}
-      {c.block_reason && <div className="note__context" style={{ marginBottom: 8 }}>{t("Not sent: {why}", { why: ts(c.block_reason.replace(/_/g, " ")) })}</div>}
+      {c.block_reason && open && <div className="note__context" style={{ marginBottom: 8 }}>{t("Not sent: {why}", { why: ts(c.block_reason.replace(/_/g, " ")) })}</div>}
 
-      {open && view !== "done" && !isTask && withCall && (
+      {open && !isTask && withCall && (
         <div className="note__context" style={{ marginBottom: 8 }}>{t("A call task for staff is added after sending.")}</div>
       )}
-      {open && view !== "done" && (
+      {view === "skipped" && (
+        <div className="note__buttons">
+          <button className="note__btn note__btn--secondary" disabled={busy}
+            onClick={() => act(() => post(`/actions/${c.id}/restore`), t("Back on the list for the next fill"))}>{t("Restore")}</button>
+        </div>
+      )}
+      {open && (
         <div className="note__buttons">
           <button className="note__btn note__btn--primary" onClick={primary}
             disabled={busy || !c.ready || (editing && !text.trim())}>{sendLabel}</button>
@@ -342,8 +381,26 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
               {editing ? t("Cancel") : t("Edit")}</button>
           )}
           <button className="note__btn note__btn--secondary" disabled={busy} aria-label={t("Skip {name}", { name: c.patient.name })}
-            onClick={() => act(() => post(`/actions/${c.id}/skip`), t("Skipped"))}>{t("Skip")}</button>
+            onClick={() => needsReason ? setAsking("skip") : act(() => post(`/actions/${c.id}/skip`), t("Skipped"))}>{t("Skip")}</button>
         </div>
+      )}
+
+      {asking && (
+        <Modal title={asking === "skip" ? t("Why skip {name}?", { name: c.patient.name }) : t("How did the call go?")}
+          sub={asking === "skip" ? t("They leave Today and will not come back by themselves. You can restore them from Skipped.") : undefined}
+          onClose={() => setAsking(null)}>
+          <div style={{ display: "grid", gap: 8, marginTop: 12 }}>
+            {(asking === "skip" ? SKIP_REASONS : CALL_RESULTS).map((r) => (
+              <button key={r.key} className="conn__btn" disabled={busy}
+                onClick={async () => {
+                  setAsking(null);
+                  if (asking === "skip") await act(() => post(`/actions/${c.id}/skip`, { reason: r.key }), t("Skipped"));
+                  else await act(() => post(`/actions/${c.id}/called`, { outcome: r.key }),
+                    r.key === "no_answer" ? t("Noted. The patient stays on Today.") : r.key === "wrong_number" || r.key === "not_interested" ? t("Moved to Skipped") : t("Marked as called"));
+                }}>{t(r.label)}</button>
+            ))}
+          </div>
+        </Modal>
       )}
     </article>
   );

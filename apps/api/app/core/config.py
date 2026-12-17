@@ -68,7 +68,6 @@ class Settings(BaseSettings):
     risk_critical: int = 80
     risk_high: int = 60
     risk_watch: int = 40
-    daily_new_actions_limit: int = 25
     today_digest_size: int = 8
     max_messages_per_patient_per_7d: int = 1
     action_cooldown_days: int = 30
