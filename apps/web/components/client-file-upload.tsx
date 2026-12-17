@@ -1,0 +1,87 @@
+"use client";
+// The one client-file upload, used on Settings > Connections, Dormant patients and Nurture. The API saves the
+// clients and visits once and then brings every page up to date (dormant labels, Nurture cycles).
+import { useState } from "react";
+import { api } from "@/lib/api";
+import { Modal } from "@/components/ui";
+import { T, useT } from "@/lib/i18n";
+
+const ENTITY_LABEL: Record<string, string> = { auto: T("Detect automatically (recommended)"), client: T("Clients"), appointment: T("Appointments"), sale: T("Sales / invoices") };
+/** Counts in the import result, named by the API in English. */
+const STAT_LABEL: Record<string, string> = {
+  clients: T("clients"), appointments: T("appointments"), sales: T("sales"), placeholder_clients: T("clients without details"),
+  packages: T("packages"), staff: T("team members"), services: T("services"), inventory: T("stock items"),
+};
+const HIDDEN = new Set(["skipped", "consent_confirmed"]);
+
+type Result = {
+  stats: Record<string, number>; skipped: string[]; read_by?: "columns" | "matching";
+  nurture?: { services: number; new_services: number; journeys: number };
+  segments?: Record<string, number>;
+};
+
+export const UPLOAD_HELP = T("One file is enough for every page: a visits export that includes the client details (Planity, Fresha or any booking software), or a client list with a last visit column. It fills Dormant patients, At-risk patients and Nurture. Rows are matched by client ID, email or phone, so the same file can be imported again. French and English files both work.");
+
+export function CsvUpload({ provider = "csv", entities = [], onDone, onClose }: { provider?: string; entities?: string[]; onDone: () => void; onClose?: () => void }) {
+  const { t, ts } = useT();
+  const [entity, setEntity] = useState("auto");
+  const [file, setFile] = useState<File | null>(null);
+  const [consent, setConsent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [result, setResult] = useState<Result | null>(null);
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!file) return;
+    setBusy(true); setErr(null); setResult(null);
+    const fd = new FormData();
+    fd.append("entity", entity); fd.append("file", file); fd.append("consent", String(consent));
+    try { setResult(await api<Result>(`/connections/csv/${provider}`, { method: "POST", body: fd })); onDone(); }
+    catch (x) { setErr(x instanceof Error ? ts(x.message) : t("Upload failed")); }
+    finally { setBusy(false); }
+  };
+  const saved = result ? Object.entries(result.stats).filter(([k, v]) => !HIDDEN.has(k) && v)
+    .map(([k, v]) => `${v} ${STAT_LABEL[k] ? t(STAT_LABEL[k]) : k.replace(/_/g, " ")}`).join(", ") : "";
+  return (
+    <form onSubmit={submit}>
+      {entities.length > 0 && (
+        <label className="field">{t("What is in the file")}<select className="input" value={entity} onChange={(e) => setEntity(e.target.value)}>
+          {["auto", ...entities].map((x) => <option key={x} value={x}>{ENTITY_LABEL[x] ? t(ENTITY_LABEL[x]) : x}</option>)}
+        </select></label>
+      )}
+      <label className="field">{t("CSV or Excel file")}<input className="input" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(e) => { setFile(e.target.files?.[0] ?? null); setResult(null); }} required /></label>
+      <label className="upload__consent">
+        <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
+        <span>{t("These clients agreed to receive messages from the clinic (for example the reminder box in the booking software, or the client file opt-in). Without this, new clients get a call from the front desk instead of texts and emails.")}</span>
+      </label>
+      {err && <div className="form-error" role="alert">{err}</div>}
+      {result && (
+        <div className="upload__result" aria-live="polite">
+          <div>{t("Imported: {what}", { what: saved || t("nothing") })}{result.stats.skipped ? ` · ${t("{n} rows skipped", { n: result.stats.skipped })}` : ""}</div>
+          {result.segments && <div>{t("Dormant patients: {n}", { n: result.segments.dormant ?? 0 })} · {t("At-risk patients: {n}", { n: result.segments.at_risk ?? 0 })}</div>}
+          {result.nurture && result.nurture.journeys > 0 && (
+            <div>{t("Nurture: {n} clients in a cycle", { n: result.nurture.journeys })}
+              {result.nurture.new_services > 0 ? ` · ${t("{n} new services: check their intervals in Nurture", { n: result.nurture.new_services })}` : ""}</div>
+          )}
+          {result.read_by === "matching" && <div className="upload__note">{t("The column names were unusual, so the columns were matched by their content.")}</div>}
+          {result.stats.consent_confirmed ? <div className="upload__note">{t("Consent recorded for {n} new clients.", { n: result.stats.consent_confirmed })}</div> : null}
+          {result.skipped.length > 0 && <ul className="upload__skipped">{result.skipped.map((s) => <li key={s}>{ts(s)}</li>)}</ul>}
+        </div>
+      )}
+      <div className="modal__actions">
+        {onClose && <button type="button" className="conn__btn" onClick={onClose}>{t("Close")}</button>}
+        <button className="conn__btn conn__btn--primary" disabled={busy || !file}>{busy ? t("Importing…") : t("Import")}</button>
+      </div>
+    </form>
+  );
+}
+
+/** The upload in a dialog, for the pages that have no Connections card (Dormant patients, Nurture). */
+export function ClientFileModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const { t } = useT();
+  return (
+    <Modal title={t("Upload a CSV or Excel export")} sub={t(UPLOAD_HELP)} onClose={onClose}>
+      <CsvUpload onDone={onDone} onClose={onClose} />
+    </Modal>
+  );
+}

@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import { api, post, useApi } from "@/lib/api";
 import { useMe } from "@/components/me";
 import { useToast } from "@/components/toast";
-import { Crumb, Empty, ErrorState, Loading, Metric, Modal } from "@/components/ui";
+import { Crumb, Empty, ErrorState, Loading, Metric } from "@/components/ui";
+import { ClientFileModal } from "@/components/client-file-upload";
 import { locale, T, useT } from "@/lib/i18n";
 
 type Step = { step: string; name: string; at: string; action_id: string | null; status: string; channel: string | null; draft: string | null; subject: string | null; script?: string | null };
@@ -15,7 +16,7 @@ type Row = {
 };
 type Anchor = "after_visit" | "before_due" | "after_due";
 type WorkflowStep = { id?: string; name: string; anchor: Anchor; days: number; action: "message" | "call"; enabled: boolean; instructions: string };
-type Workflow = { steps: WorkflowStep[]; lapse_days_after: number; daily_limit: number };
+type Workflow = { steps: WorkflowStep[]; daily_limit: number; dormant_days: number };
 type PlanStep = { id: string; name: string; action: string };
 type Page = {
   metrics: { active: number; due_7d: number; overdue: number; rebooked_30d: number; waiting_approval: number; ready_today: number | null };
@@ -104,7 +105,7 @@ export default function NurturePage() {
           <i className="ti ti-file-spreadsheet" aria-hidden="true" />
           <div>
             <div className="card__title">{t("Start with your client file")}</div>
-            <p>{t("Export your appointments from your booking software (Planity, Fresha, Zenoti or a spreadsheet) as Excel or CSV. Any columns, in French or English: the AI finds the client, the service and the visit date, and you check it before anything is saved.")}</p>
+            <p>{t("Export your appointments from your booking software (Planity, Fresha, Zenoti or a spreadsheet) as Excel or CSV, in French or English. The same upload fills Dormant patients and Nurture, and is also in Settings > Connections.")}</p>
             {owner ? <button className="table__btn" onClick={() => setImporting(true)}>{t("Import client file")}</button> : <p>{t("Ask the account owner to import it.")}</p>}
           </div>
         </div>
@@ -133,88 +134,96 @@ export default function NurturePage() {
           {tab === "workflow" && data && <WorkflowEditor owner={owner} value={data.workflow} onSaved={reload} />}
         </>
       )}
-      {importing && <ImportModal onClose={() => setImporting(false)} onDone={() => { void reload(); }} />}
+      {importing && <ClientFileModal onClose={() => setImporting(false)} onDone={() => { void reload(); }} />}
     </section>
   );
 }
 
 // ---------------------------------------------------------------------------
 
+// The note colour follows the stage, like the cards on Today: green just visited, blue rebooked, red overdue.
+const STAGE_NOTE: Record<string, string> = { thanks: " note--growth", rebooked: " note--upsell", overdue: " note--recovery" };
+
 function Journeys({ rows, plan, reload }: { rows: Row[]; plan: PlanStep[]; reload: () => Promise<void> }) {
   const { t, tn, mt } = useT();
   const fmt = useDate();
   const toast = useToast();
-  const [open, setOpen] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
   if (rows.length === 0) return <Empty title={t("Nobody here")} text={t("Clients move between these lists as their next session comes due.")} />;
 
-  const act = async (path: string, ok: string) => {
+  const act = async (id: string, path: string, ok: string) => {
+    setBusy(id);
     try { await post(path); toast(ok); await reload(); }
     catch (e) { toast(e instanceof Error ? e.message : t("Something went wrong"), true); }
+    finally { setBusy(null); }
   };
   const due = (r: Row) => r.days_until_due > 0 ? tn(r.days_until_due, "in {n} day", "in {n} days")
     : r.days_until_due === 0 ? t("today") : tn(-r.days_until_due, "{n} day late", "{n} days late");
 
   return (
-    <div className="table-wrap">
-      <table className="table nurture__table">
-        <thead><tr><th>{t("Client")}</th><th>{t("Treatment")}</th><th>{t("Next session due")}</th><th>{t("Stage")}</th><th>{t("Steps")}</th><th></th></tr></thead>
-        <tbody>
-          {rows.map((r) => {
-            const latest = r.steps[r.steps.length - 1];
-            const pending = r.steps.find((s) => s.status === "awaiting_approval");
-            return [
-              <tr key={r.id}>
-                <td>
-                  <div className="table__name">{r.name}</div>
-                  <div className="table__sub nurture__contact">
-                    <i className={`ti ti-message${r.contact.sms ? "" : "-off"}`} title={r.contact.sms ? t("Can receive texts") : t("No text consent or number")} />
-                    <i className={`ti ti-mail${r.contact.email ? "" : "-off"}`} title={r.contact.email ? t("Can receive emails") : t("No email consent or address")} />
-                    <i className={`ti ti-phone${r.contact.phone ? "" : "-off"}`} title={r.contact.phone ? t("Has a phone number") : t("No phone number")} />
-                  </div>
-                </td>
-                <td><div className="table__name nurture__clip" title={r.family}>{r.family}</div><div className="table__sub nurture__clip" title={r.service}>{r.service} · {t("every {n} days", { n: r.interval_days })}</div></td>
-                <td><div>{fmt(r.due_on)}</div><div className="table__sub">{r.next_appt ? t("Booked for {date}", { date: fmt(r.next_appt) }) : due(r)}</div>
-                  <div className="table__sub">{t("Last visit {date}", { date: fmt(r.last_visit) })}</div></td>
-                <td><span className={`nurture__stage nurture__stage--${STAGE_BADGE[r.stage] ?? "neutral"}`}>{t(STAGE_LABEL[r.stage] ?? r.stage)}</span></td>
-                <td>
-                  <div className="nurture__steps">
-                    {[...plan.map((p) => ({ id: p.id, name: p.name })), ...r.steps.filter((s) => !plan.some((p) => p.id === s.step)).map((s) => ({ id: s.step, name: s.name }))].map((k) => {
-                      const s = r.steps.find((x) => x.step === k.id);
-                      const cls = !s ? "" : s.status === "skipped" || s.status === "withdrawn" ? " nurture__dot--skip" : ["sent", "done", "replied", "approved"].includes(s.status) ? " nurture__dot--done" : " nurture__dot--open";
-                      return <span key={k.id} className={`nurture__dot${cls}`} title={`${t(k.name)}${s ? ` · ${t(STATUS_LABEL[s.status] ?? s.status)} · ${fmt(s.at)}` : ""}`} />;
-                    })}
-                  </div>
-                  <div className="table__sub nurture__nowrap">
-                    {latest ? `${t(latest.name)} · ${t(STATUS_LABEL[latest.status] ?? latest.status)}` : r.next_step_name ? t("Next: {step}", { step: t(r.next_step_name) }) : "–"}
-                  </div>
-                </td>
-                <td className="nurture__rowbtns">
-                  {pending && <button className="table__btn" onClick={() => setOpen(open === r.id ? null : r.id)}>{open === r.id ? t("Close") : t("Review")}</button>}
-                  <PauseButton id={r.id} paused={r.paused} onDone={reload} />
-                </td>
-              </tr>,
-              open === r.id && pending ? (
-                <tr key={r.id + "-draft"} className="nurture__draftrow">
-                  <td colSpan={6}>
-                    <div className="nurture__draft">
-                      <div className="note__preview-label">{pending.channel === "call" ? t("Call script") : `${t(pending.name)} · ${pending.channel === "email" ? t("Email") : t("Text message")}`}</div>
-                      {pending.subject && pending.channel !== "call" && <div className="nurture__subject">{mt(pending.subject)}</div>}
-                      <div className="nurture__body">{mt(pending.channel === "call" ? pending.script || pending.draft : pending.draft) || t("Draft is being written...")}</div>
-                      <div className="nurture__draftbtns">
-                        {pending.channel === "call"
-                          ? <button className="table__btn" onClick={() => act(`/actions/${pending.action_id}/called`, t("Marked as called"))}>{t("Mark as called")}</button>
-                          : <button className="table__btn" disabled={!pending.draft} onClick={() => act(`/actions/${pending.action_id}/approve`, t("Approved. It will be sent within the sending rules."))}>{t("Approve & send")}</button>}
-                        <button className="table__btn table__btn--ghost" onClick={() => act(`/actions/${pending.action_id}/skip`, t("Skipped"))}>{t("Skip")}</button>
-                        <Link className="table__btn table__btn--ghost" href="/">{t("Edit in Today")}</Link>
-                      </div>
-                    </div>
-                  </td>
-                </tr>
-              ) : null,
-            ];
-          })}
-        </tbody>
-      </table>
+    <div className="notes nurture__notes">
+      {rows.map((r) => {
+        const latest = r.steps[r.steps.length - 1];
+        const pending = r.steps.find((s) => s.status === "awaiting_approval" || s.status === "pending_ai");
+        const isCall = pending?.channel === "call";
+        const text = pending ? (isCall ? pending.script || pending.draft : pending.draft) : null;
+        const steps = [...plan.map((p) => ({ id: p.id, name: p.name })),
+          ...r.steps.filter((s) => !plan.some((p) => p.id === s.step)).map((s) => ({ id: s.step, name: s.name }))];
+        return (
+          <article key={r.id} className={`note nurture__note${STAGE_NOTE[r.stage] ?? ""}`}>
+            <div className="note__top">
+              <div className="note__identity">
+                <div className="note__name">{r.name}</div>
+                <div className="note__context nurture__contact">
+                  <i className={`ti ti-message${r.contact.sms ? "" : "-off"}`} title={r.contact.sms ? t("Can receive texts") : t("No text consent or number")} />
+                  <i className={`ti ti-mail${r.contact.email ? "" : "-off"}`} title={r.contact.email ? t("Can receive emails") : t("No email consent or address")} />
+                  <i className={`ti ti-phone${r.contact.phone ? "" : "-off"}`} title={r.contact.phone ? t("Has a phone number") : t("No phone number")} />
+                </div>
+              </div>
+              <span className={`note__badge badge--${STAGE_BADGE[r.stage] ?? "neutral"}`}>{t(STAGE_LABEL[r.stage] ?? r.stage)}</span>
+            </div>
+            <div className="note__action">
+              <strong>{r.family}</strong>{r.service !== r.family ? <span className="note__action-label"> · {r.service}</span> : null}
+            </div>
+            <div className="note__context">
+              {t("Next session due: {date}", { date: fmt(r.due_on) })} · {r.next_appt ? t("Booked for {date}", { date: fmt(r.next_appt) }) : due(r)}
+            </div>
+            <div className="note__context">{t("Last visit {date}", { date: fmt(r.last_visit) })} · {t("every {n} days", { n: r.interval_days })}</div>
+            <div className="nurture__stepline">
+              <div className="nurture__steps" aria-hidden="true">
+                {steps.map((k) => {
+                  const s = r.steps.find((x) => x.step === k.id);
+                  const cls = !s ? "" : s.status === "skipped" || s.status === "withdrawn" ? " nurture__dot--skip" : ["sent", "done", "replied", "approved"].includes(s.status) ? " nurture__dot--done" : " nurture__dot--open";
+                  return <span key={k.id} className={`nurture__dot${cls}`} title={`${t(k.name)}${s ? ` · ${t(STATUS_LABEL[s.status] ?? s.status)} · ${fmt(s.at)}` : ""}`} />;
+                })}
+              </div>
+              <span className="note__context">
+                {latest ? `${t(latest.name)} · ${t(STATUS_LABEL[latest.status] ?? latest.status)}` : r.next_step_name ? t("Next: {step}", { step: t(r.next_step_name) }) : t("No step yet")}
+              </span>
+            </div>
+            {pending && (
+              <div className={`note__preview${isCall ? " note__preview--plain" : ""}`}>
+                <span className="note__preview-label">{isCall ? t("Call script") : `${t(pending.name)} · ${pending.channel === "email" ? t("Email") : t("Text message")}`}</span>
+                {pending.subject && !isCall && <div className="nurture__subject">{mt(pending.subject)}</div>}
+                <div className="nurture__clamp">{text ? (isCall ? mt(text) : <>&ldquo;{mt(text)}&rdquo;</>) : t("Draft is being written...")}</div>
+              </div>
+            )}
+            <div className="note__buttons">
+              {pending && pending.action_id && (isCall
+                ? <button className="note__btn note__btn--primary" disabled={busy === r.id}
+                    onClick={() => act(r.id, `/actions/${pending.action_id}/called`, t("Marked as called"))}>{t("Mark as called")}</button>
+                : <button className="note__btn note__btn--primary" disabled={busy === r.id || !pending.draft}
+                    onClick={() => act(r.id, `/actions/${pending.action_id}/approve`, t("Approved. It will be sent within the sending rules."))}>{t("Approve & send")}</button>)}
+              {pending && pending.action_id && (
+                <button className="note__btn note__btn--secondary" disabled={busy === r.id}
+                  onClick={() => act(r.id, `/actions/${pending.action_id}/skip`, t("Skipped"))}>{t("Skip")}</button>
+              )}
+              {pending && <Link className="note__btn note__btn--secondary" href="/">{t("Edit in Today")}</Link>}
+              <PauseButton id={r.id} paused={r.paused} onDone={reload} />
+            </div>
+          </article>
+        );
+      })}
     </div>
   );
 }
@@ -230,7 +239,7 @@ function PauseButton({ id, paused, onDone }: { id: string; paused: boolean; onDo
     } catch (e) { toast(e instanceof Error ? e.message : t("Something went wrong"), true); }
   };
   return (
-    <button className="table__btn table__btn--ghost nurture__icon" onClick={toggle}
+    <button className="note__btn note__btn--secondary nurture__pause" onClick={toggle}
       title={paused ? t("Start the reminders again") : t("Stop the reminders for this client")} aria-label={paused ? t("Start the reminders again") : t("Stop the reminders for this client")}>
       <i className={`ti ${paused ? "ti-player-play" : "ti-player-pause"}`} />
     </button>
@@ -326,10 +335,9 @@ function WorkflowEditor({ owner, value, onSaved }: { owner: boolean; value: Work
   const load = (steps: WorkflowStep[]): Draft[] => [...steps].sort((a, b) => when(a) - when(b))
     .map((s, i) => ({ ...s, key: s.id ?? `new-${i}`, shown: t(s.name) }));
   const [steps, setSteps] = useState<Draft[]>(() => load(value.steps));
-  const [lapse, setLapse] = useState(value.lapse_days_after);
   const [limit, setLimit] = useState(value.daily_limit);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { setSteps(load(value.steps)); setLapse(value.lapse_days_after); setLimit(value.daily_limit); }, [value]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setSteps(load(value.steps)); setLimit(value.daily_limit); }, [value]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const set = (key: string, patch: Partial<Draft>) => setSteps((all) => all.map((s) => (s.key === key ? { ...s, ...patch } : s)));
   const add = () => {
@@ -341,7 +349,7 @@ function WorkflowEditor({ owner, value, onSaved }: { owner: boolean; value: Work
     setBusy(true);
     try {
       // A default name left as shown is saved in English, so it stays translated for everyone.
-      const body = { lapse_days_after: lapse, daily_limit: limit,
+      const body = { daily_limit: limit,
         steps: steps.map(({ key: _k, shown, ...s }) => ({ ...s, name: shown.trim() === t(s.name) ? s.name : shown.trim() })) };
       await api("/nurture/workflow", { method: "PUT", body: JSON.stringify(body) });
       toast(t("Workflow saved")); onSaved();
@@ -392,146 +400,24 @@ function WorkflowEditor({ owner, value, onSaved }: { owner: boolean; value: Work
           <button className="table__btn table__btn--ghost" onClick={() => setSteps(load(DEFAULT_STEPS))}>{t("Restore the default steps")}</button>
         </div>
       )}
-      <div className="nurture__when" style={{ marginTop: 20 }}>
-        {t("The cycle stops")} <input className="input nurture__input" type="number" value={lapse} disabled={!owner} onChange={(e) => setLapse(Number(e.target.value))} aria-label={t("Lapsed")} /> {t("days after the due date. The client then shows in Dormant patients for a win-back.")}
+      <div className="nurture__rule" style={{ marginTop: 20 }}>
+        <i className="ti ti-moon" aria-hidden="true" />
+        <div>
+          <div className="nurture__ruletitle">{t("When a client leaves the cycle")}</div>
+          <p className="nurture__steptext">
+            {t("When they count as dormant, the same rule as everywhere in the app: no visit for {n} days (Dormant after, in Settings), or 1.5 times the treatment's interval if that is longer. The last step always gets its chance first. The client then shows in Dormant patients for a win-back.", { n: value.dormant_days })}
+            {" "}<Link href="/settings">{t("Change it in Settings")}</Link>
+          </p>
+        </div>
       </div>
       <div className="nurture__bar" style={{ marginTop: 16 }}>
         <div>
-          <div className="nurture__when">{t("At most")} <input className="input nurture__input" type="number" value={limit} disabled={!owner} onChange={(e) => setLimit(Number(e.target.value))} aria-label={t("Daily limit")} /> {t("new steps a day.")}</div>
+          <div className="nurture__when">{t("At most")} <input className="input nurture__input" type="number" min={1} max={500} value={limit} disabled={!owner} onChange={(e) => setLimit(Number(e.target.value))} aria-label={t("Daily limit")} /> {t("new cards a day.")}</div>
+          <p className="nurture__steptext" style={{ marginTop: 8 }}>{t("Spreads the work after a big import. When more clients are due a step on the same day, thank-yous go first, then reminders, follow-ups and calls, earliest due date first; the rest wait for the next day.")}</p>
           <p className="nurture__steptext" style={{ marginTop: 8 }}>{t("A booking stops the steps tied to the due date; a new visit starts a new cycle. Never two messages within 3 days. Clients without consent for texts or emails get the first call step instead of messages.")}</p>
         </div>
         {owner && <button className="table__btn" disabled={busy} onClick={save}>{busy ? t("Saving…") : t("Save workflow")}</button>}
       </div>
     </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-
-type Preview = {
-  sheet: string; sheets: { name: string; rows: number; score: number }[]; header_row: number; headers: string[];
-  samples: string[][]; rows: number; mapping: Record<string, string | null>; mapping_source: "saved" | "ai" | "rules";
-  fields: { key: string; label: string; group: string; required?: boolean }[]; missing: string[]; date_order: string;
-};
-type Result = { stats: Record<string, number>; skipped: string[] };
-
-const FIELD_HELP: Record<string, string> = {
-  full_name: T("Client name"), first_name: T("First name"), last_name: T("Last name"), email: T("Email"), phone: T("Phone"),
-  client_id: T("Client ID"), service: T("Service"), category: T("Service category"), visit_date: T("Visit date"),
-  visit_time: T("Visit time"), status: T("Attended / status"), price: T("Price"), provider: T("Staff member"),
-  booked_date: T("Booked on"), sms_opt_in: T("SMS consent"), email_opt_in: T("Email consent"),
-};
-const GROUPS: [string, string][] = [["client", T("Client")], ["visit", T("Visit")], ["consent", T("Consent")]];
-
-function ImportModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
-  const { t } = useT();
-  const [file, setFile] = useState<File | null>(null);
-  const [preview, setPreview] = useState<Preview | null>(null);
-  const [mapping, setMapping] = useState<Record<string, string | null>>({});
-  const [consent, setConsent] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const [result, setResult] = useState<Result | null>(null);
-
-  const load = async (f: File, sheet?: string) => {
-    setBusy(true); setErr(null);
-    const fd = new FormData();
-    fd.append("file", f);
-    if (sheet) fd.append("sheet", sheet);
-    try { const p = await api<Preview>("/nurture/preview", { method: "POST", body: fd }); setPreview(p); setMapping(p.mapping); }
-    catch (x) { setErr(x instanceof Error ? x.message : t("Upload failed")); setPreview(null); }
-    finally { setBusy(false); }
-  };
-  const submit = async () => {
-    if (!file || !preview) return;
-    setBusy(true); setErr(null);
-    const fd = new FormData();
-    fd.append("file", file); fd.append("sheet", preview.sheet); fd.append("mapping", JSON.stringify(mapping)); fd.append("consent", String(consent));
-    try { setResult(await api<Result>("/nurture/import", { method: "POST", body: fd })); onDone(); }
-    catch (x) { setErr(x instanceof Error ? x.message : t("Import failed")); }
-    finally { setBusy(false); }
-  };
-  const col = (h: string | null) => (preview && h ? preview.headers.indexOf(h) : -1);
-  const sample = (h: string | null) => {
-    const i = col(h);
-    return i < 0 || !preview ? "" : preview.samples.map((r) => r[i]).filter(Boolean).slice(0, 2).join(" · ");
-  };
-  const contact = ["full_name", "first_name", "last_name", "email", "phone", "client_id"].some((k) => mapping[k]);
-  const ready = contact && mapping.service && mapping.visit_date;
-
-  return (
-    <Modal title={t("Import client file")} sub={t("Excel (.xlsx) or CSV. Any layout, in French or English.")} onClose={onClose}>
-      {result ? (
-        <div aria-live="polite">
-          <div className="nurture__result">
-            <Metric label={t("Clients")} value={String(result.stats.clients)} />
-            <Metric label={t("Visits")} value={String(result.stats.visits)} />
-            <Metric label={t("New services")} value={String(result.stats.new_services)} />
-            <Metric label={t("Clients in a cycle")} value={String(result.stats.journeys)} />
-          </div>
-          {result.stats.skipped > 0 && (
-            <details className="nurture__skipped"><summary>{t("{n} rows skipped", { n: result.stats.skipped })}</summary>
-              <ul>{result.skipped.map((s) => <li key={s}>{s}</li>)}</ul></details>
-          )}
-          <p className="table__sub">{t("Check the intervals in Services & intervals, then press Find who to contact today.")}</p>
-          <div className="modal__actions"><button className="table__btn" onClick={onClose}>{t("Done")}</button></div>
-        </div>
-      ) : (
-        <>
-          <label className="field">{t("File")}
-            <input className="input" type="file" accept=".xlsx,.xlsm,.csv,.tsv,.txt,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-              onChange={(e) => { const f = e.target.files?.[0] ?? null; setFile(f); setResult(null); if (f) void load(f); }} />
-          </label>
-          {busy && !preview && <div className="table__sub" role="status">{t("Reading the file…")}</div>}
-          {preview && (
-            <>
-              {preview.sheets.length > 1 && (
-                <label className="field">{t("Sheet")}
-                  <select className="input" value={preview.sheet} onChange={(e) => file && load(file, e.target.value)}>
-                    {preview.sheets.map((s) => <option key={s.name} value={s.name}>{s.name} ({t("{n} rows", { n: s.rows })})</option>)}
-                  </select>
-                </label>
-              )}
-              <div className={`nurture__source nurture__source--${preview.mapping_source}`}>
-                <i className={`ti ${preview.mapping_source === "ai" ? "ti-sparkles" : preview.mapping_source === "saved" ? "ti-history" : "ti-columns"}`} />{" "}
-                {preview.mapping_source === "ai" ? t("The AI matched the columns. Check them below.")
-                  : preview.mapping_source === "saved" ? t("Same columns as your last import: the same choices are used.")
-                  : t("Columns matched by their names. Check them below.")}
-                {" "}{t("{n} rows in '{sheet}'.", { n: preview.rows, sheet: preview.sheet })}
-              </div>
-              <div className="nurture__map">
-                {GROUPS.map(([g, label]) => (
-                  <div key={g} className="nurture__mapgroup">
-                    <div className="nurture__maptitle">{t(label)}</div>
-                    {preview.fields.filter((f) => f.group === g).map((f) => (
-                      <label key={f.key} className="nurture__maprow">
-                        <span>{t(FIELD_HELP[f.key] ?? f.label)}{f.required ? " *" : ""}</span>
-                        <select className="input" value={mapping[f.key] ?? ""} onChange={(e) => setMapping({ ...mapping, [f.key]: e.target.value || null })}>
-                          <option value="">{t("— not in the file —")}</option>
-                          {preview.headers.map((h) => <option key={h} value={h}>{h}</option>)}
-                        </select>
-                        <span className="table__sub nurture__clip" title={sample(mapping[f.key])}>{sample(mapping[f.key])}</span>
-                      </label>
-                    ))}
-                  </div>
-                ))}
-              </div>
-              {!contact && <div className="form-error">{t("Choose at least one of: client name, email or phone.")}</div>}
-              {!mapping.sms_opt_in && !mapping.email_opt_in && (
-                <label className="nurture__consent">
-                  <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
-                  <span>{t("These clients agreed to receive messages from the clinic (for example the reminder box in the booking software, or the client file opt-in). Without this, new clients get a call from the front desk instead of texts and emails.")}</span>
-                </label>
-              )}
-            </>
-          )}
-          {err && <div className="form-error" role="alert">{err}</div>}
-          <div className="modal__actions">
-            <button className="table__btn table__btn--ghost" onClick={onClose}>{t("Cancel")}</button>
-            <button className="table__btn" disabled={busy || !ready} onClick={submit}>{busy && preview ? t("Importing…") : t("Import")}</button>
-          </div>
-        </>
-      )}
-    </Modal>
   );
 }

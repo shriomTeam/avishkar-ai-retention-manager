@@ -159,11 +159,14 @@ Only **sending** is set up. Replies, STOP handling and delivery status webhooks 
 The Nurture page (Daily → Nurture) keeps every client on their treatment cycle. It is for clinics whose booking
 software has no API (Planity, Fresha, a spreadsheet): the owner uploads an export.
 
-1. **Import.** Upload an Excel or CSV file with any layout, in French or English. The importer picks the sheet that looks
-   like a visit list (a Planity export has six summary sheets before "Détails RDV"), finds the header row, and maps the
-   columns by name and by their values. The AI improves the mapping when it is on (it sees masked examples only).
-   Staff check the mapping before anything is saved, and the same columns next month reuse it. Dates can be ISO, day
-   first or month first; "Venu: Oui / Non" becomes attended or no-show; +33 and 06… phone numbers are kept.
+1. **One upload for every page.** Settings → Connections, Dormant patients and Nurture open the same upload
+   (`POST /api/connections/csv/{provider}`, wired in `orchestration.import_client_file`). The file's clients and visits
+   are saved once; then patients are labelled at once (dormant, at risk; no cards are created) and Nurture learns the
+   services and rebuilds every client's cycle. Known column names are read first (French and English, any sheet of an
+   .xlsx). When they find no visit date in an "any other file" upload, Nurture's column matching (by name and values,
+   the AI's when it is on, which sees masked examples only) looks at the file before anything is saved, so a visits
+   file is never saved as a bare client list. Dates can be ISO, day first or month first; "Venu: Oui / Non" becomes
+   attended or no-show; +33 and 06… phone numbers are kept.
 2. **Services and intervals.** Each service gets the days until the next session, a group (services that share one
    reminder) and an add-on flag ("Option …" never gets its own reminder). The AI suggests them; keyword rules are the
    backup; staff can change any of them.
@@ -171,16 +174,19 @@ software has no API (Planity, Fresha, a spreadsheet): the owner uploads an expor
    visit, before the due date or after it), a type (a text or email, or a call task for the front desk), optional
    instructions for the AI, and on/off; at most 10 steps. The default: a thank-you 1 day after every visit, a reminder
    7 days before the due date, a follow-up 7 days after it, a call task 21 days after it. A booking stops the steps
-   tied to the due date; a new visit starts a new cycle; after 90 days the client is left to the Dormant list. Saving
-   refuses two due-date steps on the same day and a lapse before the last step.
+   tied to the due date; a new visit starts a new cycle. A client leaves the cycle when they count as dormant, with the
+   same rule as the rest of the app: Settings → "Dormant after" days without a visit, or 1.5 × the treatment's
+   interval if longer, but never before the last step. "At most N new cards a day" (default 30) spreads the work after
+   a big import. Saving refuses two due-date steps on the same day.
 4. **Steps are cards.** Each step is an action with an AI draft (templates when the AI is off) in the clinic language,
-   approved on the Nurture page or in Today and sent with the usual consent, quiet-hour and 7-day checks. Never two
+   approved on the Nurture cards (the same sticky notes as Today) or in Today and sent with the usual consent, quiet-hour and 7-day checks. Never two
    messages within 3 days. Clients without consent for texts or emails get the first call step instead of messages
    (nothing, if there is no call step). The daily rules job creates the steps; **Find who to contact today** does it
    at once.
 
-Consent: a Planity export has no marketing-consent column. The import asks the owner to confirm that the clients agreed
-to receive messages; without that tick, new clients get calls only.
+Consent: a Planity export has no marketing-consent column. The upload asks the owner to confirm that the clients agreed
+to receive messages; the tick applies to new clients on each channel the file has no consent column for, never undoes
+a STOP or an unsubscribe, and known clients keep what they had. Without it, new clients get calls only.
 
 ## Card colors on the Today page
 
