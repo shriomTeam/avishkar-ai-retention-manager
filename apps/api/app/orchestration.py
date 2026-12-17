@@ -6,7 +6,7 @@ import uuid
 from sqlalchemy import select
 
 from app.core.db import SessionLocal
-from app.modules import actions, reports, rules
+from app.modules import actions, nurture, reports, rules
 from app.modules.connectors import Connection, active_connections, begin_sync
 from app.modules.sync import sync_connection
 from app.modules.tenancy import Tenant, list_tenants
@@ -47,6 +47,7 @@ def run_rules_job(tenant_id: uuid.UUID | None = None) -> int:
         with SessionLocal() as db:
             tenant = db.scalar(select(Tenant).where(Tenant.id == tid))
             new_ids = rules.run_rules(db, tenant)
+            new_ids += nurture.run_nurture(db, tenant)  # treatment-cycle steps: thank-you, due reminder, follow-up, call
             db.commit()
         actions.request_analysis(new_ids)  # after commit, so the worker can see the rows
         total += len(new_ids)

@@ -8,6 +8,14 @@ const EXACT: Record<string, string> = {
   "Service recovery": "Rattrapage de service", "Follow up on reply": "Suivi d'une réponse", "Reply to patient": "Réponse au patient",
   "Review request": "Demande d'avis", "Membership pitch": "Proposition d'abonnement", "Text typed by staff": "SMS écrit par l'équipe",
   Text: "SMS", Email: "E-mail", Call: "Appel",
+  // nurture cards
+  "Thank you": "Merci", "Due soon": "Bientôt à renouveler", Overdue: "En retard",
+  "Thank-you message after the visit": "Message de remerciement après la visite", "Follow-up to rebook": "Relance pour reprendre rendez-vous",
+  "Reminder: treatment coming due": "Rappel : soin bientôt à renouveler",
+  "Thank-you after visit": "Remerciement après la visite", "Treatment due reminder": "Rappel de soin à renouveler",
+  "Rebooking follow-up": "Relance de prise de rendez-vous", "Rebooking call": "Appel de prise de rendez-vous",
+  "Nurture: thank-you": "Fidélisation : remerciement", "Nurture: treatment due": "Fidélisation : soin à renouveler",
+  "Nurture: follow-up": "Fidélisation : relance", "Nurture: rebooking call": "Fidélisation : appel",
   "Draft to approve": "Brouillon à approuver", "Needs a person": "Besoin d'une personne", "Patient wrote": "Le patient a écrit",
   "AI replied": "L'IA a répondu", Sent: "Envoyé", Patient: "Patient", "Automatic reply": "Réponse automatique",
   "AI reply (auto-reply)": "Réponse de l'IA (réponse automatique)", Message: "Message",
@@ -50,6 +58,12 @@ const MISSING: [string, string][] = [
   ["invoice id", "numéro de facture"], ["sale date", "date de vente"], ["amount", "montant"],
 ];
 
+const D = String.raw`(\d{4})-(\d{2})-(\d{2})`;
+const frDate = (m: RegExpMatchArray, i: number) => `${m[i + 2]}/${m[i + 1]}/${m[i]}`;
+
+// The default nurture step names, as the API names them in its messages.
+const stepFr = (name: string) => ({ "Thank-you": "Remerciement", Reminder: "Rappel", "Follow-up": "Relance", Call: "Appel" } as Record<string, string>)[name] ?? name;
+
 const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
   // Bulk email messages
   [/^The subject is empty\.?$/, () => "L'objet est vide"],
@@ -75,6 +89,19 @@ const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^No column found for: (.+)\. Columns in the file: (.*)$/, (m) =>
     `Colonne introuvable : ${MISSING.reduce((s, [en, fr]) => s.replace(en, fr), m[1])}. Colonnes du fichier : ${m[2]}`],
   [/^file has more than ([\d,]+) rows; split it$/, (m) => `Le fichier compte plus de ${m[1].replace(/,/g, " ")} lignes ; divisez-le`],
+  // nurture card context lines
+  [new RegExp(`^(.+) · visited ${D} · next due ${D}$`), (m) => `${m[1]} · visite le ${frDate(m, 2)} · prochaine séance conseillée le ${frDate(m, 5)}`],
+  [new RegExp(`^(.+) · due ${D} · every (\\d+) days$`), (m) => `${m[1]} · à renouveler le ${frDate(m, 2)} · tous les ${m[5]} jours`],
+  [new RegExp(`^(.+) · due ${D} · no consent for messages: call to rebook$`), (m) => `${m[1]} · à renouveler le ${frDate(m, 2)} · pas de consentement aux messages : appeler pour reprendre rendez-vous`],
+  [new RegExp(`^(.+) · overdue by (\\d+) days · reminder sent ${D}$`), (m) => `${m[1]} · ${m[2]} jours de retard · rappel envoyé le ${frDate(m, 3)}`],
+  [/^(.+) · overdue by (\d+) days · no booking after (\d+) messages$/, (m) => `${m[1]} · ${m[2]} jours de retard · pas de réservation après ${m[3]} messages`],
+  // nurture workflow errors
+  [/^(.+) and (.+) are on the same day; move one of them$/, (m) => `${stepFr(m[1])} et ${stepFr(m[2])} tombent le même jour ; déplacez l'une des deux`],
+  [/^A client can only lapse after the last step$/, () => "Le cycle ne peut s'arrêter qu'après la dernière étape"],
+  [/^Every step needs a name$/, () => "Chaque étape doit avoir un nom"],
+  [/^(.+): days must be between (\d+) and (\d+)$/, (m) => `${stepFr(m[1])} : le nombre de jours doit être entre ${m[2]} et ${m[3]}`],
+  [/^(.+): choose when it happens and what it does$/, (m) => `${stepFr(m[1])} : choisissez quand elle a lieu et ce qu'elle fait`],
+  [/^A workflow has at most (\d+) steps$/, (m) => `Un parcours compte au plus ${m[1]} étapes`],
   [/^(\d+) patients? needs? you today$/, (m) => `${m[1]} ${plural(+m[1], "patient a", "patients ont")} besoin de vous aujourd'hui`],
   [/^(.+), (\d+) (\w+) · (\d+) contacted · (\d+) completed yesterday · \$([\d,]+) recovered this week$/,
     (m) => `${DAYS[m[1]] ?? m[1]} ${m[2]} ${FULL_MONTHS[m[3]] ?? m[3]} · ${m[4]} ${plural(+m[4], "contacté", "contactés")} · ${m[5]} terminés hier · ${money(m[6])} récupérés cette semaine`],
@@ -137,9 +164,14 @@ function frAction(s: string) {
 const money = (digits: string) => `${Math.round(Number(digits.replace(/,/g, ""))).toLocaleString("fr-FR")} $`;
 const ltv = (usd: string) => `${money(usd.slice(1))} de valeur à vie`;
 
+// Nurture card lines carry ISO dates (so the rules above can read them); in English show them as "Dec 16, 2026".
+const NURTURE_LINE = / · (visited|due|overdue by) /;
+const enDate = (y: string, m: string, d: string) =>
+  new Date(Date.UTC(+y, +m - 1, +d)).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+
 export function serverText(lang: Lang, text: string | null | undefined): string {
   if (!text) return text ?? "";
-  if (lang !== "fr") return text;
+  if (lang !== "fr") return NURTURE_LINE.test(text) ? text.replace(/(\d{4})-(\d{2})-(\d{2})/g, (_, y, m, d) => enDate(y, m, d)) : text;
   if (EXACT[text]) return EXACT[text];
   for (const [re, fn] of RULES) {
     const m = text.match(re);

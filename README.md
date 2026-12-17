@@ -46,6 +46,7 @@ Each folder in `apps/api/app/modules/` is one module. It owns its tables, its lo
 | `outreach` | Consent checks, SMS and email sending, replies, delivery status |
 | `webhooks` | Twilio and SendGrid callbacks (signature checked) |
 | `reports` | Attribution of bookings to outreach, Reports page |
+| `nurture` | Treatment-cycle journeys from any client export: thank-you, due reminder, follow-up, call task |
 
 **Rule:** a module uses another module only through its `__init__.py`. A test (`tests/test_architecture.py`) fails if code reaches inside another module. `app/orchestration.py` is the only place that wires several modules into one workflow.
 
@@ -152,6 +153,34 @@ Only **sending** is set up. Replies, STOP handling and delivery status webhooks 
 - **SMS (Twilio), Connections → SMS → Configure.** The owner picks the clinic's sending number: use a free number from the shared Twilio account, or search by area code and **buy** one (the app shows Twilio's monthly price and asks for confirmation first; it never buys by accident). Clinics see only numbers whose Twilio name starts with `retention` (set `TWILIO_POOL_PREFIX=*` to show all). Set `TWILIO_MESSAGING_SERVICE_SID` if new numbers must join your A2P 10DLC Messaging Service.
 - **Email (SendGrid), Connections → Email → Configure.** The owner sets the from name, the from address (checked against your verified SendGrid domains) and the postal address. Emails are blocked until the postal address is set (CAN-SPAM). "Send test email to me" sends one sample to the owner.
 - **WhatsApp and phone call tasks** are placeholders.
+
+## Nurture (treatment-cycle reminders)
+
+The Nurture page (Daily → Nurture) keeps every client on their treatment cycle. It is for clinics whose booking
+software has no API (Planity, Fresha, a spreadsheet): the owner uploads an export.
+
+1. **Import.** Upload an Excel or CSV file with any layout, in French or English. The importer picks the sheet that looks
+   like a visit list (a Planity export has six summary sheets before "Détails RDV"), finds the header row, and maps the
+   columns by name and by their values. The AI improves the mapping when it is on (it sees masked examples only).
+   Staff check the mapping before anything is saved, and the same columns next month reuse it. Dates can be ISO, day
+   first or month first; "Venu: Oui / Non" becomes attended or no-show; +33 and 06… phone numbers are kept.
+2. **Services and intervals.** Each service gets the days until the next session, a group (services that share one
+   reminder) and an add-on flag ("Option …" never gets its own reminder). The AI suggests them; keyword rules are the
+   backup; staff can change any of them.
+3. **Workflow.** A list of steps the owner edits on the Workflow tab. Each step has a name, a time (days after the
+   visit, before the due date or after it), a type (a text or email, or a call task for the front desk), optional
+   instructions for the AI, and on/off; at most 10 steps. The default: a thank-you 1 day after every visit, a reminder
+   7 days before the due date, a follow-up 7 days after it, a call task 21 days after it. A booking stops the steps
+   tied to the due date; a new visit starts a new cycle; after 90 days the client is left to the Dormant list. Saving
+   refuses two due-date steps on the same day and a lapse before the last step.
+4. **Steps are cards.** Each step is an action with an AI draft (templates when the AI is off) in the clinic language,
+   approved on the Nurture page or in Today and sent with the usual consent, quiet-hour and 7-day checks. Never two
+   messages within 3 days. Clients without consent for texts or emails get the first call step instead of messages
+   (nothing, if there is no call step). The daily rules job creates the steps; **Find who to contact today** does it
+   at once.
+
+Consent: a Planity export has no marketing-consent column. The import asks the owner to confirm that the clients agreed
+to receive messages; without that tick, new clients get calls only.
 
 ## Card colors on the Today page
 

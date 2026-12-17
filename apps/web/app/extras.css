@@ -425,3 +425,83 @@ a.nav__item { text-decoration: none; }
   .bv-savebar__text { flex-basis: 100%; }
 }
 @media (prefers-reduced-motion: reduce) { .bv-style, .bv-strength__bar span, .bv-stage { transition: none; } .bv-spin { animation: none; } }
+
+/* ---------- Nurture ---------- */
+.nurture__head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.nurture__head .sub { max-width: 640px; }
+.nurture__actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.nurture__actions .ti, .nurture__bar .ti { margin-right: 4px; }
+.nurture__empty { display: flex; gap: 20px; align-items: flex-start; padding: 28px; }
+.nurture__empty > .ti { font-size: 40px; color: var(--av-text-muted); }
+.nurture__empty p { color: var(--av-text-muted); font-size: 14px; max-width: 620px; margin: 6px 0 16px; line-height: 1.55; }
+.nurture__filters { margin-bottom: 1rem; }
+.nurture__table td { vertical-align: top; }
+.nurture__table th, .nurture__table td { padding-left: 12px; padding-right: 12px; }
+.nurture__table .table__sub, .nurture__table th { white-space: normal; }
+.nurture__nowrap { white-space: nowrap; }
+.nurture__clip { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nurture__contact { display: flex; gap: 6px; font-size: 15px; margin-top: 2px; }
+.nurture__contact .ti[class*="-off"] { opacity: .35; }
+.nurture__stage { display: inline-block; font-size: 12px; font-weight: 500; padding: 3px 10px; border-radius: 999px; white-space: nowrap; background: #f1f1f1; color: #444; }
+.nurture__stage--growth { background: #e7f6d5; color: #2f5d0c; }
+.nurture__stage--watch { background: #fff3d6; color: #7a5300; }
+.nurture__stage--high { background: #ffe4d6; color: #8a3200; }
+.nurture__stage--critical { background: #fde0e0; color: #8f1d1d; }
+.nurture__stage--upsell { background: #e1efff; color: #1d4f8f; }
+.nurture__steps { display: flex; gap: 5px; margin: 4px 0; }
+.nurture__dot { width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid var(--av-border-strong); background: #fff; }
+.nurture__dot--open { background: #ffd66b; border-color: #e0ad2a; }
+.nurture__dot--done { background: #7bc043; border-color: #5a9a2a; }
+.nurture__dot--skip { background: repeating-linear-gradient(45deg, #ddd 0 2px, #fff 2px 4px); }
+.nurture__rowbtns { white-space: nowrap; text-align: right; }
+.nurture__rowbtns .table__btn { margin-left: 6px; }
+.nurture__icon { padding: 0 12px !important; }
+.table__btn.nurture__icon i.ti { display: inline-block; font-size: 16px; }  /* clinic.css hides icons in buttons; this one has no text */
+.nurture__draftrow td { background: #fafafa; }
+/* The clinic table style (clinic.css) right-aligns the last cell and widens the third column; not here. */
+.table.nurture__table th, .table.nurture__table td { padding-left: 12px; padding-right: 12px; }
+.table.nurture__table td:nth-child(3) { min-width: 0; }
+.table.nurture__table th { white-space: normal; }
+.table.nurture__table .nurture__draftrow td { text-align: left; width: auto; }
+.nurture__draft { padding: 6px 4px; max-width: min(760px, calc(100vw - 340px)); position: sticky; left: 16px; }
+.nurture__subject { font-weight: 600; margin: 6px 0 2px; }
+.nurture__body { white-space: pre-wrap; font-size: 14px; line-height: 1.55; margin: 6px 0 12px; }
+.nurture__draftbtns { display: flex; gap: 8px; flex-wrap: wrap; }
+.nurture__bar { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-bottom: 1rem; flex-wrap: wrap; }
+.nurture__bar .sub { max-width: 680px; }
+.nurture__input { width: 76px; min-height: 36px !important; padding: 6px 10px !important; }
+.nurture__input--wide { width: 240px; }
+.nurture__days { display: flex; align-items: center; gap: 6px; }
+.nurture__reason { max-width: 420px; white-space: normal; }
+.nurture__src { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: #eee; color: #555; margin-right: 4px; }
+.nurture__src--ai { background: var(--av-accent); color: #1B3300; }
+.nurture__src--staff { background: #1f1f1f; color: #fff; }
+.nurture__off td { opacity: .5; }
+.nurture__workflow { padding: 24px; }
+.nurture__when { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; text-transform: none; letter-spacing: 0; font-size: 14px; color: var(--av-text); }
+.nurture__flag { display: inline-flex; gap: 6px; align-items: center; margin-left: 8px; font-size: 13px; color: var(--av-text-muted); }
+.nurture__steptext { color: var(--av-text-muted); font-size: 14px; margin: -6px 0 0; max-width: 620px; line-height: 1.5; }
+.nurture__source { font-size: 13px; padding: 10px 12px; border-radius: 10px; background: #f4f4f4; margin: 12px 0; }
+.nurture__source--ai { background: #f0fbe3; }
+.nurture__map { display: grid; gap: 14px; margin-top: 8px; max-height: 46vh; overflow: auto; padding-right: 4px; }
+.nurture__maptitle { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--av-text-muted); margin-bottom: 6px; }
+.nurture__maprow { display: grid; grid-template-columns: 150px 1fr 150px; gap: 10px; align-items: center; font-size: 14px; margin-bottom: 6px; }
+.nurture__maprow .input { min-height: 38px !important; padding: 6px 10px; }
+.nurture__consent { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; color: var(--av-text-muted); margin-top: 14px; line-height: 1.5; }
+.nurture__consent input { margin-top: 3px; }
+.nurture__result { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 12px 0; }
+.nurture__skipped { font-size: 13px; color: var(--av-text-muted); margin-bottom: 10px; }
+.modal:has(.nurture__map), .modal:has(.nurture__result) { max-width: 760px; width: 100%; }
+@media (max-width: 760px) {
+  .nurture__maprow { grid-template-columns: 1fr; gap: 4px; }
+  .nurture__result { grid-template-columns: repeat(2, 1fr); }
+  .nurture__clip { max-width: 160px; }
+}
+/* Nurture workflow editor: steps the clinic can add, change and remove */
+.nurture__stephead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.nurture__stephead .input, .nurture__when .input, .nurture__instructions { margin-top: 0; }
+.nurture__input--name { width: 280px; font-weight: 600; }
+.nurture__select { width: auto; min-height: 36px !important; padding: 6px 10px !important; }
+.nurture__instructions { display: block; margin-top: 10px !important; max-width: 620px; font-size: 13px; }
+.nurture__stepadd { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.nurture__off .how-stage__body > *:not(.nurture__stephead) { opacity: .5; }

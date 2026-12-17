@@ -7,7 +7,7 @@ import { post, useApi } from "@/lib/api";
 import { LangToggle, T, useT } from "@/lib/i18n";
 
 const NAV: { label?: string; items: { href: string; icon: string; text: string }[] }[] = [
-  { label: T("Daily"), items: [{ href: "/", icon: "ti-sun", text: T("Today") }, { href: "/conversations", icon: "ti-messages", text: T("Conversations") }] },
+  { label: T("Daily"), items: [{ href: "/", icon: "ti-sun", text: T("Today") }, { href: "/conversations", icon: "ti-messages", text: T("Conversations") }, { href: "/nurture", icon: "ti-plant-2", text: T("Nurture") }] },
   {
     label: T("Intelligence"),
     items: [
