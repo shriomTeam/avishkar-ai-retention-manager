@@ -199,7 +199,7 @@ def test_settings_request_accepts_only_known_languages():
 
     from app.modules.tenancy.router import SettingsBody
 
-    base = dict(name="C", timezone="America/Phoenix", dormant_days=60, daily_new_actions_limit=10, today_digest_size=8,
+    base = dict(name="C", timezone="America/Phoenix", dormant_days=60, today_digest_size=8,
                 max_messages_per_patient_per_7d=2)
     assert SettingsBody(**base, language="fr").language == "fr"
     assert SettingsBody(**base).language is None  # not sent: leave as it is

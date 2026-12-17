@@ -16,6 +16,11 @@ type Pms = {
   sync: SyncInfo | null; webhook_url: string | null; webhook_signed: boolean;
 };
 const ENTITY_LABEL: Record<string, string> = { client: T("Clients"), appointment: T("Appointments"), sale: T("Sales / invoices") };
+/** Counts in the import result, named by the API in English. */
+const STAT_LABEL: Record<string, string> = {
+  clients: T("clients"), appointments: T("appointments"), sales: T("sales"), placeholder_clients: T("clients without details"),
+  packages: T("packages"), staff: T("team members"), services: T("services"), inventory: T("stock items"),
+};
 
 /** Status lines the API writes in English. */
 const statusLabel = (s: string) => serverText(currentLang(), s);
@@ -93,7 +98,7 @@ export default function ConnectionsPage() {
 
       {channel === "sms" && <SmsModal owner={!!isOwner} onClose={() => setChannel(null)} onDone={() => { setChannel(null); void reload(); }} />}
       {channel === "email" && <EmailModal owner={!!isOwner} onClose={() => setChannel(null)} onDone={() => { setChannel(null); void reload(); }} />}
-      {csvFor && <Modal title={t("Upload a CSV export")} sub={t("Clients first, then appointments and sales. Rows are matched by client ID, email or phone.")} onClose={() => setCsvFor(null)}>
+      {csvFor && <Modal title={t("Upload a CSV or Excel export")} sub={t("Clients first, then appointments and sales. Rows are matched by client ID, email or phone. French and English files both work.")} onClose={() => setCsvFor(null)}>
         <CsvUpload provider={csvFor.key} entities={csvFor.csv_entities} onDone={() => void reload()} />
         <div className="modal__actions"><button className="conn__btn" onClick={() => setCsvFor(null)}>{t("Close")}</button></div>
       </Modal>}
@@ -259,7 +264,7 @@ function WebhookBox({ pms, onChanged }: { pms: Pms; onChanged: () => void }) {
 }
 
 function CsvUpload({ provider, entities, onDone }: { provider: string; entities: string[]; onDone: () => void }) {
-  const { t } = useT();
+  const { t, ts } = useT();
   const [entity, setEntity] = useState(entities[0] ?? "client");
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
@@ -272,7 +277,7 @@ function CsvUpload({ provider, entities, onDone }: { provider: string; entities:
     const fd = new FormData();
     fd.append("entity", entity); fd.append("file", file);
     try { setResult(await api(`/connections/csv/${provider}`, { method: "POST", body: fd })); onDone(); }
-    catch (x) { setErr(x instanceof Error ? x.message : t("Upload failed")); }
+    catch (x) { setErr(x instanceof Error ? ts(x.message) : t("Upload failed")); }
     finally { setBusy(false); }
   };
   return (
@@ -280,13 +285,13 @@ function CsvUpload({ provider, entities, onDone }: { provider: string; entities:
       <label className="field">{t("What is in the file")}<select className="input" value={entity} onChange={(e) => setEntity(e.target.value)}>
         {entities.map((x) => <option key={x} value={x}>{ENTITY_LABEL[x] ? t(ENTITY_LABEL[x]) : x}</option>)}
       </select></label>
-      <label className="field">{t("CSV file")}<input className="input" type="file" accept=".csv,text/csv" onChange={(e) => setFile(e.target.files?.[0] ?? null)} required /></label>
+      <label className="field">{t("CSV or Excel file")}<input className="input" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(e) => setFile(e.target.files?.[0] ?? null)} required /></label>
       {err && <div className="form-error" role="alert">{err}</div>}
       {result && (
         <div style={{ fontSize: 13, marginTop: 10 }} aria-live="polite">
-          {t("Imported: {what}", { what: Object.entries(result.stats).filter(([k, v]) => k !== "skipped" && v).map(([k, v]) => `${v} ${k.replace(/_/g, " ")}`).join(", ") || t("nothing") })}
+          {t("Imported: {what}", { what: Object.entries(result.stats).filter(([k, v]) => k !== "skipped" && v).map(([k, v]) => `${v} ${STAT_LABEL[k] ? t(STAT_LABEL[k]) : k.replace(/_/g, " ")}`).join(", ") || t("nothing") })}
           {result.stats.skipped ? ` · ${t("{n} rows skipped", { n: result.stats.skipped })}` : ""}
-          {result.skipped.length > 0 && <ul style={{ margin: "6px 0 0", paddingLeft: 18, color: "var(--av-text-muted)" }}>{result.skipped.map((s) => <li key={s}>{s}</li>)}</ul>}
+          {result.skipped.length > 0 && <ul style={{ margin: "6px 0 0", paddingLeft: 18, color: "var(--av-text-muted)" }}>{result.skipped.map((s) => <li key={s}>{ts(s)}</li>)}</ul>}
         </div>
       )}
       <div className="modal__actions"><button className="conn__btn conn__btn--primary" disabled={busy || !file}>{busy ? t("Importing…") : t("Import")}</button></div>

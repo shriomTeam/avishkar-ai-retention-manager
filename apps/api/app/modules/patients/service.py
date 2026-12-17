@@ -1,3 +1,4 @@
+import re
 import statistics
 import uuid
 from collections import Counter, defaultdict
@@ -5,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.db import Base
@@ -53,6 +54,21 @@ def normalize_us_phone(raw: str | None) -> str | None:
     return f"+1{digits}" if len(digits) == 10 else None
 
 
+def normalize_phone(raw: str | None) -> str | None:
+    """E.164 for what we can be sure of: US 10-digit numbers, numbers written with + or 00 and a country code
+    (for example +33 7 50 19 92 97), and French local numbers (07 50 19 92 97). Anything else is None."""
+    if not raw:
+        return None
+    s = re.sub(r"\(0\)", "", str(raw).strip())  # "+33 (0)7 50 ..."
+    digits = "".join(ch for ch in s if ch.isdigit())
+    if s.startswith("+") or s.startswith("00"):
+        digits = digits[2:] if s.startswith("00") else digits
+        return f"+{digits}" if 8 <= len(digits) <= 15 else None
+    if len(digits) == 10 and digits.startswith("0"):  # US numbers never start with 0
+        return f"+33{digits[1:]}"
+    return normalize_us_phone(s)
+
+
 # ---------- writes used by sync ----------
 
 def upsert_patient(db: Session, tenant_id: uuid.UUID, source: str, external_id: str, **fields) -> Patient:
@@ -64,6 +80,9 @@ def upsert_patient(db: Session, tenant_id: uuid.UUID, source: str, external_id: 
     for k, v in fields.items():
         # A patient who texted STOP stays opted out even if the PMS flag is stale.
         if k == "sms_opt_in" and p.sms_opted_out_at is not None:
+            v = False
+        # Same for a patient who unsubscribed from email: only they can opt back in, never an import or a sync.
+        if k == "email_opt_in" and p.email_opted_out_at is not None:
             v = False
         setattr(p, k, v)
     db.flush()
@@ -309,6 +328,24 @@ def list_segment(db: Session, tenant_id: uuid.UUID, segment: str, *, level: str 
     return list(db.scalars(stmt.order_by(order).limit(limit)))
 
 
+def query_segment(db: Session, tenant_id: uuid.UUID, segment: str, *, search: str | None = None,
+                  ids: list[uuid.UUID] | None = None, offset: int = 0, limit: int | None = None) -> tuple[list[Patient], int]:
+    """Everyone in a segment (no 200 cap), highest spend first, with an optional name or email search and paging.
+    Returns the page and the total that match."""
+    stmt = select(Patient).where(Patient.tenant_id == tenant_id, Patient.segment == segment)
+    if ids is not None:
+        stmt = stmt.where(Patient.id.in_(ids))
+    if search and search.strip():
+        like = "%" + search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        full = func.concat(Patient.first_name, " ", Patient.last_name)
+        stmt = stmt.where(or_(full.ilike(like), Patient.email.ilike(like), Patient.phone.ilike(like)))
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    stmt = stmt.order_by(Patient.ltv.desc(), Patient.last_name, Patient.first_name, Patient.id).offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
+    return list(db.scalars(stmt)), total
+
+
 def segment_counts(db: Session, tenant_id: uuid.UUID) -> dict:
     rows = db.execute(select(Patient.segment, Patient.risk_level, func.count(), func.coalesce(func.sum(Patient.ltv), 0))
                       .where(Patient.tenant_id == tenant_id).group_by(Patient.segment, Patient.risk_level)).all()
@@ -352,4 +389,10 @@ def find_patient_by_external(db: Session, tenant_id: uuid.UUID, source: str, ext
 
 
 def mark_email_opted_out(db: Session, patient_id: uuid.UUID) -> None:
-    db.execute(update(Patient).where(Patient.id == patient_id).values(email_opt_in=False))
+    db.execute(update(Patient).where(Patient.id == patient_id).values(
+        email_opt_in=False, email_opted_out_at=datetime.now(timezone.utc)))
+
+
+def mark_email_opted_in(db: Session, patient_id: uuid.UUID) -> None:
+    """The patient chose to get email again (not a sync or an import)."""
+    db.execute(update(Patient).where(Patient.id == patient_id).values(email_opt_in=True, email_opted_out_at=None))

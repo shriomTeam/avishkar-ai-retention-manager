@@ -1,16 +1,16 @@
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
 from app.modules import actions, audit, patients
 from app.modules.patients import Features, Patient
-from app.modules.rules.engine import Assessment, Thresholds, assess
+from app.modules.rules.engine import Assessment, Thresholds, assess, priority, spend_percentiles
 from app.modules.tenancy import Tenant, tenant_setting
 
 log = logging.getLogger(__name__)
-MAX_DORMANT_DAYS = 365  # beyond this a patient is too cold for automatic outreach
 POSITIVE_DAILY_CAP = 5  # most Growth and most Upsell cards created in one daily run
 
 
@@ -22,28 +22,6 @@ def thresholds_for(tenant: Tenant) -> Thresholds:
         watch=int(tenant_setting(tenant, "risk_watch")),
         review_enabled=bool(tenant_setting(tenant, "review_url")),
     )
-
-
-def _candidate(p: Patient, f: Features, a: Assessment, th: Thresholds) -> dict | None:
-    """Pick the single best action for a patient, or None."""
-    days = f.days_since_last_visit or 0
-    treatment = f.main_treatment or "Last visit"
-    ltv = f"${f.ltv:,.0f} LTV"
-    options = []
-    if f.expiring_package_days is not None and f.expiring_package_days <= th.package_days:
-        options.append(dict(kind="package_expiry", priority=75,
-                            context=f"{f.expiring_package_name} · {f.expiring_package_sessions} "
-                                    f"session{'s' if f.expiring_package_sessions != 1 else ''} expire in "
-                                    f"{f.expiring_package_days} days"))
-    if a.segment == "at_risk" and a.level in ("critical", "high"):
-        gap = f" · overdue by {days - f.cadence_days} days" if f.cadence_days and days > f.cadence_days else ""
-        options.append(dict(kind="recall", priority=a.score, badge_type=a.level, badge_label=a.level.title(),
-                            context=f"{treatment}{gap} · {ltv}"))
-    if a.segment == "dormant" and days <= MAX_DORMANT_DAYS:
-        options.append(dict(kind="reactivation", priority=min(int(f.ltv / 40), 85),
-                            context=f"{treatment} · {days} days since last visit · {ltv}"))
-    best = max(options, key=lambda o: o["priority"]) if options else None
-    return best or _growth_or_upsell(p, f, a, th, treatment)
 
 
 def _growth_or_upsell(p: Patient, f: Features, a: Assessment, th: Thresholds, treatment: str) -> dict | None:
@@ -64,36 +42,111 @@ def _growth_or_upsell(p: Patient, f: Features, a: Assessment, th: Thresholds, tr
     return None
 
 
+def _outreach_context(f: Features) -> str:
+    treatment = f.main_treatment or "Last visit"
+    if f.expiring_package_days is not None and f.expiring_package_days <= 14:
+        n = f.expiring_package_sessions
+        return (f"{f.expiring_package_name} · {n} session{'s' if n != 1 else ''} expire in {f.expiring_package_days} days")
+    return f"{treatment} · {f.days_since_last_visit or 0} days since last visit · ${f.ltv:,.0f} LTV"
+
+
 def run_rules(db: Session, tenant: Tenant, now: datetime | None = None) -> list[uuid.UUID]:
-    """Score every patient and create new actions. Returns ids of new actions (caller commits, then queues AI)."""
+    """Score every patient, create the Growth and Upsell cards, and fill the Today list.
+    Returns ids of new actions (caller commits, then queues AI)."""
     now = now or datetime.now(timezone.utc)
     th = thresholds_for(tenant)
     features = patients.iter_features(db, tenant.id, now)
     by_id = patients.get_patients(db, tenant.id, [f.patient_id for f in features])
+    percentiles = spend_percentiles({f.patient_id: f.ltv for f in features})
 
-    candidates = []
+    positives, scored = [], {}
     for f in features:
         a = assess(f, th)
         patients.apply_assessment(db, f.patient_id, segment=a.segment, score=a.score, level=a.level,
                                   signals=a.signals, predicted_lapse_days=a.predicted_lapse_days)
-        c = _candidate(by_id[f.patient_id], f, a, th)
+        c = _growth_or_upsell(by_id[f.patient_id], f, a, th, f.main_treatment or "Last visit")
         if c:
-            candidates.append((by_id[f.patient_id], c))
+            positives.append((by_id[f.patient_id], c))
+        pr = priority(f, percentiles.get(f.patient_id, 0.0))
+        if pr:
+            scored[f.patient_id] = pr
     patients.save_snapshot(db, tenant.id, now)
 
-    limit = int(tenant_setting(tenant, "daily_new_actions_limit"))
-    candidates.sort(key=lambda pc: pc[1]["priority"], reverse=True)
     created: list[uuid.UUID] = []
-    made = {"urgent": 0, "review_request": 0, "membership_upsell": 0}  # growth and upsell have their own small quota
-    caps = {"urgent": limit, "review_request": POSITIVE_DAILY_CAP, "membership_upsell": POSITIVE_DAILY_CAP}
-    for patient, c in candidates:
-        tier = c["kind"] if c["kind"] in ("review_request", "membership_upsell") else "urgent"
-        if made[tier] >= caps[tier]:
+    positives.sort(key=lambda pc: pc[1]["priority"], reverse=True)
+    made = {"review_request": 0, "membership_upsell": 0}  # growth and upsell have their own small quota
+    for patient, c in positives:
+        if made[c["kind"]] >= POSITIVE_DAILY_CAP:
             continue
         action = actions.create_action(db, patient, **c)
         if action:
             created.append(action.id)
-            made[tier] += 1
+            made[c["kind"]] += 1
+    db.flush()
+    created += _fill_today(db, tenant, now, features, by_id, scored, percentiles)
     audit.record(db, tenant.id, "rules_run", f"Rules ran: {len(features)} patients scored, {len(created)} new actions",
                  status="sent", meta={"scored": len(features), "created": len(created)})
+    return created
+
+
+def _fill_today(db: Session, tenant: Tenant, now: datetime, features: list[Features], by_id: dict,
+                scored: dict, percentiles: dict) -> list[uuid.UUID]:
+    """Keep the Today list. Uncontacted patients carry over; empty places are filled with the next highest scores.
+
+    A place that was never filled today (an empty or short list, then an import) may be filled again the same day.
+    A place freed today by contacting, booking or skipping waits for tomorrow."""
+    today = now.astimezone(ZoneInfo(tenant.timezone)).date()
+    size = int(tenant_setting(tenant, "today_digest_size"))
+    feat = {f.patient_id: f for f in features}
+    actions.withdraw_untouched_legacy(db, tenant.id)
+    actions.close_stale_sent(db, tenant.id, now - timedelta(days=actions.RETRY_AFTER_DAYS))
+
+    # Contacted patients who then booked or came in move to Booked.
+    for a in actions.contacted_unbooked(db, tenant.id, now):
+        p, f = by_id.get(a.patient_id), feat.get(a.patient_id)
+        if p is not None and f is not None and (f.has_future_appt or (p.last_visit_at and p.last_visit_at > a.sent_at)):
+            a.booked_at = now
+
+    # The list so far: drop who has booked or visited since, re-score the rest.
+    keep = []
+    for a in actions.open_today_cards(db, tenant.id):
+        p, f = by_id.get(a.patient_id), feat.get(a.patient_id)
+        if p is None or f is None or f.has_future_appt or (p.last_visit_at and p.last_visit_at > a.created_at):
+            actions.withdraw(db, a)
+            continue
+        pr = scored.get(a.patient_id)
+        if pr:
+            a.score = a.priority = pr.score
+            a.reason = pr.reason
+            a.badge_type, a.badge_label = actions.urgency(pr.score)
+        keep.append(a)
+
+    # Growth and Upsell cards keep their reserved places in the list.
+    reserved = min(len(actions.positive_kinds_waiting(db, tenant.id)), max(size - 1, 0))
+    capacity = max(size - reserved, 0)
+    state = actions.today_state(db, tenant.id)
+    if state.day != today:  # first run of a new clinic day: whoever is still here carries over
+        state.day, state.filled = today, len(keep)
+        free = capacity - len(keep)
+    else:
+        free = min(capacity - state.filled, capacity - len(keep))
+    free = max(free, 0)
+    if free == 0:
+        return []
+
+    left_out = {a.patient_id for a in keep} | actions.patients_waiting_for_staff(db, tenant.id) | actions.skipped_patients(db, tenant.id)
+    left_out |= actions.contacted_since(db, tenant.id, now - timedelta(days=actions.RETRY_AFTER_DAYS))
+    ranked = sorted((pid for pid in scored if pid not in left_out),
+                    key=lambda pid: (-scored[pid].score, -feat[pid].ltv, str(pid)))
+    created: list[uuid.UUID] = []
+    for pid in ranked:
+        if len(created) >= free:
+            break
+        pr, f = scored[pid], feat[pid]
+        action = actions.create_action(db, by_id[pid], "outreach", priority=pr.score, score=pr.score, reason=pr.reason,
+                                       context=_outreach_context(f), cooldown_days=0, listed_on=today)
+        if action:
+            action.created_at = now  # the run's clock decides "since the patient was listed"
+            created.append(action.id)
+    state.filled += len(created)
     return created

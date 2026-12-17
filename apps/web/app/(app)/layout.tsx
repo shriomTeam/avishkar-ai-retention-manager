@@ -57,12 +57,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     <MeCtx.Provider value={me}>
       <div className="topbar">
         <button className="topbar__btn" onClick={() => setOpen(true)} aria-label={t("Open menu")}><i className="ti ti-menu-2" /></button>
-        <div className="brand"><div className="brand__mark">∞</div><div className="brand__name">avishkar</div></div>
+        <div className="brand"><img className="brand__logo" src="/logo.svg" alt="" width={44} height={44} /><div className="brand__name">avishkar</div></div>
       </div>
       <div className={`drawer-backdrop${open ? " drawer-backdrop--open" : ""}`} onClick={() => setOpen(false)} />
       <div className="shell">
         <aside className={`sidebar${open ? " sidebar--open" : ""}`}>
-          <div className="brand"><div className="brand__mark">∞</div><div className="brand__name">avishkar</div></div>
+          <div className="brand"><img className="brand__logo" src="/logo.svg" alt="" width={44} height={44} /><div className="brand__name">avishkar</div></div>
           <div className="workspace">
             <div className="workspace__dot">{initials(me.tenant.name).slice(0, 1)}</div>
             <div className="workspace__text">

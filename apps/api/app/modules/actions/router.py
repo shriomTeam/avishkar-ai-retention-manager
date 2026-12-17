@@ -9,14 +9,14 @@ from sqlalchemy.orm import Session
 
 from app.core.db import get_db
 from app.core.security import Principal, current_principal
-from app.modules import ai_agent, outreach, patients, reports
+from app.modules import ai_agent, outreach, patients, reports, rules
 from app.modules.actions import service
 from app.modules.actions.models import Action
 from app.modules.tenancy import get_tenant, tenant_setting
 
 router = APIRouter(tags=["actions"])
 
-VIEWS = ("today", "awaiting", "sent", "done")
+VIEWS = ("today", "contacted", "booked", "skipped")
 
 
 class ApproveBody(BaseModel):
@@ -43,6 +43,10 @@ class BulkSendBody(BaseModel):
 
 class CalledBody(BaseModel):
     outcome: str = "reached"
+
+
+class SkipBody(BaseModel):
+    reason: str | None = Field(default=None, max_length=24)  # wrong_number | not_interested | other
 
 
 class ManualBody(BaseModel):
@@ -80,6 +84,12 @@ def _card(a: Action, p) -> dict:
         "secondary_label": "Script" if is_call else "Edit",
         "ready": a.draft_body is not None, "ai_fallback": a.ai_fallback, "edited": a.edited,
         "block_reason": a.block_reason,
+        # The Today score and why this patient is on the list.
+        "score": a.score, "reason": a.reason, "attempts": a.attempts or 0,
+        "attempted_at": a.attempted_at.isoformat() if a.attempted_at else None,
+        "contacted_at": (a.sent_at or a.approved_at or a.completed_at).isoformat() if (a.sent_at or a.approved_at or a.completed_at) else None,
+        "booked_at": a.booked_at.isoformat() if a.booked_at else None,
+        "skip_reason": a.skip_reason, "call_outcome": a.call_outcome,
         # Text / Email / Call picker (tick any mix). in_person talking points stay as they are.
         "channels": service.channel_options(p) if a.channel in service.SWITCHABLE else [],
         "selected": service.selected_channels(a) if a.channel in service.SWITCHABLE else [a.channel],
@@ -103,19 +113,44 @@ def _previews(a: Action) -> list[dict]:
     return out
 
 
-POSITIVE_KINDS = ("review_request", "membership_upsell")  # lower priority, but the digest must show them
-
-
-def _digest(db: Session, awaiting_q, size: int) -> list[Action]:
-    """Top cards by priority, but keep one slot for each positive kind (Growth, Upsell) so Today shows a mix."""
+def _today_rows(db: Session, tenant_id: uuid.UUID, size: int) -> list[Action]:
+    """The Today list: cards that need staff (replies, manual ones) first, then the scored patients highest first.
+    Growth and Upsell keep a reserved place each, and those places count toward the list size."""
+    base = select(Action).where(Action.tenant_id == tenant_id)
+    pinned = db.scalars(base.where(
+        Action.status == "awaiting_approval", Action.kind != "outreach",
+        ~((Action.kind.in_(service.POSITIVE_KINDS)) & (Action.source == "rules"))).order_by(Action.priority.desc(), Action.created_at)).all()
     reserved = []
-    for kind in POSITIVE_KINDS:
-        first = db.scalars(awaiting_q.where(Action.kind == kind).limit(1)).first()
+    for kind in service.POSITIVE_KINDS:
+        first = db.scalars(base.where(Action.status.in_(("pending_ai", "awaiting_approval")), Action.kind == kind,
+                                      Action.source == "rules")
+                           .order_by(Action.priority.desc(), Action.created_at).limit(1)).first()
         if first is not None and size - len(reserved) > 1:
             reserved.append(first)
-    ids = {a.id for a in reserved}
-    rest = [a for a in db.scalars(awaiting_q.limit(size)).all() if a.id not in ids][: size - len(reserved)]
-    return sorted(rest + reserved, key=lambda a: (-a.priority, a.created_at))
+    scored = db.scalars(base.where(Action.kind == "outreach", Action.status.in_(("pending_ai", "awaiting_approval")))
+                        .order_by(Action.priority.desc(), Action.created_at).limit(size - len(reserved))).all()
+    return list(pinned) + sorted(list(scored) + reserved, key=lambda a: (-a.priority, a.created_at))
+
+
+def _history_q(tenant_id: uuid.UUID, view: str):
+    when = func.coalesce(Action.sent_at, Action.approved_at, Action.completed_at)
+    q = select(Action).where(Action.tenant_id == tenant_id, Action.kind.in_(service.OUTREACH_KINDS))
+    if view == "contacted":
+        q = q.where(Action.status.in_(("approved", "sent", "done")), Action.booked_at.is_(None))
+    elif view == "booked":
+        q = q.where(Action.booked_at.is_not(None))
+    else:
+        q = q.where(Action.status == "skipped", Action.skip_reason.is_not(None), Action.restored_at.is_(None))
+    return q, when
+
+
+def _one_per_patient(rows) -> list[Action]:
+    seen, out = set(), []
+    for a in rows:
+        if a.patient_id not in seen:
+            seen.add(a.patient_id)
+            out.append(a)
+    return out
 
 
 @router.get("/today")
@@ -126,42 +161,48 @@ def today(view: str = "today", p: Principal = Depends(current_principal), db: Se
     tz = ZoneInfo(tenant.timezone)
     now = datetime.now(timezone.utc)
     day_start, day_end = _day_bounds(tz, now)
-    digest = int(tenant_setting(tenant, "today_digest_size"))
+    size = int(tenant_setting(tenant, "today_digest_size"))
+
+    # First time this clinic opens Today on a new day: fill the list now, without waiting for the daily job.
+    state = db.get(service.TodayState, p.tenant_id)
+    if state is None or state.day != now.astimezone(tz).date():
+        new_ids = rules.run_rules(db, tenant, now)
+        db.commit()
+        service.request_analysis(new_ids)
 
     base = select(Action).where(Action.tenant_id == p.tenant_id)
-    awaiting_q = base.where(Action.status == "awaiting_approval").order_by(Action.priority.desc(), Action.created_at)
-    awaiting_n = db.scalar(select(func.count()).select_from(awaiting_q.subquery())) or 0
-    sent_n = db.scalar(select(func.count()).select_from(
-        base.where(Action.status.in_(("approved", "sent"))).subquery())) or 0
-    done_q = base.where(Action.status == "done", Action.completed_at >= day_start)
-    done_n = db.scalar(select(func.count()).select_from(done_q.subquery())) or 0
+    today_rows = _today_rows(db, p.tenant_id, size)
+    counts = {"today": len(today_rows)}
+    for v in ("contacted", "booked", "skipped"):
+        q, _ = _history_q(p.tenant_id, v)
+        counts[v] = db.scalar(select(func.count()).select_from(q.with_only_columns(Action.patient_id).distinct().subquery())) or 0
+    done_n = db.scalar(select(func.count()).select_from(
+        base.where(Action.status == "done", Action.completed_at >= day_start).subquery())) or 0
     yesterday_n = db.scalar(select(func.count()).select_from(base.where(
         Action.status == "done", Action.completed_at >= day_start - timedelta(days=1),
         Action.completed_at < day_start).subquery())) or 0
-    today_n = min(awaiting_n, digest)
 
     if view == "today":
-        rows = _digest(db, awaiting_q, digest)
-    elif view == "awaiting":
-        rows = db.scalars(awaiting_q.limit(200)).all()
-    elif view == "sent":
-        rows = db.scalars(base.where(Action.status.in_(("approved", "sent"))).order_by(Action.sent_at.desc().nullslast()).limit(200)).all()
+        rows = today_rows
     else:
-        rows = db.scalars(done_q.order_by(Action.completed_at.desc()).limit(200)).all()
+        q, when = _history_q(p.tenant_id, view)
+        rows = _one_per_patient(db.scalars(q.order_by(when.desc().nullslast()).limit(400)).all())[:200]
     by_id = patients.get_patients(db, p.tenant_id, [a.patient_id for a in rows])
 
     week_rev, _ = reports.revenue_between(db, p.tenant_id, now - timedelta(days=7), now)
-    day_rev, _ = reports.revenue_between(db, p.tenant_id, day_start, day_end)
     local_now = now.astimezone(tz)
+    n = counts["today"]
+    ids = [a.id for a in today_rows if a.status == "awaiting_approval"]
     return {
-        "heading": f"{today_n} patient{'s' if today_n != 1 else ''} need{'' if today_n != 1 else 's'} you today",
-        "sub": f"{local_now:%A}, {local_now.day} {local_now:%B} · {awaiting_n} waiting for approval · "
+        "heading": f"{n} patient{'s' if n != 1 else ''} need{'' if n != 1 else 's'} you today",
+        "sub": f"{local_now:%A}, {local_now.day} {local_now:%B} · {counts['contacted']} contacted · "
                f"{yesterday_n} completed yesterday · ${week_rev:,.0f} recovered this week",
-        "counts": {"today": today_n, "awaiting": awaiting_n, "sent": sent_n, "done": done_n},
+        "counts": counts,
         "cards": [_card(a, by_id.get(a.patient_id)) for a in rows],
-        "footer": {"completed_today": done_n, "bookings_revenue": float(day_rev)},
-        # Bulk Text / Email buttons: how many waiting patients each would reach.
-        "bulk": {**service.bulk_preview(db, p.tenant_id), "email_problem": outreach.email_setup_problem(tenant)},
+        "footer": {"completed_today": done_n, "bookings_revenue": float(reports.revenue_between(db, p.tenant_id, day_start, day_end)[0])},
+        # Bulk Text / Email buttons: how many of the cards on the list each would reach.
+        "bulk": {**service.bulk_preview(db, p.tenant_id, ids), "ids": [str(i) for i in ids],
+                 "email_problem": outreach.email_setup_problem(tenant)},
     }
 
 
@@ -243,8 +284,16 @@ def approve_bulk(body: BulkBody, p: Principal = Depends(current_principal), db: 
 
 
 @router.post("/actions/{action_id}/skip")
-def skip(action_id: uuid.UUID, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
-    _handle(service.skip, db, p.tenant_id, action_id, p.email)
+def skip(action_id: uuid.UUID, body: SkipBody | None = None, p: Principal = Depends(current_principal),
+         db: Session = Depends(get_db)):
+    _handle(service.skip, db, p.tenant_id, action_id, p.email, (body or SkipBody()).reason)
+    return {"ok": True}
+
+
+@router.post("/actions/{action_id}/restore")
+def restore(action_id: uuid.UUID, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    """Take a patient off the Skipped list. They can be chosen for Today again."""
+    _handle(service.restore, db, p.tenant_id, action_id, p.email)
     return {"ok": True}
 
 

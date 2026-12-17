@@ -64,7 +64,7 @@ CsvIngestor (file) ─────┘
 - Contracts and canonical shapes: `apps/api/app/modules/connectors/base.py`. Shared HTTP retry and rate limit: `http.py`. Webhook signature and dedupe: `webhook_base.py`. Generic CSV columns: `csv_ingest.py`.
 - **Registry** (`connectors/registry.py`): one entry per platform with tier, auth, pipes and credential fields. Adding a platform = write its pipe classes and point the entry at them. Nothing else changes.
 - **Zenoti** (built, all three pipes): guests, appointments, packages, memberships, sales (accrual report), staff, services, stock. Webhooks land on `POST /webhooks/pms/<token>`; the owner copies the URL from Connections → Zenoti. CSV backfill from the same dialog.
-- **Other platforms**: listed with tier and pipes, shown as "coming soon" until their pipes are built. Plain CSV upload works for any clinic now.
+- **Other platforms**: listed with tier and pipes, shown as "coming soon" until their pipes are built. Plain CSV upload works for any clinic now. It also reads Excel `.xlsx` files (even renamed to `.csv`) and French exports: `;` separators, accents, day-first dates, comma decimals, separate date and time columns and Oui/Non for "Venu". The result messages follow the language chosen in the app.
 - Webhook deliveries are stored in `ingest_events` (dedupe on the platform's event id, replay of failed events with `POST /api/connections/<id>/webhook/replay`).
 - Revenue: when a patient has invoices, LTV and spend come from sales, not appointment list prices.
 
@@ -182,7 +182,7 @@ See `infra/README.md`. Short version: Terraform builds the cloud resources, a me
 - Marketing consent comes from `receive_marketing_sms` and `receive_marketing_email`. Ask your lawyer if this is enough for TCPA.
 - Zenoti allows 60 calls a minute per organization. A first sync of 2,000 patients takes about 30 minutes. The sync runs as a Cloud Run Job with a 1 hour limit.
 - The sandbox URL is not in the docs. Set `ZENOTI_BASE_URL` when you get it.
-- Phone numbers: US 10-digit numbers only.
+- Phone numbers: US 10-digit numbers, numbers written with a country code (`+33 7 50 19 92 97`) and French local numbers (`07 50 19 92 97`). Anything else is left empty.
 
 **Compliance notes:** quiet hours use the clinic's time zone (9:00 to 21:00), not the patient's. Every SMS ends with "Reply STOP to opt out." A STOP reply is saved and a PMS sync cannot opt the patient back in. Have counsel review HIPAA (BAA with Google, Twilio, SendGrid) and TCPA before real patients receive messages.
 

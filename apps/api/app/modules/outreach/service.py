@@ -46,6 +46,34 @@ def _quiet_until(tenant: Tenant, now: datetime) -> datetime | None:
     return nxt.astimezone(timezone.utc)
 
 
+def quiet_hours_delay(tenant: Tenant, when: datetime) -> datetime:
+    """`when`, or the next 9am in the clinic's time zone when `when` falls in quiet hours."""
+    return _quiet_until(tenant, when) or when
+
+
+def is_valid_email(address: str | None) -> bool:
+    if not address or len(address) > 320:
+        return False
+    from email_validator import EmailNotValidError, validate_email
+
+    try:
+        validate_email(address.strip(), check_deliverability=False, test_environment=True)
+    except EmailNotValidError:
+        return False
+    return True
+
+
+def messaged_recently(db: Session, tenant: Tenant, patient_ids: list[uuid.UUID], now: datetime) -> set[uuid.UUID]:
+    """Patients the weekly limit would block right now (same rule as the send-time check)."""
+    if not patient_ids:
+        return set()
+    limit = int(tenant_setting(tenant, "max_messages_per_patient_per_7d"))
+    rows = db.execute(select(Message.patient_id, func.count()).where(
+        Message.patient_id.in_(patient_ids), Message.direction == "out", Message.status != "failed",
+        Message.created_at >= now - timedelta(days=7)).group_by(Message.patient_id)).all()
+    return {pid for pid, n in rows if n >= limit}
+
+
 def check_eligibility(db: Session, tenant: Tenant, patient, channel: str, now: datetime, conversational: bool = False) -> str | None:
     """Return a block reason, or None when the message may go out."""
     if channel == "sms":
@@ -54,11 +82,11 @@ def check_eligibility(db: Session, tenant: Tenant, patient, channel: str, now: d
         if not patient.phone:
             return "no_phone_number"
     elif channel == "email":
-        if not patient.email_opt_in:
+        if patient.email_opted_out_at is not None or not patient.email_opt_in:
             return "no_email_consent"
         if email_config.live() and not email_config.email_settings(tenant)["postal_address"]:
             return "email_not_configured"  # CAN-SPAM: every marketing email needs the clinic's postal address
-        if not patient.email:
+        if not is_valid_email(patient.email):
             return "no_email_address"
     if conversational:
         return None  # an answer to the patient's own message does not count toward the marketing limit
@@ -109,7 +137,8 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
         actions.mark_blocked(db, action, reason)  # demo mode on but no demo contact: never fall back to the patient
         return f"blocked:{reason}"
     # Quiet hours protect patients, not the demo phone. The owner can also switch them off for tests (Settings).
-    if action.channel == "sms" and not demo_label and not quiet_hours_off(tenant):
+    # A bulk email also waits for the morning instead of failing.
+    if (action.channel == "sms" or action.kind == "bulk_email") and not demo_label and not quiet_hours_off(tenant):
         later = _quiet_until(tenant, now)
         if later:
             actions.reschedule_send(db, action, later)
@@ -125,11 +154,18 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
     provider = get_sms_provider() if action.channel == "sms" else get_email_provider()
     body = demo_label + (action.draft_body or "")
     subject = demo_label + (action.draft_subject or (f"Un message de {tenant.name}" if tenant_lang(tenant) == "fr" else f"A note from {tenant.name}"))
+    extra: dict = {}
     if action.channel == "sms":
         body += sms_footer(tenant)
     else:
         es = email_config.email_settings(tenant)
-        body += f"\n\n{es['from_name']}\n{es['postal_address'] or tenant.location}"
+        if action.kind == "bulk_email":
+            # The campaign already wrote the whole message: the clinic's address and the unsubscribe link are in it.
+            d = (action.drafts or {}).get("email") or {}
+            extra = {"own_unsubscribe": True, "headers": d.get("headers") or None,
+                     "html": (f"<p>{demo_label}</p>" if demo_label else "") + d["html"] if d.get("html") else None}
+        else:
+            body += f"\n\n{es['from_name']}\n{es['postal_address'] or tenant.location}"
     if msg is None:
         msg = Message(tenant_id=tenant.id, patient_id=patient.id, action_id=action.id, channel=action.channel,
                       direction="out", body=body, subject=subject if action.channel == "email" else None,
@@ -142,8 +178,7 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
         if action.channel == "sms":
             pid = provider.send(to, body, tenant.sms_from_number)
         else:
-            pid = provider.send(to, subject, body,
-                                es["from_name"], es["from_email"])
+            pid = provider.send(to, subject, body, es["from_name"], es["from_email"], **extra)
     except ProviderError as exc:
         if not exc.permanent:
             raise  # queue retries

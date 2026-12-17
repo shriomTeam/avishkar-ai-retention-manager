@@ -61,7 +61,7 @@ export function SignIn({ title, sub, prefix, redirectTo, devEmail }: {
       <LangToggle className="langtoggle--corner" />
       {cfg?.mode === "google" && <Script src="https://accounts.google.com/gsi/client" strategy="afterInteractive" onLoad={() => setGsiReady(true)} />}
       <div className="login__card">
-        <div className="brand"><div className="brand__mark">∞</div><div className="brand__name">avishkar</div></div>
+        <div className="brand"><img className="brand__logo" src="/logo.svg" alt="" width={44} height={44} /><div className="brand__name">avishkar</div></div>
         <h1 className="h1" style={{ fontSize: 20 }}>{t(title)}</h1>
         <p className="login__tag">{t(sub)}</p>
         {cfgError && <div className="form-error">{cfgError}</div>}
