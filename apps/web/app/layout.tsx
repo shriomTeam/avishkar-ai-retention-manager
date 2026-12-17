@@ -4,7 +4,6 @@ import "./design.css";
 import "./extras.css";
 import "./polish.css";
 import "./app-polish.css";
-import "./clinic.css";
 import { Inter } from "next/font/google";
 import { cookies } from "next/headers";
 import { ToastProvider } from "@/components/toast";
