@@ -181,7 +181,7 @@ def ingest_csv(db: Session, tenant_id: uuid.UUID, provider: str, entity: str, da
     """Import one export file. `provider` decides the column preset and the `source` the rows are saved under,
     so a Zenoti export merges with Zenoti API data. Returns counts and the first skipped-row messages."""
     ingestor = build_csv_ingestor(provider, timezone_name)
-    if entity not in ingestor.entities:
+    if entity != "auto" and entity not in ingestor.entities:
         raise ValueError(f"{provider} CSV import supports: {', '.join(ingestor.entities)}")
     norm = Normalizer(db, tenant_id, provider)
     skipped: list[str] = []

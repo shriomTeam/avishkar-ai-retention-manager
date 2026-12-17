@@ -44,6 +44,14 @@ export default function TodayPage() {
   const WORD = { sms: [t("text"), t("texts")], email: [t("email"), t("emails")], both: [t("text + email"), t("texts + emails")] } as const;
   const [view, setView] = useState<View>("today");
   const { data, error, loading, reload } = useApi<Today>(`/today?view=${view}`);
+  // Drafts are written in the background. While any card is still waiting for its draft, look again every 3 seconds
+  // so its buttons appear without a manual reload.
+  const waiting = !!data?.cards.some((c) => c.status === "pending_ai");
+  useEffect(() => {
+    if (!waiting) return;
+    const h = setInterval(() => { void reload(); }, 3000);
+    return () => clearInterval(h);
+  }, [waiting, reload]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const toast = useToast();
 

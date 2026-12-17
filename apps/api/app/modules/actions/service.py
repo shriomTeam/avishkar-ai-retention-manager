@@ -19,7 +19,7 @@ KIND_LABELS = {
     "package_expiry": "Package expiring", "service_recovery": "Service recovery",
     "reply_followup": "Follow up on reply", "reply": "Reply to patient",
     "review_request": "Review request", "membership_upsell": "Membership pitch",
-    "outreach": "Reach out", "bulk_email": "Bulk email",
+    "outreach": "Reach out", "bulk_email": "Campaign",
 }
 
 # The Today list. "outreach" cards come from the one Value + Timing + Urgency score. The three older kinds
@@ -612,15 +612,16 @@ def positive_kinds_waiting(db: Session, tenant_id: uuid.UUID) -> set[str]:
 # ---------- bulk email campaigns ----------
 
 def create_campaign_email(db: Session, patient: Patient, campaign_id: uuid.UUID, user_email: str, *, subject: str,
-                          text: str, drafts: dict, run_at: datetime) -> Action | None:
-    """One approved email card for one patient, with its outbox row. The normal send path does the rest
-    (consent check, weekly limit, quiet hours, demo mode, one send per card). None when the patient already has
-    an open bulk email: nobody gets the same campaign twice."""
+                          text: str, drafts: dict, run_at: datetime, channel: str = "email") -> Action | None:
+    """One approved card for one patient on one channel (email or text), with its outbox row. The normal send path
+    does the rest (consent check, weekly limit, quiet hours, demo mode, one send per card). None when the patient
+    already has an open campaign message on that channel: nobody gets the same message twice."""
     now = datetime.now(timezone.utc)
     a = Action(tenant_id=patient.tenant_id, patient_id=patient.id, kind="bulk_email", source="campaign",
-               badge_type="watch", badge_label="Watch", channel="email", status="approved", priority=0,
-               context=f"Bulk email: {subject}"[:200], action_text=KIND_LABELS["bulk_email"], draft_subject=subject,
-               draft_body=text, drafts={"email": drafts}, channels=["email"], approved_by=user_email, approved_at=now,
+               badge_type="watch", badge_label="Watch", channel=channel, status="approved", priority=0,
+               context=(f"Campaign email: {subject}" if channel == "email" else f"Campaign text: {text}")[:200],
+               action_text=KIND_LABELS["bulk_email"], draft_subject=subject if channel == "email" else None,
+               draft_body=text, drafts={channel: drafts}, channels=[channel], approved_by=user_email, approved_at=now,
                campaign_id=campaign_id)
     try:
         with db.begin_nested():

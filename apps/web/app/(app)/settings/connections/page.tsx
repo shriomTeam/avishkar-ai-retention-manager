@@ -15,7 +15,7 @@ type Pms = {
   connected: boolean; supported: boolean; status_label: string; connection_id: string | null; healthy: boolean; last_synced_at: string | null;
   sync: SyncInfo | null; webhook_url: string | null; webhook_signed: boolean;
 };
-const ENTITY_LABEL: Record<string, string> = { client: T("Clients"), appointment: T("Appointments"), sale: T("Sales / invoices") };
+const ENTITY_LABEL: Record<string, string> = { auto: T("Detect automatically (recommended)"), client: T("Clients"), appointment: T("Appointments"), sale: T("Sales / invoices") };
 /** Counts in the import result, named by the API in English. */
 const STAT_LABEL: Record<string, string> = {
   clients: T("clients"), appointments: T("appointments"), sales: T("sales"), placeholder_clients: T("clients without details"),
@@ -98,7 +98,7 @@ export default function ConnectionsPage() {
 
       {channel === "sms" && <SmsModal owner={!!isOwner} onClose={() => setChannel(null)} onDone={() => { setChannel(null); void reload(); }} />}
       {channel === "email" && <EmailModal owner={!!isOwner} onClose={() => setChannel(null)} onDone={() => { setChannel(null); void reload(); }} />}
-      {csvFor && <Modal title={t("Upload a CSV or Excel export")} sub={t("Clients first, then appointments and sales. Rows are matched by client ID, email or phone. French and English files both work.")} onClose={() => setCsvFor(null)}>
+      {csvFor && <Modal title={t("Upload a CSV or Excel export")} sub={t("One file is enough to find dormant patients: a visits export that includes the client details, or a client list with a last visit column. You can add more files later. Rows are matched by client ID, email or phone. French and English files both work.")} onClose={() => setCsvFor(null)}>
         <CsvUpload provider={csvFor.key} entities={csvFor.csv_entities} onDone={() => void reload()} />
         <div className="modal__actions"><button className="conn__btn" onClick={() => setCsvFor(null)}>{t("Close")}</button></div>
       </Modal>}
@@ -265,7 +265,7 @@ function WebhookBox({ pms, onChanged }: { pms: Pms; onChanged: () => void }) {
 
 function CsvUpload({ provider, entities, onDone }: { provider: string; entities: string[]; onDone: () => void }) {
   const { t, ts } = useT();
-  const [entity, setEntity] = useState(entities[0] ?? "client");
+  const [entity, setEntity] = useState("auto");
   const [file, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -283,7 +283,7 @@ function CsvUpload({ provider, entities, onDone }: { provider: string; entities:
   return (
     <form onSubmit={submit}>
       <label className="field">{t("What is in the file")}<select className="input" value={entity} onChange={(e) => setEntity(e.target.value)}>
-        {entities.map((x) => <option key={x} value={x}>{ENTITY_LABEL[x] ? t(ENTITY_LABEL[x]) : x}</option>)}
+        {["auto", ...entities].map((x) => <option key={x} value={x}>{ENTITY_LABEL[x] ? t(ENTITY_LABEL[x]) : x}</option>)}
       </select></label>
       <label className="field">{t("CSV or Excel file")}<input className="input" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(e) => setFile(e.target.files?.[0] ?? null)} required /></label>
       {err && <div className="form-error" role="alert">{err}</div>}

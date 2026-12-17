@@ -31,7 +31,7 @@ export default function AdminPage() {
   return (
     <>
       <div className="topbar" style={{ display: "flex", justifyContent: "space-between" }}>
-        <div className="brand" style={{ padding: 0 }}><img className="brand__logo" src="/logo.svg" alt="" width={44} height={44} /><div className="brand__name">avishkar · platform admin</div></div>
+        <div className="brand" style={{ padding: 0 }}><div className="brand__mark">∞</div><div className="brand__name">avishkar · platform admin</div></div>
         <button className="conn__btn" onClick={signOut}>{me.email} · Sign out</button>
       </div>
       <main className="main">

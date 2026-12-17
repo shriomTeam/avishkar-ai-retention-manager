@@ -1,11 +1,12 @@
 "use client";
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { post, useApi, money } from "@/lib/api";
 import { useToast } from "@/components/toast";
 import { Crumb, Empty, ErrorState, Loading, MenuChip, Metric } from "@/components/ui";
 import { useT } from "@/lib/i18n";
 import { useMe } from "@/components/me";
-import { BulkEmail } from "@/components/bulk-email";
+import { CampaignWizard } from "@/components/bulk-email";
 
 type Data = {
   metrics: { total: { value: number; text: string }; estimate: { value: number; text: string }; in_outreach: { value: number; text: string }; recovered: { value: number; text: string } };
@@ -19,6 +20,7 @@ export default function DormantPage() {
   const [sortAsc, setSortAsc] = useState(false);
   const { data, error, loading, reload } = useApi<Data>(`/dormant${bucket === "all" ? "" : `?bucket=${encodeURIComponent(bucket)}`}`);
   const toast = useToast();
+  const router = useRouter();
   const [running, setRunning] = useState(false);
   const [emailing, setEmailing] = useState(false);
   const isOwner = useMe()?.user.role === "owner";
@@ -26,7 +28,7 @@ export default function DormantPage() {
   const rows = [...(data?.rows ?? [])].sort((a, b) => (sortAsc ? a.ltv - b.ltv : b.ltv - a.ltv));
 
   const start = async (id: string) => {
-    try { await post("/actions/manual", { patient_id: id, kind: "reactivation" }); toast(t("Outreach started. The AI is writing the draft.")); await reload(); }
+    try { await post("/actions/manual", { patient_id: id, kind: "reactivation" }); toast(t("Outreach started. The AI is writing the draft.")); router.push("/"); }
     catch (e) { toast(e instanceof Error ? e.message : t("Could not start outreach"), true); }
   };
 
@@ -43,11 +45,11 @@ export default function DormantPage() {
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
         <h1 className="h1" style={{ margin: 0 }}>{t("Dormant patients")}</h1>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          {isOwner && <button className="conn__btn" onClick={() => setEmailing(true)}>{t("Email dormant patients")}</button>}
+          {isOwner && <button className="conn__btn" onClick={() => setEmailing(true)}>{t("Start campaign")}</button>}
           <button className="conn__btn conn__btn--primary" disabled={running} onClick={runRules}>{running ? t("Running…") : t("Run rules")}</button>
         </div>
       </div>
-      {emailing && <BulkEmail onClose={() => setEmailing(false)} onDone={() => { void reload(); }} />}
+      {emailing && <CampaignWizard onClose={() => setEmailing(false)} onDone={() => { void reload(); }} />}
       <div className="sub">{t("Patients who've already lapsed. Ranked by recovery value.")}</div>
 
       <div className="metrics">
