@@ -113,13 +113,17 @@ def _previews(a: Action) -> list[dict]:
     return out
 
 
+NURTURE = "nurture"  # treatment-cycle cards live on the Nurture page only
+
+
 def _today_rows(db: Session, tenant_id: uuid.UUID, size: int, dormant_days: int, now: datetime) -> list[Action]:
     """The Today list: cards that need staff (replies, manual ones) first, then the scored patients highest first.
-    Growth and Upsell keep a reserved place each, and those places count toward the list size.
+    Growth and Upsell keep a reserved place each, and those places count toward the list size. Nurture cards are not
+    here: they are approved on the Nurture page.
 
     A scored patient is on the list only once they are dormant: their last visit is at least the clinic's
     "Dormant after (days)" ago. The setting applies the moment it is saved, before the rules run again."""
-    base = select(Action).where(Action.tenant_id == tenant_id)
+    base = select(Action).where(Action.tenant_id == tenant_id, Action.source != NURTURE)
     pinned = db.scalars(base.where(
         Action.status.in_(("pending_ai", "awaiting_approval")), Action.kind != "outreach",
         ~((Action.kind.in_(service.POSITIVE_KINDS)) & (Action.source == "rules"))).order_by(Action.priority.desc(), Action.created_at)).all()
@@ -177,7 +181,7 @@ def today(view: str = "today", p: Principal = Depends(current_principal), db: Se
         db.commit()
         service.request_analysis(new_ids)
 
-    base = select(Action).where(Action.tenant_id == p.tenant_id)
+    base = select(Action).where(Action.tenant_id == p.tenant_id, Action.source != NURTURE)
     today_rows = _today_rows(db, p.tenant_id, size, int(tenant_setting(tenant, "dormant_days")), now)
     counts = {"today": len(today_rows)}
     for v in ("contacted", "booked", "skipped"):

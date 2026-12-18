@@ -30,6 +30,8 @@ export function CsvUpload({ provider = "csv", entities = [], onDone, onClose }: 
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [result, setResult] = useState<Result | null>(null);
+  const [inputKey, setInputKey] = useState(0);  // a new key empties the file field
+  const another = () => { setResult(null); setFile(null); setErr(null); setInputKey((k) => k + 1); };
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!file) return;
@@ -49,7 +51,7 @@ export function CsvUpload({ provider = "csv", entities = [], onDone, onClose }: 
           {["auto", ...entities].map((x) => <option key={x} value={x}>{ENTITY_LABEL[x] ? t(ENTITY_LABEL[x]) : x}</option>)}
         </select></label>
       )}
-      <label className="field">{t("CSV or Excel file")}<input className="input" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(e) => { setFile(e.target.files?.[0] ?? null); setResult(null); }} required /></label>
+      <label className="field">{t("CSV or Excel file")}<input key={inputKey} className="input" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(e) => { setFile(e.target.files?.[0] ?? null); setResult(null); }} required /></label>
       <label className="upload__consent">
         <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
         <span>{t("These clients agreed to receive messages from the clinic (for example the reminder box in the booking software, or the client file opt-in). Without this, new clients get a call from the front desk instead of texts and emails.")}</span>
@@ -57,6 +59,7 @@ export function CsvUpload({ provider = "csv", entities = [], onDone, onClose }: 
       {err && <div className="form-error" role="alert">{err}</div>}
       {result && (
         <div className="upload__result" aria-live="polite">
+          <div className="upload__done"><i className="ti ti-circle-check" aria-hidden="true" /> {t("Import finished")}</div>
           <div>{t("Imported: {what}", { what: saved || t("nothing") })}{result.stats.skipped ? ` · ${t("{n} rows skipped", { n: result.stats.skipped })}` : ""}</div>
           {result.segments && <div>{t("Dormant patients: {n}", { n: result.segments.dormant ?? 0 })} · {t("At-risk patients: {n}", { n: result.segments.at_risk ?? 0 })}</div>}
           {result.nurture && result.nurture.journeys > 0 && (
@@ -68,10 +71,17 @@ export function CsvUpload({ provider = "csv", entities = [], onDone, onClose }: 
           {result.skipped.length > 0 && <ul className="upload__skipped">{result.skipped.map((s) => <li key={s}>{ts(s)}</li>)}</ul>}
         </div>
       )}
-      <div className="modal__actions">
-        {onClose && <button type="button" className="conn__btn" onClick={onClose}>{t("Close")}</button>}
-        <button className="conn__btn conn__btn--primary" disabled={busy || !file}>{busy ? t("Importing…") : t("Import")}</button>
-      </div>
+      {result ? (  // finished: the file is saved, so the window offers to close or to start over, not to import again
+        <div className="modal__actions">
+          <button type="button" className="conn__btn" onClick={another}>{t("Import another file")}</button>
+          {onClose && <button type="button" className="conn__btn conn__btn--primary" onClick={onClose}>{t("Done")}</button>}
+        </div>
+      ) : (
+        <div className="modal__actions">
+          {onClose && <button type="button" className="conn__btn" onClick={onClose} disabled={busy}>{t("Close")}</button>}
+          <button className="conn__btn conn__btn--primary" disabled={busy || !file}>{busy ? t("Importing…") : t("Import")}</button>
+        </div>
+      )}
     </form>
   );
 }

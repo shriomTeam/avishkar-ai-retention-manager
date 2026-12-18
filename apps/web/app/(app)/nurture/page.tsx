@@ -68,7 +68,7 @@ export default function NurturePage() {
     setRunning(true);
     try {
       const r = await post<{ created: number }>("/nurture/run");
-      toast(r.created ? tn(r.created, "{n} client to contact today. The draft is being written; approve it below or in Today.", "{n} clients to contact today. The drafts are being written; approve them below or in Today.") : t("Nobody new to contact today. Everyone is up to date."));
+      toast(r.created ? tn(r.created, "{n} client to contact today. The draft is being written; approve it below.", "{n} clients to contact today. The drafts are being written; approve them below.") : t("Nobody new to contact today. Everyone is up to date."));
       await reload();
     } catch (e) { toast(e instanceof Error ? e.message : t("Something went wrong"), true); }
     finally { setRunning(false); }
@@ -149,11 +149,12 @@ function Journeys({ rows, plan, reload }: { rows: Row[]; plan: PlanStep[]; reloa
   const fmt = useDate();
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);  // the card whose draft is open for changes
   if (rows.length === 0) return <Empty title={t("Nobody here")} text={t("Clients move between these lists as their next session comes due.")} />;
 
-  const act = async (id: string, path: string, ok: string) => {
+  const act = async (id: string, path: string, ok: string, body?: object) => {
     setBusy(id);
-    try { await post(path); toast(ok); await reload(); }
+    try { await post(path, body); toast(ok); setEditing(null); await reload(); }
     catch (e) { toast(e instanceof Error ? e.message : t("Something went wrong"), true); }
     finally { setBusy(null); }
   };
@@ -167,6 +168,7 @@ function Journeys({ rows, plan, reload }: { rows: Row[]; plan: PlanStep[]; reloa
         const pending = r.steps.find((s) => s.status === "awaiting_approval" || s.status === "pending_ai");
         const isCall = pending?.channel === "call";
         const text = pending ? (isCall ? pending.script || pending.draft : pending.draft) : null;
+        const edit = editing?.id === r.id ? editing : null;
         const steps = [...plan.map((p) => ({ id: p.id, name: p.name })),
           ...r.steps.filter((s) => !plan.some((p) => p.id === s.step)).map((s) => ({ id: s.step, name: s.name }))];
         return (
@@ -205,20 +207,29 @@ function Journeys({ rows, plan, reload }: { rows: Row[]; plan: PlanStep[]; reloa
               <div className={`note__preview${isCall ? " note__preview--plain" : ""}`}>
                 <span className="note__preview-label">{isCall ? t("Call script") : `${t(pending.name)} · ${pending.channel === "email" ? t("Email") : t("Text message")}`}</span>
                 {pending.subject && !isCall && <div className="nurture__subject">{mt(pending.subject)}</div>}
-                <div className="nurture__clamp">{text ? (isCall ? mt(text) : <>&ldquo;{mt(text)}&rdquo;</>) : t("Draft is being written...")}</div>
+                {edit ? (
+                  <textarea className="note__edit" value={edit.text} maxLength={1000} autoFocus
+                    onChange={(e) => setEditing({ id: r.id, text: e.target.value })} aria-label={t("Edit message")} />
+                ) : (
+                  <div className="nurture__clamp">{text ? (isCall ? mt(text) : <>&ldquo;{mt(text)}&rdquo;</>) : t("Draft is being written...")}</div>
+                )}
               </div>
             )}
             <div className="note__buttons">
               {pending && pending.action_id && (isCall
                 ? <button className="note__btn note__btn--primary" disabled={busy === r.id}
                     onClick={() => act(r.id, `/actions/${pending.action_id}/called`, t("Marked as called"))}>{t("Mark as called")}</button>
-                : <button className="note__btn note__btn--primary" disabled={busy === r.id || !pending.draft}
-                    onClick={() => act(r.id, `/actions/${pending.action_id}/approve`, t("Approved. It will be sent within the sending rules."))}>{t("Approve & send")}</button>)}
+                : <button className="note__btn note__btn--primary" disabled={busy === r.id || !pending.draft || (!!edit && !edit.text.trim())}
+                    onClick={() => act(r.id, `/actions/${pending.action_id}/approve`, t("Approved. It will be sent within the sending rules."),
+                      edit ? { body: edit.text } : undefined)}>{t("Approve & send")}</button>)}
               {pending && pending.action_id && (
                 <button className="note__btn note__btn--secondary" disabled={busy === r.id}
                   onClick={() => act(r.id, `/actions/${pending.action_id}/skip`, t("Skipped"))}>{t("Skip")}</button>
               )}
-              {pending && <Link className="note__btn note__btn--secondary" href="/">{t("Edit in Today")}</Link>}
+              {pending && pending.action_id && !isCall && pending.draft && (
+                <button className="note__btn note__btn--secondary" disabled={busy === r.id}
+                  onClick={() => setEditing(edit ? null : { id: r.id, text: pending.draft ?? "" })}>{edit ? t("Cancel") : t("Edit")}</button>
+              )}
               <PauseButton id={r.id} paused={r.paused} onDone={reload} />
             </div>
           </article>
@@ -356,7 +367,7 @@ function WorkflowEditor({ owner, value, onSaved }: { owner: boolean; value: Work
     } catch (e) { toast(e instanceof Error ? ts(e.message) : t("Could not save"), true); }
     finally { setBusy(false); }
   };
-  const hint = (s: Draft) => s.action === "call" ? t("A call task with a script appears in Today for the front desk.")
+  const hint = (s: Draft) => s.action === "call" ? t("A call task with a script appears on the client's card here for the front desk.")
     : s.anchor === "after_visit" ? t("A text or email after every visit, not only the first: a thank-you, aftercare advice or a check-in.")
     : s.anchor === "before_due" ? t("Invites the client to book before the treatment is due. The due date is the last visit plus the service's interval.")
     : t("Sent when the client has not booked yet.");

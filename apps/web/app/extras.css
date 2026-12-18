@@ -487,7 +487,9 @@ a.nav__item { text-decoration: none; }
 /* The shared client-file upload (Settings, Dormant patients, Nurture) */
 .upload__consent { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; color: var(--av-text-muted); margin-top: 14px; line-height: 1.5; }
 .upload__consent input { margin-top: 3px; }
-.upload__result { font-size: 13px; margin-top: 12px; display: grid; gap: 4px; line-height: 1.5; }
+.upload__result { font-size: 13px; margin-top: 12px; display: grid; gap: 4px; line-height: 1.5; padding: 12px 14px; border-radius: 12px; background: #f0fbe3; }
+.upload__done { font-weight: 600; font-size: 14px; color: #2f5d0c; display: flex; align-items: center; gap: 6px; }
+.upload__done .ti { font-size: 18px; }
 .upload__note { color: var(--av-text-muted); }
 .upload__skipped { margin: 6px 0 0; padding-left: 18px; color: var(--av-text-muted); }
 /* Nurture workflow editor: steps the clinic can add, change and remove */
