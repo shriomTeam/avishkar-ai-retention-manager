@@ -116,10 +116,13 @@ def _previews(a: Action) -> list[dict]:
 NURTURE = "nurture"  # treatment-cycle cards live on the Nurture page only
 
 
-def _today_rows(db: Session, tenant_id: uuid.UUID, size: int) -> list[Action]:
+def _today_rows(db: Session, tenant_id: uuid.UUID, size: int, dormant_days: int, now: datetime) -> list[Action]:
     """The Today list: cards that need staff (replies, manual ones) first, then the scored patients highest first.
     Growth and Upsell keep a reserved place each, and those places count toward the list size. Nurture cards are not
-    here: they are approved on the Nurture page."""
+    here: they are approved on the Nurture page.
+
+    A scored patient is on the list only once they are dormant: their last visit is at least the clinic's
+    "Dormant after (days)" ago. The setting applies the moment it is saved, before the rules run again."""
     base = select(Action).where(Action.tenant_id == tenant_id, Action.source != NURTURE)
     pinned = db.scalars(base.where(
         Action.status.in_(("pending_ai", "awaiting_approval")), Action.kind != "outreach",
@@ -131,7 +134,11 @@ def _today_rows(db: Session, tenant_id: uuid.UUID, size: int) -> list[Action]:
                            .order_by(Action.priority.desc(), Action.created_at).limit(1)).first()
         if first is not None and size - len(reserved) > 1:
             reserved.append(first)
-    scored = db.scalars(base.where(Action.kind == "outreach", Action.status.in_(("pending_ai", "awaiting_approval")))
+    seen_recently = select(patients.Patient.id).where(
+        patients.Patient.tenant_id == tenant_id, patients.Patient.last_visit_at.is_not(None),
+        patients.Patient.last_visit_at > now - timedelta(days=dormant_days))
+    scored = db.scalars(base.where(Action.kind == "outreach", Action.status.in_(("pending_ai", "awaiting_approval")),
+                                   Action.patient_id.not_in(seen_recently))
                         .order_by(Action.priority.desc(), Action.created_at).limit(size - len(reserved))).all()
     return list(pinned) + sorted(list(scored) + reserved, key=lambda a: (-a.priority, a.created_at))
 
@@ -175,7 +182,7 @@ def today(view: str = "today", p: Principal = Depends(current_principal), db: Se
         service.request_analysis(new_ids)
 
     base = select(Action).where(Action.tenant_id == p.tenant_id, Action.source != NURTURE)
-    today_rows = _today_rows(db, p.tenant_id, size)
+    today_rows = _today_rows(db, p.tenant_id, size, int(tenant_setting(tenant, "dormant_days")), now)
     counts = {"today": len(today_rows)}
     for v in ("contacted", "booked", "skipped"):
         q, _ = _history_q(p.tenant_id, v)
