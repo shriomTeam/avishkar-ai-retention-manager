@@ -27,7 +27,7 @@ def _handle(fn, *args, **kwargs):
 
 @router.get("")
 def page(stage: str | None = None, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
-    if stage not in (None, "action", *service.STAGES):
+    if stage not in (None, "action", "today", *service.STAGES):
         raise HTTPException(400, "Unknown stage")
     return service.overview(db, get_tenant(db, p.tenant_id), stage)
 
@@ -100,6 +100,17 @@ def save_workflow(body: WorkflowBody, p: Principal = Depends(require_owner), db:
 
 class PauseBody(BaseModel):
     paused: bool
+
+
+@router.post("/journeys/{journey_id}/prepare")
+def prepare(journey_id: uuid.UUID, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    """The card's Prepare button: create this client's next step now (message or call), as a draft to approve."""
+    ids = service.run_nurture(db, get_tenant(db, p.tenant_id), only=journey_id)
+    if not ids:
+        raise HTTPException(409, "Nothing left to prepare for this client: every step is done, or the cycle is paused or ended")
+    db.commit()
+    actions.request_analysis(ids)  # after the commit, so the worker sees the row
+    return {"created": len(ids)}
 
 
 @router.post("/journeys/{journey_id}/pause")

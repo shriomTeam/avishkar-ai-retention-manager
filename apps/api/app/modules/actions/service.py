@@ -383,13 +383,22 @@ def restore(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email:
 CALL_OUTCOMES = {"reached", "no_answer", "left_voicemail", "booked", "declined", "flagged", "wrong_number", "not_interested"}
 
 
-def mark_called(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email: str, outcome: str = "reached") -> Action:
+def mark_called(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email: str, outcome: str = "reached",
+                note: str = "") -> Action:
     if outcome not in CALL_OUTCOMES:
         raise ActionError("Unknown call outcome")
     a = _load(db, tenant_id, action_id, lock=True)
     if a.channel not in TASK_CHANNELS or a.status != "awaiting_approval":
         raise ActionError("This is not an open task")
     now = datetime.now(timezone.utc)
+    note = note.strip()[:500]
+    if note:  # what the front desk wrote about the call, shown on the card (not in the audit log: it may hold details)
+        a.meta = {**(a.meta or {}), "call_note": note}
+    if a.kind == "nurture_call" and outcome == "no_answer":  # the call card stays open to try again
+        a.attempts, a.attempted_at, a.call_outcome = (a.attempts or 0) + 1, now, outcome
+        audit.record(db, tenant_id, "call_attempt", f"{_name(db, a)} - called, no answer (try {a.attempts})",
+                     status="done", actor_type="user", actor_id=user_email, patient_id=a.patient_id, action_id=a.id)
+        return a
     if a.kind == "outreach":
         if outcome == "no_answer":  # no one was reached: the patient stays on Today and the card shows the attempt
             a.attempts, a.attempted_at, a.call_outcome = (a.attempts or 0) + 1, now, outcome

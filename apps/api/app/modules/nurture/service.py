@@ -575,9 +575,11 @@ def _context(kind: str, j: NurtureJourney, today: date, tz: ZoneInfo, no_consent
     return f"{j.family} · overdue by {late} days · no booking after {len(sent)} messages"
 
 
-def run_nurture(db: Session, tenant: Tenant, now: datetime | None = None, limit: int | None = None) -> list[uuid.UUID]:
+def run_nurture(db: Session, tenant: Tenant, now: datetime | None = None, limit: int | None = None,
+                only: uuid.UUID | None = None) -> list[uuid.UUID]:
     """Bring the journeys up to date and create today's steps. Returns new action ids (caller commits, then asks
-    the AI for drafts). At most one step per client per run, and at most the daily limit."""
+    the AI for drafts). At most one step per client per run, and at most the daily limit. `only`: one journey, for the
+    card's Prepare button (the daily limit does not apply to it)."""
     now = now or datetime.now(timezone.utc)
     refresh_journeys(db, tenant, now)
     cfg = workflow(tenant)
@@ -585,14 +587,21 @@ def run_nurture(db: Session, tenant: Tenant, now: datetime | None = None, limit:
     tz = ZoneInfo(tenant.timezone or "UTC")
     today = now.astimezone(tz).date()
     todo = []
-    for j in db.scalars(select(NurtureJourney).where(NurtureJourney.tenant_id == tenant.id,
-                                                     NurtureJourney.paused.is_(False))):
+    q = select(NurtureJourney).where(NurtureJourney.tenant_id == tenant.id, NurtureJourney.paused.is_(False))
+    if only is not None:
+        q = q.where(NurtureJourney.id == only)
+    for j in db.scalars(q):
         nxt = j.next_appt_at.astimezone(tz).date() if j.next_appt_at else None
         sid = next_step(today, j.last_visit_at.astimezone(tz).date(), j.due_on, nxt, j.steps or {}, cfg)
+        if only is not None:  # the card's button: today's step, else the next one, early; one open card at a time
+            ids = [uuid.UUID(v["action_id"]) for v in (j.steps or {}).values() if v.get("action_id")]
+            waiting = ids and db.scalar(select(func.count()).select_from(actions.Action).where(
+                actions.Action.id.in_(ids), actions.Action.status.in_(OPEN)))
+            sid = None if waiting else step_to_prepare(j, patients.get_patient(db, tenant.id, j.patient_id), cfg, today, tz)
         if sid:
             todo.append((KINDS.index(step_kind(by_id[sid], cfg)), j.due_on, sid, j))
     todo.sort(key=lambda x: (x[0], x[1]))
-    cap = limit or cfg["daily_limit"]
+    cap = 1 if only is not None else limit or cfg["daily_limit"]
     created: list[uuid.UUID] = []
     done_patients: set[uuid.UUID] = set()
     by_patient: dict[uuid.UUID, list[NurtureJourney]] = defaultdict(list)
@@ -654,14 +663,71 @@ def run_nurture(db: Session, tenant: Tenant, now: datetime | None = None, limit:
 STAGES = ("thanks", "due_soon", "due", "overdue", "waiting", "rebooked", "lapsed", "paused")
 
 
+OPEN = ("pending_ai", "awaiting_approval")
+
+
+def upcoming_step(j: NurtureJourney, p, cfg: dict, today: date, tz: ZoneInfo) -> str | None:
+    """The step run_nurture would create today for this client, after its consent rule: a client without consent for
+    texts or emails gets the call step instead of a message, and no thank-you."""
+    nxt = j.next_appt_at.astimezone(tz).date() if j.next_appt_at else None
+    sid = next_step(today, j.last_visit_at.astimezone(tz).date(), j.due_on, nxt, j.steps or {}, cfg, j.paused)
+    by_id = {s["id"]: s for s in cfg["steps"]}
+    if sid and p is not None and actions.choose_channel(p) == "call" and by_id[sid]["action"] == "message":
+        call = next((s for s in due_steps(cfg) if s["action"] == "call" and s["id"] not in (j.steps or {})), None)
+        sid = None if by_id[sid]["anchor"] == "after_visit" or call is None else call["id"]
+    return sid
+
+
+def step_to_prepare(j: NurtureJourney, p, cfg: dict, today: date, tz: ZoneInfo) -> str | None:
+    """What the card's Prepare button makes: today's step, else the client's next step ahead of its day. Staff choose
+    to send early, so neither the daily limit nor the 3-day gap applies. Never for a paused or lapsed cycle, never a
+    thank-you weeks after the visit, never a reminder once the client has booked, and the consent rule still holds."""
+    if j.paused or j.stage == "lapsed":
+        return None
+    sid = upcoming_step(j, p, cfg, today, tz)
+    if sid:
+        return sid
+    done = j.steps or {}
+    since = (today - j.last_visit_at.astimezone(tz).date()).days
+    booked = j.next_appt_at is not None and j.next_appt_at.astimezone(tz).date() >= today
+    no_consent = p is not None and actions.choose_channel(p) == "call"
+    ahead = [s for s in visit_steps(cfg) if s["id"] not in done and since <= s["days"] + 7]
+    if not booked:
+        ahead += [s for s in due_steps(cfg) if s["id"] not in done]
+    return next((s["id"] for s in ahead if not (no_consent and s["action"] == "message")), None)
+
+
+def todo_today(db: Session, tenant: Tenant, now: datetime | None = None) -> set[uuid.UUID]:
+    """The journeys that need staff today: a draft or call waiting, or a step to prepare today."""
+    now = now or datetime.now(timezone.utc)
+    tz = ZoneInfo(tenant.timezone or "UTC")
+    today = now.astimezone(tz).date()
+    cfg = workflow(tenant)
+    journeys = list(db.scalars(select(NurtureJourney).where(NurtureJourney.tenant_id == tenant.id,
+                                                            NurtureJourney.paused.is_(False))))
+    ids = [uuid.UUID(v["action_id"]) for j in journeys for v in (j.steps or {}).values() if v.get("action_id")]
+    open_ids = set(db.scalars(select(actions.Action.id).where(actions.Action.id.in_(ids),
+                                                              actions.Action.status.in_(OPEN)))) if ids else set()
+    people = patients.get_patients(db, tenant.id, list({j.patient_id for j in journeys}))
+    out = set()
+    for j in journeys:
+        waiting = any(v.get("action_id") and uuid.UUID(v["action_id"]) in open_ids for v in (j.steps or {}).values())
+        if waiting or upcoming_step(j, people.get(j.patient_id), cfg, today, tz):
+            out.add(j.id)
+    return out
+
+
 def overview(db: Session, tenant: Tenant, stage: str | None = None, now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     tz = ZoneInfo(tenant.timezone or "UTC")
     today = now.astimezone(tz).date()
     counts = dict(db.execute(select(NurtureJourney.stage, func.count()).where(NurtureJourney.tenant_id == tenant.id)
                              .group_by(NurtureJourney.stage)).all())
+    todo = todo_today(db, tenant, now)
     q = select(NurtureJourney).where(NurtureJourney.tenant_id == tenant.id)
-    if stage == "action":
+    if stage == "today":
+        q = q.where(NurtureJourney.id.in_(todo)) if todo else q.where(False)
+    elif stage == "action":
         q = q.where(NurtureJourney.stage.in_(("thanks", "due_soon", "due", "overdue")))
     elif stage:
         q = q.where(NurtureJourney.stage == stage)
@@ -687,10 +753,13 @@ def overview(db: Session, tenant: Tenant, stage: str | None = None, now: datetim
                               "status": a.status if a else ("skipped" if s.get("skipped") else "unknown"),
                               "channel": a.channel if a else None,
                               "draft": (a.draft_body if a else None), "subject": (a.draft_subject if a else None),
-                              "script": (a.call_script if a else None)})
+                              "script": (a.call_script if a else None),
+                              "outcome": (a.call_outcome if a else None), "attempts": (a.attempts if a else 0),
+                              "note": ((a.meta or {}).get("call_note") if a else None)})
         visit_day = j.last_visit_at.astimezone(tz).date()
         nxt = j.next_appt_at.astimezone(tz).date() if j.next_appt_at else None
-        upcoming = next_step(today, visit_day, j.due_on, nxt, j.steps or {}, cfg, j.paused)
+        upcoming = upcoming_step(j, p, cfg, today, tz)
+        no_consent = bool(p) and actions.choose_channel(p) == "call"
         rows.append({
             "id": str(j.id), "patient_id": str(j.patient_id), "name": p.full_name if p else "Patient",
             "contact": {"sms": bool(p and p.phone and p.sms_opt_in and not p.sms_opted_out_at),
@@ -699,6 +768,8 @@ def overview(db: Session, tenant: Tenant, stage: str | None = None, now: datetim
             "interval_days": j.interval_days, "due_on": j.due_on.isoformat(), "days_until_due": (j.due_on - today).days,
             "next_appt": nxt.isoformat() if nxt else None, "stage": j.stage, "paused": j.paused,
             "steps": steps, "next_step": upcoming, "next_step_name": names.get(upcoming) if upcoming else None,
+            "no_consent": no_consent,
+            "prepare_step": step_to_prepare(j, p, cfg, today, tz) if not any(s["status"] in OPEN for s in steps) else None,
         })
     month_ago = now - timedelta(days=30)
     rebooked_30 = db.scalar(select(func.count()).select_from(NurtureJourney).where(
@@ -715,7 +786,7 @@ def overview(db: Session, tenant: Tenant, stage: str | None = None, now: datetim
             "due_7d": counts.get("due_soon", 0), "overdue": counts.get("due", 0) + counts.get("overdue", 0),
             "rebooked_30d": rebooked_30, "waiting_approval": waiting, "ready_today": ready,
         },
-        "counts": {s: counts.get(s, 0) for s in STAGES},
+        "counts": {**{s: counts.get(s, 0) for s in STAGES}, "today": len(todo)},
         "rows": rows, "workflow": cfg, "plan": plan,
         "last_import": {"filename": last_import.filename, "at": last_import.created_at.isoformat(),
                         "stats": last_import.stats} if last_import else None,

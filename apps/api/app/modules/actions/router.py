@@ -43,6 +43,7 @@ class BulkSendBody(BaseModel):
 
 class CalledBody(BaseModel):
     outcome: str = "reached"
+    note: str = Field("", max_length=500)
 
 
 class SkipBody(BaseModel):
@@ -309,7 +310,8 @@ def restore(action_id: uuid.UUID, p: Principal = Depends(current_principal), db:
 @router.post("/actions/{action_id}/called")
 def called(action_id: uuid.UUID, body: CalledBody | None = None, p: Principal = Depends(current_principal),
            db: Session = Depends(get_db)):
-    _handle(service.mark_called, db, p.tenant_id, action_id, p.email, (body or CalledBody()).outcome)
+    body = body or CalledBody()
+    _handle(service.mark_called, db, p.tenant_id, action_id, p.email, body.outcome, body.note)
     return {"ok": True}
 
 

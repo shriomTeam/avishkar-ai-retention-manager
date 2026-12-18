@@ -500,3 +500,9 @@ a.nav__item { text-decoration: none; }
 .nurture__instructions { display: block; margin-top: 10px !important; max-width: 620px; font-size: 13px; }
 .nurture__stepadd { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
 .nurture__off .how-stage__body > *:not(.nurture__stephead) { opacity: .5; }
+.nurture__callnote { font-size: 12px; margin-top: 6px; opacity: .8; }
+.nurture__channels { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.nurture__channels .chip { padding: 3px 10px; font-size: 12px; }
+.nurture__channels .chip:disabled:not(.chip--active) { opacity: .4; cursor: not-allowed; }
+.nurture__clamp--open { display: block; -webkit-line-clamp: unset; overflow: visible; }
+.nurture__more { background: none; border: 0; padding: 0; margin-top: 6px; font: inherit; font-size: 12px; font-weight: 600; text-decoration: underline; color: inherit; cursor: pointer; }

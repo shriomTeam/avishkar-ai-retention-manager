@@ -320,6 +320,20 @@ def test_no_consent_means_one_call_instead_of_messages(db, paris):
     assert _journeys(db, paris)["Alice"].steps["thanks"]["skipped"] == "no consent"
 
 
+def test_the_card_tells_the_call_not_a_message_when_there_is_no_consent(db, paris):
+    """Before the run, a client without consent must not read "Next: Reminder": they will get the call instead."""
+    _import(db, paris, consent=False)
+    rows = {r["name"].split()[0]: r for r in nurture.overview(db, paris, now=NOW)["rows"]}
+    assert rows["Bruno"]["no_consent"] and rows["Bruno"]["next_step"] == "call"
+    assert rows["Alice"]["next_step"] is None  # no thank-you without consent
+
+
+def test_with_consent_the_card_shows_the_message_step(db, paris):
+    _import(db, paris, consent=True)
+    rows = {r["name"].split()[0]: r for r in nurture.overview(db, paris, now=NOW)["rows"]}
+    assert not rows["Bruno"]["no_consent"] and rows["Bruno"]["next_step"] == "reminder"
+
+
 def test_staff_can_change_an_interval_and_the_workflow(db, paris):
     _import(db, paris)
     botox = db.scalar(select(NurtureService).where(NurtureService.tenant_id == paris.id, NurtureService.name == "Botox - front"))
@@ -429,6 +443,63 @@ def test_bad_mapping_is_refused(db, paris):
     with pytest.raises(nurture.NurtureError, match="Service"):
         nurture.import_file(db, paris, planity_xlsx(), "x.xlsx", sheet=None, mapping={"full_name": "Nom du client"},
                             consent=False, user_email="o@example.com", now=NOW)
+
+
+def test_the_today_filter_lists_who_needs_staff_today(db, paris):
+    _import(db, paris)
+    before = {r["name"].split()[0] for r in nurture.overview(db, paris, "today", now=NOW)["rows"]}
+    assert before == {"Alice", "Bruno", "Chloé"}  # a step is due today for each; Dina is booked
+    nurture.run_nurture(db, paris, now=NOW)
+    page = nurture.overview(db, paris, "today", now=NOW)
+    assert {r["name"].split()[0] for r in page["rows"]} == before  # now each has a draft waiting
+    assert page["counts"]["today"] == 3
+
+
+def test_prepare_makes_the_step_for_one_client_only(db, paris):
+    _import(db, paris)
+    bruno = _journeys(db, paris)["Bruno"]
+    ids = nurture.run_nurture(db, paris, now=NOW, only=bruno.id)
+    assert len(ids) == 1 and actions.get_action(db, ids[0]).patient_id == bruno.patient_id
+    assert nurture.run_nurture(db, paris, now=NOW, only=bruno.id) == []  # nothing more for him today
+    assert "reminder" not in (_journeys(db, paris)["Alice"].steps or {})
+
+
+def test_a_call_can_be_logged_with_a_note_and_no_answer_keeps_it_open(db, paris):
+    from app.modules.actions.service import mark_called
+
+    _import(db, paris, consent=False)
+    ids = nurture.run_nurture(db, paris, now=NOW)
+    for i in ids:
+        ai_agent.analyze_action(db, i)
+    call = actions.get_action(db, ids[0])
+    assert call.kind == "nurture_call" and call.call_script  # the front desk gets a script
+    mark_called(db, paris.id, call.id, "owner@example.com", "no_answer", note="Call back after 6pm")
+    assert call.status == "awaiting_approval" and call.attempts == 1 and call.meta["call_note"] == "Call back after 6pm"
+    mark_called(db, paris.id, call.id, "owner@example.com", "reached")
+    assert call.status == "done" and call.call_outcome == "reached"
+    row = next(r for r in nurture.overview(db, paris, now=NOW)["rows"] if any(s["action_id"] == str(call.id) for s in r["steps"]))
+    step = next(s for s in row["steps"] if s["action_id"] == str(call.id))
+    assert step["outcome"] == "reached" and step["note"] == "Call back after 6pm"
+
+
+def test_prepare_makes_the_next_step_early_when_nothing_is_due_today(db, paris):
+    _import(db, paris)
+    bruno = _journeys(db, paris)["Bruno"]
+    first = actions.get_action(db, nurture.run_nurture(db, paris, now=NOW, only=bruno.id)[0])
+    assert first.kind == "nurture_reminder"
+    first.status = "sent"  # the reminder went out; the follow-up is not due for days
+    nxt = nurture.run_nurture(db, paris, now=NOW, only=bruno.id)
+    assert len(nxt) == 1 and actions.get_action(db, nxt[0]).kind == "nurture_followup"  # staff chose to send it early
+    page = {r["name"].split()[0]: r for r in nurture.overview(db, paris, now=NOW)["rows"]}
+    assert page["Bruno"]["prepare_step"] is None  # a draft is waiting: nothing more to prepare
+    assert page["Dina"]["prepare_step"] in (None, "thanks")  # booked: never a reminder
+
+
+def test_prepare_keeps_the_consent_rule(db, paris):
+    _import(db, paris, consent=False)
+    bruno = _journeys(db, paris)["Bruno"]
+    made = actions.get_action(db, nurture.run_nurture(db, paris, now=NOW, only=bruno.id)[0])
+    assert made.kind == "nurture_call" and made.channel == "call"
 
 
 def test_the_kind_list_actions_uses_matches_nurture(db):

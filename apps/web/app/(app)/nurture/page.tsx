@@ -4,15 +4,15 @@ import { useEffect, useState } from "react";
 import { api, post, useApi } from "@/lib/api";
 import { useMe } from "@/components/me";
 import { useToast } from "@/components/toast";
-import { Crumb, Empty, ErrorState, Loading, Metric } from "@/components/ui";
+import { Crumb, Empty, ErrorState, Loading, Metric, Modal } from "@/components/ui";
 import { ClientFileModal } from "@/components/client-file-upload";
 import { locale, T, useT } from "@/lib/i18n";
 
-type Step = { step: string; name: string; at: string; action_id: string | null; status: string; channel: string | null; draft: string | null; subject: string | null; script?: string | null };
+type Step = { step: string; name: string; at: string; action_id: string | null; status: string; channel: string | null; draft: string | null; subject: string | null; script?: string | null; outcome?: string | null; attempts?: number; note?: string | null };
 type Row = {
   id: string; patient_id: string; name: string; contact: { sms: boolean; email: boolean; phone: boolean };
   family: string; service: string; last_visit: string; interval_days: number; due_on: string; days_until_due: number;
-  next_appt: string | null; stage: string; paused: boolean; steps: Step[]; next_step: string | null; next_step_name: string | null;
+  next_appt: string | null; stage: string; paused: boolean; steps: Step[]; next_step: string | null; next_step_name: string | null; no_consent?: boolean; prepare_step?: string | null;
 };
 type Anchor = "after_visit" | "before_due" | "after_due";
 type WorkflowStep = { id?: string; name: string; anchor: Anchor; days: number; action: "message" | "call"; enabled: boolean; instructions: string };
@@ -36,7 +36,17 @@ const STATUS_LABEL: Record<string, string> = {
   pending_ai: T("Writing draft"), awaiting_approval: T("To approve"), approved: T("Approved"), sent: T("Sent"),
   replied: T("Replied"), done: T("Done"), skipped: T("Skipped"), blocked: T("Not sent"), failed: T("Failed"), withdrawn: T("Withdrawn"), unknown: T("Unknown"),
 };
-const FILTERS = ["action", "thanks", "due_soon", "due", "overdue", "waiting", "rebooked", "lapsed", "paused", "all"] as const;
+const FILTERS = ["today", "action", "thanks", "due_soon", "due", "overdue", "waiting", "rebooked", "lapsed", "paused", "all"] as const;
+
+// How a front-desk call went. "Not interested" also stops the reminders for this client.
+const CALL_RESULTS = [
+  { key: "reached", label: T("Spoke with the client") },
+  { key: "booked", label: T("Booked the next session") },
+  { key: "left_voicemail", label: T("Left a voicemail") },
+  { key: "no_answer", label: T("No answer (try again later)") },
+  { key: "declined", label: T("Not interested: stop the reminders") },
+] as const;
+const OUTCOME_LABEL: Record<string, string> = Object.fromEntries(CALL_RESULTS.map((r) => [r.key, r.label]));
 
 const short = (name: string) => (name.length > 28 ? `${name.slice(0, 18)}…${name.slice(-8)}` : name);
 
@@ -49,7 +59,7 @@ export default function NurturePage() {
   const me = useMe();
   const owner = me?.user.role === "owner";
   const [tab, setTab] = useState<"clients" | "services" | "workflow">("clients");
-  const [filter, setFilter] = useState<(typeof FILTERS)[number]>("action");
+  const [filter, setFilter] = useState<(typeof FILTERS)[number]>("today");
   const { data, error, loading, reload } = useApi<Page>(`/nurture${filter === "all" ? "" : `?stage=${filter}`}`);
   const [importing, setImporting] = useState(false);
   const [running, setRunning] = useState(false);
@@ -121,12 +131,12 @@ export default function NurturePage() {
               <div className="chips nurture__filters">
                 {FILTERS.map((k) => {
                   const n = k === "all" ? null : k === "action" ? (data ? ["thanks", "due_soon", "due", "overdue"].reduce((s, x) => s + (data.counts[x] ?? 0), 0) : null) : data?.counts[k];
-                  const label = k === "all" ? t("All") : k === "action" ? t("Needs attention") : t(STAGE_LABEL[k]);
+                  const label = k === "all" ? t("All") : k === "today" ? t("To do today") : k === "action" ? t("Needs attention") : t(STAGE_LABEL[k]);
                   return <button key={k} className={`chip${filter === k ? " chip--active" : ""}`} onClick={() => setFilter(k)}>{label}{n != null ? ` (${n})` : ""}</button>;
                 })}
               </div>
               {error ? <ErrorState message={error} onRetry={reload} /> : loading && !data ? <Loading rows={4} height={56} /> : (
-                <Journeys rows={data?.rows ?? []} plan={data?.plan ?? []} reload={reload} />
+                <Journeys rows={data?.rows ?? []} plan={data?.plan ?? []} reload={reload} todayView={filter === "today"} />
               )}
             </>
           )}
@@ -144,13 +154,33 @@ export default function NurturePage() {
 // The note colour follows the stage, like the cards on Today: green just visited, blue rebooked, red overdue.
 const STAGE_NOTE: Record<string, string> = { thanks: " note--growth", rebooked: " note--upsell", overdue: " note--recovery" };
 
-function Journeys({ rows, plan, reload }: { rows: Row[]; plan: PlanStep[]; reload: () => Promise<void> }) {
+function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanStep[]; reload: () => Promise<void>; todayView: boolean }) {
   const { t, tn, mt } = useT();
   const fmt = useDate();
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);  // the card whose draft is open for changes
-  if (rows.length === 0) return <Empty title={t("Nobody here")} text={t("Clients move between these lists as their next session comes due.")} />;
+  const [open, setOpen] = useState<Set<string>>(new Set());  // cards showing their whole draft or script
+  const toggleOpen = (id: string) => setOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const [logging, setLogging] = useState<{ row: Row; actionId: string; note: string } | null>(null);  // the call being logged
+  if (rows.length === 0) return todayView
+    ? <Empty title={t("Nothing to do today")} text={t("No draft waiting and no step due today. Clients come back here as their next step comes due.")} />
+    : <Empty title={t("Nobody here")} text={t("Clients move between these lists as their next session comes due.")} />;
+
+  const prepare = (r: Row) => act(r.id, `/nurture/journeys/${r.id}/prepare`, t("Prepared. The draft is being written."));
+  const logCall = async (outcome: string) => {
+    if (!logging) return;
+    const { row, actionId, note } = logging;
+    setLogging(null);
+    setBusy(row.id);
+    try {
+      await post(`/actions/${actionId}/called`, { outcome, note });
+      if (outcome === "declined") await post(`/nurture/journeys/${row.id}/pause`, { paused: true });
+      toast(outcome === "no_answer" ? t("Noted. The call stays on the card to try again.") : outcome === "declined" ? t("Noted. Reminders stopped for this client.") : t("Call logged"));
+      await reload();
+    } catch (e) { toast(e instanceof Error ? e.message : t("Something went wrong"), true); }
+    finally { setBusy(null); }
+  };
 
   const act = async (id: string, path: string, ok: string, body?: object) => {
     setBusy(id);
@@ -200,25 +230,48 @@ function Journeys({ rows, plan, reload }: { rows: Row[]; plan: PlanStep[]; reloa
                 })}
               </div>
               <span className="note__context">
-                {latest ? `${t(latest.name)} · ${t(STATUS_LABEL[latest.status] ?? latest.status)}` : r.next_step_name ? t("Next: {step}", { step: t(r.next_step_name) }) : t("No step yet")}
+                {latest ? `${t(latest.name)} · ${latest.outcome && latest.status === "done" ? t(OUTCOME_LABEL[latest.outcome] ?? latest.outcome) : t(STATUS_LABEL[latest.status] ?? latest.status)}` : r.next_step_name ? t("Next: {step}", { step: t(r.next_step_name) }) : t("No step yet")}
+                {r.no_consent && !pending ? ` · ${t("no text or email consent")}` : ""}
               </span>
             </div>
             {pending && (
               <div className={`note__preview${isCall ? " note__preview--plain" : ""}`}>
                 <span className="note__preview-label">{isCall ? t("Call script") : `${t(pending.name)} · ${pending.channel === "email" ? t("Email") : t("Text message")}`}</span>
+                {!isCall && pending.status === "awaiting_approval" && pending.action_id && (
+                  <div className="nurture__channels" role="group" aria-label={t("Send as")}>
+                    {(["sms", "email"] as const).map((ch) => {
+                      const allowed = ch === "sms" ? r.contact.sms : r.contact.email;
+                      return <button key={ch} type="button" className={`chip${pending.channel === ch ? " chip--active" : ""}`}
+                        disabled={busy === r.id || !allowed || pending.channel === ch}
+                        title={allowed ? undefined : ch === "sms" ? t("No text consent or number") : t("No email consent or address")}
+                        onClick={() => act(r.id, `/actions/${pending.action_id}/channel`, ch === "sms" ? t("Will be sent as a text") : t("Will be sent as an email"), { channel: ch })}>
+                        {ch === "sms" ? t("Text") : t("Email")}</button>;
+                    })}
+                    <button type="button" className="chip" disabled={busy === r.id}
+                      onClick={() => act(r.id, `/actions/${pending.action_id}/rewrite`, t("New version written"))}>{t("Rewrite with AI")}</button>
+                  </div>
+                )}
                 {pending.subject && !isCall && <div className="nurture__subject">{mt(pending.subject)}</div>}
                 {edit ? (
                   <textarea className="note__edit" value={edit.text} maxLength={1000} autoFocus
                     onChange={(e) => setEditing({ id: r.id, text: e.target.value })} aria-label={t("Edit message")} />
                 ) : (
-                  <div className="nurture__clamp">{text ? (isCall ? mt(text) : <>&ldquo;{mt(text)}&rdquo;</>) : t("Draft is being written...")}</div>
+                  <>
+                    <div className={`nurture__clamp${open.has(r.id) ? " nurture__clamp--open" : ""}`}>{text ? (isCall ? mt(text) : <>&ldquo;{mt(text)}&rdquo;</>) : t("Draft is being written...")}</div>
+                    {text && text.length > 140 && (  // about four lines on a card
+                      <button type="button" className="nurture__more" aria-expanded={open.has(r.id)} onClick={() => toggleOpen(r.id)}>
+                        {open.has(r.id) ? t("Show less") : t("Show more")}</button>
+                    )}
+                  </>
                 )}
+                {isCall && (pending.attempts ?? 0) > 0 && <div className="nurture__callnote">{tn(pending.attempts ?? 0, "Called once, no answer", "Called {n} times, no answer")}</div>}
+                {isCall && pending.note && <div className="nurture__callnote">{t("Note: {text}", { text: pending.note })}</div>}
               </div>
             )}
             <div className="note__buttons">
               {pending && pending.action_id && (isCall
-                ? <button className="note__btn note__btn--primary" disabled={busy === r.id}
-                    onClick={() => act(r.id, `/actions/${pending.action_id}/called`, t("Marked as called"))}>{t("Mark as called")}</button>
+                ? <button className="note__btn note__btn--primary" disabled={busy === r.id || pending.status !== "awaiting_approval"}
+                    onClick={() => setLogging({ row: r, actionId: pending.action_id!, note: pending.note ?? "" })}>{t("Log the call")}</button>
                 : <button className="note__btn note__btn--primary" disabled={busy === r.id || !pending.draft || (!!edit && !edit.text.trim())}
                     onClick={() => act(r.id, `/actions/${pending.action_id}/approve`, t("Approved. It will be sent within the sending rules."),
                       edit ? { body: edit.text } : undefined)}>{t("Approve & send")}</button>)}
@@ -230,11 +283,30 @@ function Journeys({ rows, plan, reload }: { rows: Row[]; plan: PlanStep[]; reloa
                 <button className="note__btn note__btn--secondary" disabled={busy === r.id}
                   onClick={() => setEditing(edit ? null : { id: r.id, text: pending.draft ?? "" })}>{edit ? t("Cancel") : t("Edit")}</button>
               )}
+              {!pending && r.prepare_step && (
+                <button className="note__btn note__btn--primary" disabled={busy === r.id} onClick={() => prepare(r)}
+                  title={t("Creates this client's next step now ({step}), with a draft or a call script to approve. Nothing is sent until you approve.", { step: t(plan.find((s) => s.id === r.prepare_step)?.name ?? "") })}>
+                  {plan.find((s) => s.id === r.prepare_step)?.action === "call" ? t("Prepare the call") : t("Prepare the message")}</button>
+              )}
               <PauseButton id={r.id} paused={r.paused} onDone={reload} />
             </div>
           </article>
         );
       })}
+      {logging && (
+        <Modal title={t("How did the call go?")} sub={logging.row.name} onClose={() => setLogging(null)}>
+          <label className="field">{t("Note (optional)")}
+            <textarea className="input" rows={3} maxLength={500} value={logging.note}
+              placeholder={t("For example: call back after 6pm, wants a Saturday")}
+              onChange={(e) => setLogging({ ...logging, note: e.target.value })} />
+          </label>
+          <div style={{ display: "grid", gap: 8, marginTop: 12 }}>
+            {CALL_RESULTS.map((o) => (
+              <button key={o.key} className="conn__btn" onClick={() => void logCall(o.key)}>{t(o.label)}</button>
+            ))}
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
