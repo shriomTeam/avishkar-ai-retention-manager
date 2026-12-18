@@ -17,7 +17,7 @@ const HIDDEN = new Set(["skipped", "consent_confirmed"]);
 type Result = {
   stats: Record<string, number>; skipped: string[]; read_by?: "columns" | "matching";
   nurture?: { services: number; new_services: number; journeys: number };
-  segments?: Record<string, number>;
+  segments?: Record<string, number>; today?: number;
 };
 
 export const UPLOAD_HELP = T("One file is enough for every page: a visits export that includes the client details (Planity, Fresha or any booking software), or a client list with a last visit column. It fills Dormant patients, At-risk patients and Nurture. Rows are matched by client ID, email or phone, so the same file can be imported again. French and English files both work.");
@@ -62,6 +62,7 @@ export function CsvUpload({ provider = "csv", entities = [], onDone, onClose }: 
           <div className="upload__done"><i className="ti ti-circle-check" aria-hidden="true" /> {t("Import finished")}</div>
           <div>{t("Imported: {what}", { what: saved || t("nothing") })}{result.stats.skipped ? ` · ${t("{n} rows skipped", { n: result.stats.skipped })}` : ""}</div>
           {result.segments && <div>{t("Dormant patients: {n}", { n: result.segments.dormant ?? 0 })} · {t("At-risk patients: {n}", { n: result.segments.at_risk ?? 0 })}</div>}
+          {result.today ? <div>{t("Today: {n} dormant patients to contact, as drafts to approve", { n: result.today })}</div> : null}
           {result.nurture && result.nurture.journeys > 0 && (
             <div>{t("Nurture: {n} clients in a cycle", { n: result.nurture.journeys })}
               {result.nurture.new_services > 0 ? ` · ${t("{n} new services: check their intervals in Nurture", { n: result.nurture.new_services })}` : ""}</div>

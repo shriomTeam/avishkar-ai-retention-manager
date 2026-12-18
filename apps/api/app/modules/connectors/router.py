@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.db import get_db
 from app.core.security import Principal, current_principal, require_owner
-from app.modules import audit, outreach, patients, sync
+from app.modules import actions, audit, outreach, patients, sync
 from app.modules.connectors import service
 from app.modules.connectors.http import ConnectorError
 from app.modules.connectors.registry import PROVIDERS, get_provider
@@ -175,6 +175,9 @@ async def upload_csv(provider: str, entity: str = Form("auto"), file: UploadFile
                                     user_email=p.email, connection_id=conn.id if conn else None)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
+    new_ids = result.pop("new_action_ids", [])
+    db.commit()  # the drafts for Today are written after the commit, so the worker sees the rows
+    actions.request_analysis(new_ids)
     return result
 
 

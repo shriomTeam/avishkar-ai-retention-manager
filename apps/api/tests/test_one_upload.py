@@ -1,5 +1,5 @@
 """One upload for every page: a client file uploaded from Settings, Dormant patients or Nurture saves the clients and
-visits once, labels dormant patients at once, and fills Nurture. No card is created by the upload itself."""
+visits once, labels dormant patients at once, fills Nurture, and fills the empty places on Today with drafts."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -29,7 +29,7 @@ def _by_email(db, tenant, email):
     return patients.find_patient_by_email(db, tenant.id, email)
 
 
-def test_one_file_fills_dormant_and_nurture_without_cards(db, tenant):
+def test_one_file_fills_dormant_nurture_and_today(db, tenant):
     r = _upload(db, tenant)
     assert r["read_by"] == "columns" and r["stats"]["appointments"] == 2
     assert r["segments"].get("dormant") == 1  # Paul: 400 days, labelled at once, no rules run needed
@@ -38,7 +38,21 @@ def test_one_file_fills_dormant_and_nurture_without_cards(db, tenant):
     assert services == {"Soin visage hydratant", "Épilation laser jambes"}
     assert r["nurture"]["journeys"] == 2
     assert db.scalar(select(func.count()).select_from(NurtureJourney).where(NurtureJourney.tenant_id == tenant.id)) == 2
-    assert actions.open_today_cards(db, tenant.id) == []  # the upload prepares nothing to send
+    today = actions.open_today_cards(db, tenant.id)  # Paul goes on Today as a draft to approve; nothing is sent
+    assert [a.patient_id for a in today] == [_by_email(db, tenant, "paul@example.com").id] and r["today"] == 1
+    assert today[0].status in ("pending_ai", "awaiting_approval")
+
+
+def test_an_upload_later_the_same_day_fills_a_today_that_was_empty(db, tenant):
+    """Today was opened in the morning with nobody dormant; the file uploaded after must still fill it."""
+    from app.modules import rules
+
+    rules.run_rules(db, tenant)
+    assert actions.open_today_cards(db, tenant.id) == []
+    _upload(db, tenant)
+    assert len(actions.open_today_cards(db, tenant.id)) == 1
+    _upload(db, tenant)  # the same file again: the same card, not a second one
+    assert len(actions.open_today_cards(db, tenant.id)) == 1
 
 
 def test_the_consent_box_applies_to_new_clients_only(db, tenant):
