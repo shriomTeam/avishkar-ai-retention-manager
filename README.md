@@ -183,8 +183,8 @@ software has no API (Planity, Fresha, a spreadsheet): the owner uploads an expor
    interval if longer, but never before the last step. "At most N new cards a day" (default 30) spreads the work after
    a big import. Saving refuses two due-date steps on the same day.
 4. **Steps are cards.** Each step is an action with an AI draft (templates when the AI is off) in the clinic language,
-   approved on the Nurture cards (the same sticky notes as Today, with the draft editable there) and sent with the usual
-   consent, quiet-hour and 7-day checks. They never appear in Today, which holds the dormant list only. Never two
+   edited and approved on the Nurture cards (the same sticky notes as Today, but they stay on the Nurture page and never
+   appear in Today) and sent with the usual consent, quiet-hour and 7-day checks. Never two
    messages within 3 days. Clients without consent for texts or emails get the first call step instead of messages
    (nothing, if there is no call step). The daily rules job creates the steps; **Find who to contact today** does it
    at once.

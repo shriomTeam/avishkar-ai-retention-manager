@@ -502,7 +502,7 @@ def refresh_journeys(db: Session, tenant: Tenant, now: datetime | None = None) -
         select(NurtureJourney).where(NurtureJourney.tenant_id == tenant.id))}
     for k, j in current.items():
         if k not in last:  # service switched off or made an add-on, or the visit is no longer counted (not "Venu")
-            _withdraw_open(db, j.steps)  # its unsent cards must not stay in Today
+            _withdraw_open(db, j.steps)  # its unsent cards must not stay open on the Nurture page
             db.delete(j)
     for (pid, family), (start, service_name, interval) in last.items():
         j = current.get((pid, family))

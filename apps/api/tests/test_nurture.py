@@ -242,7 +242,7 @@ def test_a_new_visit_starts_a_new_cycle(db, paris):
     assert old_reminder.status == "withdrawn"  # nobody approved it, and it is out of date now
 
 
-def test_pausing_takes_the_unsent_card_off_today(db, paris):
+def test_pausing_withdraws_the_unsent_card(db, paris):
     _import(db, paris)
     nurture.run_nurture(db, paris, now=NOW)
     j = _journeys(db, paris)["Bruno"]
@@ -254,7 +254,7 @@ def test_pausing_takes_the_unsent_card_off_today(db, paris):
     assert "reminder" not in _journeys(db, paris)["Bruno"].steps  # the withdrawn reminder can be made again
 
 
-def test_a_cycle_that_ends_takes_its_unsent_card_off_today(db, paris):
+def test_a_cycle_that_ends_withdraws_its_unsent_card(db, paris):
     """A later export says the visit did not happen (or was never confirmed): the cycle goes, and so does its card."""
     from app.modules.patients import Appointment
 
@@ -267,6 +267,48 @@ def test_a_cycle_that_ends_takes_its_unsent_card_off_today(db, paris):
         a.status = "other"
     nurture.refresh_journeys(db, paris, NOW)
     assert "Bruno" not in _journeys(db, paris) and card.status == "withdrawn"
+
+
+def _client(db, tenant):
+    from fastapi.testclient import TestClient
+
+    from app.core.db import get_db
+    from app.core.security import Principal, current_principal, require_owner
+    from app.main import create_app
+    from app.modules.tenancy import list_users
+
+    owner = list_users(db, tenant.id)[0]
+    principal = Principal(owner.id, tenant.id, "owner", owner.email)
+    app = create_app()
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[current_principal] = lambda: principal
+    app.dependency_overrides[require_owner] = lambda: principal
+    return TestClient(app)
+
+
+def test_nurture_cards_stay_on_the_nurture_page_and_can_be_edited_there(db, paris):
+    _import(db, paris)
+    ids = nurture.run_nurture(db, paris, now=NOW)
+    for i in ids:
+        ai_agent.analyze_action(db, i)
+    cards = [actions.get_action(db, i) for i in ids]
+    assert cards and all(a.status == "awaiting_approval" for a in cards)
+    c = _client(db, paris)
+
+    today = c.get("/api/today").json()
+    assert not {x["id"] for x in today["cards"]} & {str(i) for i in ids}  # Today lists only retention cards
+    assert not set(today["bulk"]["ids"]) & {str(i) for i in ids}  # so "Send to everyone" never sends them
+    assert today["counts"]["today"] == len(today["cards"])
+
+    page = c.get("/api/nurture").json()
+    on_page = {s["action_id"] for r in page["rows"] for s in r["steps"] if s.get("action_id")}
+    assert {str(i) for i in ids} <= on_page  # they are on the Nurture page instead
+
+    a = next(x for x in cards if x.kind == "nurture_reminder" and x.channel != "call")
+    r = c.post(f"/api/actions/{a.id}/approve", json={"body": "Bonjour Bruno, votre séance approche. À bientôt !"})
+    assert r.status_code == 200, r.text
+    db.refresh(a)
+    assert a.status in ("approved", "sent") and a.edited and "votre séance approche" in a.draft_body
 
 
 def test_no_consent_means_one_call_instead_of_messages(db, paris):

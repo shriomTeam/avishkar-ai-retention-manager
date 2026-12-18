@@ -3,6 +3,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.modules import actions, audit, patients
@@ -50,19 +51,10 @@ def _outreach_context(f: Features) -> str:
     return f"{treatment} · {f.days_since_last_visit or 0} days since last visit · ${f.ltv:,.0f} LTV"
 
 
-def score_patients(db: Session, tenant: Tenant, now: datetime | None = None) -> dict[str, int]:
-    """Only label every patient (dormant, at risk, active), as run_rules does, without creating any card. Used right
-    after an import so the Dormant and At-risk lists are current at once. Returns how many are in each label."""
-    now = now or datetime.now(timezone.utc)
-    th = thresholds_for(tenant)
-    counts: dict[str, int] = {}
-    for f in patients.iter_features(db, tenant.id, now):
-        a = assess(f, th)
-        patients.apply_assessment(db, f.patient_id, segment=a.segment, score=a.score, level=a.level,
-                                  signals=a.signals, predicted_lapse_days=a.predicted_lapse_days)
-        counts[a.segment] = counts.get(a.segment, 0) + 1
-    patients.save_snapshot(db, tenant.id, now)
-    return counts
+def segment_counts(db: Session, tenant: Tenant) -> dict[str, int]:
+    """How many patients carry each label (dormant, at risk, active, new), as the last scoring left them."""
+    rows = db.execute(select(Patient.segment, func.count()).where(Patient.tenant_id == tenant.id).group_by(Patient.segment)).all()
+    return {segment: n for segment, n in rows}
 
 
 def run_rules(db: Session, tenant: Tenant, now: datetime | None = None) -> list[uuid.UUID]:
