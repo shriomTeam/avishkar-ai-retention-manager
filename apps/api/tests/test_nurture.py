@@ -500,3 +500,36 @@ def test_prepare_keeps_the_consent_rule(db, paris):
     bruno = _journeys(db, paris)["Bruno"]
     made = actions.get_action(db, nurture.run_nurture(db, paris, now=NOW, only=bruno.id)[0])
     assert made.kind == "nurture_call" and made.channel == "call"
+
+
+def test_the_kind_list_actions_uses_matches_nurture(db):
+    """actions cannot import nurture (nurture imports actions), so the tuple is repeated. Keep the two the same."""
+    assert set(actions.NURTURE_KINDS) == set(nurture.KINDS)
+
+
+def test_cycle_steps_are_approved_on_nurture_and_never_shown_in_today(db, paris):
+    """Today is the dormant list. A thank-you or a due reminder is for a client who was just here, so it stays
+    on the Nurture page, whatever the clinic's "Dormant after (days)" is."""
+    from fastapi.testclient import TestClient
+
+    from app.core.db import get_db
+    from app.core.security import Principal, current_principal, require_owner
+    from app.main import create_app
+    from app.modules.tenancy import list_users
+
+    _import(db, paris)
+    cards = nurture.run_nurture(db, paris, now=NOW)
+    assert cards  # the cycle made some steps
+    for a in (actions.get_action(db, i) for i in cards):
+        a.status, a.draft_body = "awaiting_approval", a.draft_body or "Hello"
+
+    owner = list_users(db, paris.id)[0]
+    principal = Principal(owner.id, paris.id, "owner", owner.email)
+    app = create_app()
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[current_principal] = lambda: principal
+    app.dependency_overrides[require_owner] = lambda: principal
+    body = TestClient(app).get("/api/today").json()
+    assert [c for c in body["cards"] if c["kind"] in actions.NURTURE_KINDS] == []
+    assert body["counts"]["today"] == len([c for c in body["cards"]])
+    assert len(nurture.overview(db, paris, now=NOW)["rows"]) > 0  # still waiting on the Nurture page
