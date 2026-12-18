@@ -30,7 +30,8 @@ Rules:
   mention the membership in a friendly way, never push. Do not state prices or savings unless they are in the facts.
 - Nurture kinds use the facts in "nurture" (treatment, last_visit, due_on, days_until_due). Write dates the natural way
   for the language (for example "around 29 December"), and never invent one:
-  - nurture_thanks: thank the patient for today's or yesterday's visit for that treatment. Warm and short. If due_on is
+  - nurture_thanks: thank the patient for their recent visit for that treatment (on last_visit). Never write "today",
+    "yesterday" or any other day count: the message may go out days after the visit. Warm and short. If due_on is
     given, say the next session is best around then and offer to book it. No review request, no offer.
   - nurture_reminder: the treatment is coming due around due_on. Invite them to book their next session.
   - nurture_followup: a short, friendly second note after a reminder that had no answer. No pressure, no guilt.

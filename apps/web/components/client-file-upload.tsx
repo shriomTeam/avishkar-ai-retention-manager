@@ -16,7 +16,7 @@ const HIDDEN = new Set(["skipped", "consent_confirmed"]);
 
 type Result = {
   stats: Record<string, number>; skipped: string[]; read_by?: "columns" | "matching";
-  nurture?: { services: number; new_services: number; journeys: number };
+  nurture?: { services: number; new_services: number; journeys: number; drafts?: number };
   segments?: Record<string, number>; today?: number;
 };
 
@@ -65,6 +65,7 @@ export function CsvUpload({ provider = "csv", entities = [], onDone, onClose }: 
           {result.today ? <div>{t("Today: {n} dormant patients to contact, as drafts to approve", { n: result.today })}</div> : null}
           {result.nurture && result.nurture.journeys > 0 && (
             <div>{t("Nurture: {n} clients in a cycle", { n: result.nurture.journeys })}
+              {result.nurture.drafts ? ` · ${t("{n} drafts to approve", { n: result.nurture.drafts })}` : ""}
               {result.nurture.new_services > 0 ? ` · ${t("{n} new services: check their intervals in Nurture", { n: result.nurture.new_services })}` : ""}</div>
           )}
           {result.read_by === "matching" && <div className="upload__note">{t("The column names were unusual, so the columns were matched by their content.")}</div>}

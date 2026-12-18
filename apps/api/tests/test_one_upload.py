@@ -55,6 +55,18 @@ def test_an_upload_later_the_same_day_fills_a_today_that_was_empty(db, tenant):
     assert len(actions.open_today_cards(db, tenant.id)) == 1
 
 
+def test_an_upload_prepares_todays_nurture_steps_once(db, tenant):
+    """A client seen two days ago gets the thank-you draft at once, without pressing "Find who to contact today"."""
+    data = ("Nom du client;E-Mail;Telephone;Nom prestation;Date du RDV;Venu\n"
+            f"Léa ROUX;lea@example.com;06 11 22 33 44;Soin visage hydratant;{day(2)};Oui\n").encode()
+    r = _upload(db, tenant, data)
+    assert r["nurture"]["drafts"] == 1
+    cards = db.scalars(select(actions.Action).where(actions.Action.tenant_id == tenant.id,
+                                                    actions.Action.kind == "nurture_thanks")).all()
+    assert len(cards) == 1 and cards[0].status in ("pending_ai", "awaiting_approval") and cards[0].sent_at is None
+    assert _upload(db, tenant, data)["nurture"]["drafts"] == 0  # the same file again: no second thank-you
+
+
 def test_the_consent_box_applies_to_new_clients_only(db, tenant):
     _upload(db, tenant, consent=False)
     marie = _by_email(db, tenant, "marie@example.com")
