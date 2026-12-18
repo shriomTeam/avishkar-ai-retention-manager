@@ -27,6 +27,10 @@ KIND_LABELS = {
 # The Today list. "outreach" cards come from the one Value + Timing + Urgency score. The three older kinds
 # were made by earlier versions of the rules; their sent and completed history stays.
 POSITIVE_KINDS = ("review_request", "membership_upsell")
+# Treatment-cycle steps. They belong to a client's cycle, not to the dormant list, so they are approved on the
+# Nurture page and never shown in Today. Kept in step with nurture.KINDS (a test checks it; nurture imports this
+# module, so this module cannot import nurture).
+NURTURE_KINDS = ("nurture_thanks", "nurture_reminder", "nurture_followup", "nurture_call")
 OUTREACH_KINDS = ("outreach", "recall", "reactivation", "package_expiry", "bulk_email")
 SKIP_REASONS = ("wrong_number", "not_interested", "other")
 RETRY_AFTER_DAYS = 14  # contacted, no booking: the patient may come back to Today

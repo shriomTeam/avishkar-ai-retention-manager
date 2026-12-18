@@ -118,10 +118,14 @@ def _today_rows(db: Session, tenant_id: uuid.UUID, size: int, dormant_days: int,
     Growth and Upsell keep a reserved place each, and those places count toward the list size.
 
     A scored patient is on the list only once they are dormant: their last visit is at least the clinic's
-    "Dormant after (days)" ago. The setting applies the moment it is saved, before the rules run again."""
+    "Dormant after (days)" ago. The setting applies the moment it is saved, before the rules run again.
+
+    Treatment-cycle steps (Nurture) are never here: they follow a client's cycle, not the dormant rule, and are
+    approved on the Nurture page."""
     base = select(Action).where(Action.tenant_id == tenant_id)
     pinned = db.scalars(base.where(
         Action.status.in_(("pending_ai", "awaiting_approval")), Action.kind != "outreach",
+        Action.kind.not_in(service.NURTURE_KINDS),
         ~((Action.kind.in_(service.POSITIVE_KINDS)) & (Action.source == "rules"))).order_by(Action.priority.desc(), Action.created_at)).all()
     reserved = []
     for kind in service.POSITIVE_KINDS:
