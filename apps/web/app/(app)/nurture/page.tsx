@@ -160,6 +160,8 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);  // the card whose draft is open for changes
+  const [open, setOpen] = useState<Set<string>>(new Set());  // cards showing their whole draft or script
+  const toggleOpen = (id: string) => setOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const [logging, setLogging] = useState<{ row: Row; actionId: string; note: string } | null>(null);  // the call being logged
   if (rows.length === 0) return todayView
     ? <Empty title={t("Nothing to do today")} text={t("No draft waiting and no step due today. Clients come back here as their next step comes due.")} />
@@ -254,7 +256,13 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
                   <textarea className="note__edit" value={edit.text} maxLength={1000} autoFocus
                     onChange={(e) => setEditing({ id: r.id, text: e.target.value })} aria-label={t("Edit message")} />
                 ) : (
-                  <div className="nurture__clamp">{text ? (isCall ? mt(text) : <>&ldquo;{mt(text)}&rdquo;</>) : t("Draft is being written...")}</div>
+                  <>
+                    <div className={`nurture__clamp${open.has(r.id) ? " nurture__clamp--open" : ""}`}>{text ? (isCall ? mt(text) : <>&ldquo;{mt(text)}&rdquo;</>) : t("Draft is being written...")}</div>
+                    {text && text.length > 140 && (  // about four lines on a card
+                      <button type="button" className="nurture__more" aria-expanded={open.has(r.id)} onClick={() => toggleOpen(r.id)}>
+                        {open.has(r.id) ? t("Show less") : t("Show more")}</button>
+                    )}
+                  </>
                 )}
                 {isCall && (pending.attempts ?? 0) > 0 && <div className="nurture__callnote">{tn(pending.attempts ?? 0, "Called once, no answer", "Called {n} times, no answer")}</div>}
                 {isCall && pending.note && <div className="nurture__callnote">{t("Note: {text}", { text: pending.note })}</div>}
