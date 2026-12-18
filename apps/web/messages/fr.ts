@@ -269,6 +269,7 @@ export const fr: Record<string, string> = {
   "Replied": "Répondu",
   "Done": "Terminé",
   "Import finished": "Import terminé",
+  "Today: {n} dormant patients to contact, as drafts to approve": "Aujourd'hui : {n} patients inactifs à contacter, en brouillons à approuver",
   "Import another file": "Importer un autre fichier",
   "All actions": "Toutes les actions",
   "Approvals": "Approbations",

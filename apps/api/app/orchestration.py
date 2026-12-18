@@ -58,7 +58,9 @@ def import_client_file(db, tenant: Tenant, provider: str, entity: str, data: byt
                        consent: bool = False, user_email: str = "", connection_id: uuid.UUID | None = None) -> dict:
     """The one upload for every page (Settings, Dormant patients, Nurture). The file's clients and visits are saved
     once, then every page is brought up to date: patients are labelled (dormant, at risk) and Nurture learns the
-    services and rebuilds each client's cycle. No card is created here.
+    services and rebuilds each client's cycle. Then the rules run as the daily job does, so Today lists the dormant
+    patients at once: as drafts to approve, nothing is sent. `new_action_ids` is for the caller, to queue the drafts
+    after its commit.
 
     Known column names are read first (French and English, platform presets). When they find no visit date in an
     "any other file" upload, Nurture's column matching (the AI's when it is on) gets a look before anything is saved:
@@ -77,7 +79,9 @@ def import_client_file(db, tenant: Tenant, provider: str, entity: str, data: byt
         result = {"stats": {"clients": s["clients"], "appointments": s["visits"], "skipped": s["skipped"]},
                   "skipped": out["skipped"], "read_by": "matching",
                   "nurture": {"services": s["services"], "new_services": s["new_services"], "journeys": s["journeys"]}}
-    result["segments"] = rules.score_patients(db, tenant)
+    result["new_action_ids"] = rules.run_rules(db, tenant)  # labels everyone and fills the empty places on Today
+    result["segments"] = rules.segment_counts(db, tenant)
+    result["today"] = len(actions.open_today_cards(db, tenant.id))
     return result
 
 
