@@ -153,9 +153,14 @@ def replay_webhooks(connection_id: uuid.UUID, p: Principal = Depends(require_own
 # ---------- CSV pipe ----------
 
 @router.post("/csv/{provider}")
-async def upload_csv(provider: str, entity: str = Form(...), file: UploadFile = File(...),
+async def upload_csv(provider: str, entity: str = Form("auto"), file: UploadFile = File(...), consent: bool = Form(False),
                      p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
-    """Import an export file. `provider` = the platform the file came from (or `csv` for any other file)."""
+    """Import an export file: the one upload for Settings, Dormant patients and Nurture. `provider` = the platform the
+    file came from (or `csv` for any other file). `consent`: the owner confirmed the clients agreed to messages."""
+    from app.orchestration import (
+        import_client_file,  # it wires several modules; imported here to avoid a cycle
+    )
+
     if provider not in PROVIDERS:
         raise HTTPException(404, "Unknown platform")
     data = await file.read(MAX_CSV_BYTES + 1)
@@ -166,8 +171,8 @@ async def upload_csv(provider: str, entity: str = Form(...), file: UploadFile = 
     tenant = get_tenant(db, p.tenant_id)
     conn = service.get_connection_by_provider(db, p.tenant_id, provider)
     try:
-        result = sync.ingest_csv(db, p.tenant_id, provider, entity, data, timezone_name=tenant.timezone,
-                                 connection_id=conn.id if conn else None, filename=file.filename or "")
+        result = import_client_file(db, tenant, provider, entity, data, filename=file.filename or "", consent=consent,
+                                    user_email=p.email, connection_id=conn.id if conn else None)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
     return result

@@ -7,6 +7,7 @@ import { EmailModal, SmsModal } from "@/components/channel-modals";
 import { useMe } from "@/components/me";
 import { T, currentLang, locale, tr, useT } from "@/lib/i18n";
 import { serverText } from "@/lib/servertext";
+import { CsvUpload, UPLOAD_HELP } from "@/components/client-file-upload";
 
 type SyncStats = { guests?: number; appointments?: number; packages?: number; sales?: number; staff?: number; services?: number; inventory?: number; warnings?: string[] };
 type SyncInfo = { state: "never" | "running" | "ok" | "error"; started_at: string | null; last_synced_at: string | null; error: string | null; stats: SyncStats; last_webhook_at: string | null };
@@ -15,13 +16,6 @@ type Pms = {
   connected: boolean; supported: boolean; status_label: string; connection_id: string | null; healthy: boolean; last_synced_at: string | null;
   sync: SyncInfo | null; webhook_url: string | null; webhook_signed: boolean;
 };
-const ENTITY_LABEL: Record<string, string> = { auto: T("Detect automatically (recommended)"), client: T("Clients"), appointment: T("Appointments"), sale: T("Sales / invoices") };
-/** Counts in the import result, named by the API in English. */
-const STAT_LABEL: Record<string, string> = {
-  clients: T("clients"), appointments: T("appointments"), sales: T("sales"), placeholder_clients: T("clients without details"),
-  packages: T("packages"), staff: T("team members"), services: T("services"), inventory: T("stock items"),
-};
-
 /** Status lines the API writes in English. */
 const statusLabel = (s: string) => serverText(currentLang(), s);
 
@@ -98,9 +92,8 @@ export default function ConnectionsPage() {
 
       {channel === "sms" && <SmsModal owner={!!isOwner} onClose={() => setChannel(null)} onDone={() => { setChannel(null); void reload(); }} />}
       {channel === "email" && <EmailModal owner={!!isOwner} onClose={() => setChannel(null)} onDone={() => { setChannel(null); void reload(); }} />}
-      {csvFor && <Modal title={t("Upload a CSV or Excel export")} sub={t("One file is enough to find dormant patients: a visits export that includes the client details, or a client list with a last visit column. You can add more files later. Rows are matched by client ID, email or phone. French and English files both work.")} onClose={() => setCsvFor(null)}>
-        <CsvUpload provider={csvFor.key} entities={csvFor.csv_entities} onDone={() => void reload()} />
-        <div className="modal__actions"><button className="conn__btn" onClick={() => setCsvFor(null)}>{t("Close")}</button></div>
+      {csvFor && <Modal title={t("Upload a CSV or Excel export")} sub={t(UPLOAD_HELP)} onClose={() => setCsvFor(null)}>
+        <CsvUpload provider={csvFor.key} entities={csvFor.csv_entities} onDone={() => void reload()} onClose={() => setCsvFor(null)} />
       </Modal>}
       {modal && <PmsModal pms={modal} owner={!!isOwner} onClose={() => setModal(null)} onDone={(sync) => { setModal(null); if (sync) setPollUntil(Date.now() + 90000); void reload(); }} />}
     </>
@@ -260,41 +253,5 @@ function WebhookBox({ pms, onChanged }: { pms: Pms; onChanged: () => void }) {
         </form>
       </details>
     </div>
-  );
-}
-
-function CsvUpload({ provider, entities, onDone }: { provider: string; entities: string[]; onDone: () => void }) {
-  const { t, ts } = useT();
-  const [entity, setEntity] = useState("auto");
-  const [file, setFile] = useState<File | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const [result, setResult] = useState<{ stats: Record<string, number>; skipped: string[] } | null>(null);
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!file) return;
-    setBusy(true); setErr(null); setResult(null);
-    const fd = new FormData();
-    fd.append("entity", entity); fd.append("file", file);
-    try { setResult(await api(`/connections/csv/${provider}`, { method: "POST", body: fd })); onDone(); }
-    catch (x) { setErr(x instanceof Error ? ts(x.message) : t("Upload failed")); }
-    finally { setBusy(false); }
-  };
-  return (
-    <form onSubmit={submit}>
-      <label className="field">{t("What is in the file")}<select className="input" value={entity} onChange={(e) => setEntity(e.target.value)}>
-        {["auto", ...entities].map((x) => <option key={x} value={x}>{ENTITY_LABEL[x] ? t(ENTITY_LABEL[x]) : x}</option>)}
-      </select></label>
-      <label className="field">{t("CSV or Excel file")}<input className="input" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(e) => setFile(e.target.files?.[0] ?? null)} required /></label>
-      {err && <div className="form-error" role="alert">{err}</div>}
-      {result && (
-        <div style={{ fontSize: 13, marginTop: 10 }} aria-live="polite">
-          {t("Imported: {what}", { what: Object.entries(result.stats).filter(([k, v]) => k !== "skipped" && v).map(([k, v]) => `${v} ${STAT_LABEL[k] ? t(STAT_LABEL[k]) : k.replace(/_/g, " ")}`).join(", ") || t("nothing") })}
-          {result.stats.skipped ? ` · ${t("{n} rows skipped", { n: result.stats.skipped })}` : ""}
-          {result.skipped.length > 0 && <ul style={{ margin: "6px 0 0", paddingLeft: 18, color: "var(--av-text-muted)" }}>{result.skipped.map((s) => <li key={s}>{ts(s)}</li>)}</ul>}
-        </div>
-      )}
-      <div className="modal__actions"><button className="conn__btn conn__btn--primary" disabled={busy || !file}>{busy ? t("Importing…") : t("Import")}</button></div>
-    </form>
   );
 }

@@ -176,22 +176,42 @@ def replay_failed_webhooks(db: Session, conn: Connection, limit: int = 500) -> i
 # Pipe 3: CsvIngestor
 # ---------------------------------------------------------------------------
 
+def detect_csv(provider: str, data: bytes) -> str:
+    """What the known column names say the file is (client, appointment or sale). Nothing is saved."""
+    rows = read_csv(data)
+    if not rows:
+        raise ValueError("The file has no data rows")
+    return build_csv_ingestor(provider, "UTC").detect(rows[0])
+
+
 def ingest_csv(db: Session, tenant_id: uuid.UUID, provider: str, entity: str, data: bytes, *,
-               timezone_name: str = "UTC", connection_id: uuid.UUID | None = None, filename: str = "") -> dict:
+               timezone_name: str = "UTC", connection_id: uuid.UUID | None = None, filename: str = "",
+               assume_consent: bool = False) -> dict:
     """Import one export file. `provider` decides the column preset and the `source` the rows are saved under,
-    so a Zenoti export merges with Zenoti API data. Returns counts and the first skipped-row messages."""
+    so a Zenoti export merges with Zenoti API data. Returns counts and the first skipped-row messages.
+
+    `assume_consent`: staff confirmed the clients agreed to messages. It applies to the clients this file creates,
+    on each channel the file has no consent column for (a Planity export has none); known clients keep theirs."""
     ingestor = build_csv_ingestor(provider, timezone_name)
     if entity != "auto" and entity not in ingestor.entities:
         raise ValueError(f"{provider} CSV import supports: {', '.join(ingestor.entities)}")
+    table = read_csv(data)
+    known = patients.known_external_ids(db, tenant_id, provider) if assume_consent else set()
     norm = Normalizer(db, tenant_id, provider)
     skipped: list[str] = []
-    for item in ingestor.parse(entity, read_csv(data)):
+    for item in ingestor.parse(entity, table):
         if isinstance(item, str):
             skipped.append(item)
         else:
             norm.apply_one(item)
     patients.recompute_stats(db, tenant_id, patient_ids=norm.touched)
     stats = {**dict(norm.stats), "skipped": len(skipped)}
+    if assume_consent and table:
+        fields = [k for k in ("sms_opt_in", "email_opt_in") if not ingestor.has_col(table[0], k)]
+        new_ids = {p.id for p in patients.get_patients(db, tenant_id, list(norm.touched)).values()
+                   if p.external_id not in known}
+        if fields and patients.grant_consent(db, tenant_id, new_ids, fields):
+            stats["consent_confirmed"] = len(new_ids)
     digest = hashlib.sha256(data).hexdigest()
     db.add(IngestEvent(tenant_id=tenant_id, connection_id=connection_id, provider=provider, pipe="csv",
                        dedupe_key=f"csv:{tenant_id}:{entity}:{digest}:{uuid.uuid4().hex[:8]}",
@@ -204,4 +224,4 @@ def ingest_csv(db: Session, tenant_id: uuid.UUID, provider: str, entity: str, da
     return {"stats": stats, "skipped": skipped[:20]}
 
 
-__all__ = ["WebhookAuthError", "ingest_csv", "ingest_webhook", "replay_failed_webhooks", "sync_connection"]
+__all__ = ["WebhookAuthError", "detect_csv", "ingest_csv", "ingest_webhook", "replay_failed_webhooks", "sync_connection"]

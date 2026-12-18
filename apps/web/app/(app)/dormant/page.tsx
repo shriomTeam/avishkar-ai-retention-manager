@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { post, useApi, money } from "@/lib/api";
 import { useToast } from "@/components/toast";
 import { Crumb, Empty, ErrorState, Loading, MenuChip, Metric } from "@/components/ui";
+import { ClientFileModal } from "@/components/client-file-upload";
 import { useT } from "@/lib/i18n";
 import { useMe } from "@/components/me";
 import { CampaignWizard } from "@/components/bulk-email";
@@ -22,6 +23,7 @@ export default function DormantPage() {
   const toast = useToast();
   const router = useRouter();
   const [running, setRunning] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [emailing, setEmailing] = useState(false);
   const isOwner = useMe()?.user.role === "owner";
   const m = data?.metrics;
@@ -45,10 +47,12 @@ export default function DormantPage() {
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
         <h1 className="h1" style={{ margin: 0 }}>{t("Dormant patients")}</h1>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {isOwner && <button className="conn__btn" onClick={() => setImporting(true)}>{t("Import client file")}</button>}
           {isOwner && <button className="conn__btn" onClick={() => setEmailing(true)}>{t("Start campaign")}</button>}
           <button className="conn__btn conn__btn--primary" disabled={running} onClick={runRules}>{running ? t("Running…") : t("Run rules")}</button>
         </div>
       </div>
+      {importing && <ClientFileModal onClose={() => setImporting(false)} onDone={() => { void reload(); }} />}
       {emailing && <CampaignWizard onClose={() => setEmailing(false)} onDone={() => { void reload(); }} />}
       <div className="sub">{t("Patients who've already lapsed. Ranked by recovery value.")}</div>
 

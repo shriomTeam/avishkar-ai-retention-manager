@@ -1,9 +1,9 @@
-"""Nurture page: import a client file, set service intervals and the workflow, see every client's cycle."""
+"""Nurture page: service intervals, the workflow and every client's cycle. Client files are imported once, through
+the shared upload (POST /connections/csv/{provider}), which also refreshes Nurture."""
 
-import json
 import uuid
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -14,16 +14,6 @@ from app.modules.nurture import service
 from app.modules.tenancy import get_tenant
 
 router = APIRouter(prefix="/nurture", tags=["nurture"])
-MAX_BYTES = 20 * 1024 * 1024
-
-
-async def _read(file: UploadFile) -> bytes:
-    data = await file.read(MAX_BYTES + 1)
-    if len(data) > MAX_BYTES:
-        raise HTTPException(413, "File is larger than 20 MB; split it")
-    if not data.strip():
-        raise HTTPException(400, "The file is empty")
-    return data
 
 
 def _handle(fn, *args, **kwargs):
@@ -40,27 +30,6 @@ def page(stage: str | None = None, p: Principal = Depends(current_principal), db
     if stage not in (None, "action", *service.STAGES):
         raise HTTPException(400, "Unknown stage")
     return service.overview(db, get_tenant(db, p.tenant_id), stage)
-
-
-@router.post("/preview")
-async def preview(file: UploadFile = File(...), sheet: str | None = Form(None),
-                  p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
-    """Read the file and suggest a mapping. Nothing is saved."""
-    data = await _read(file)
-    return _handle(service.preview_file, db, get_tenant(db, p.tenant_id), data, file.filename or "", sheet or None)
-
-
-@router.post("/import")
-async def import_file(file: UploadFile = File(...), mapping: str = Form(...), sheet: str | None = Form(None),
-                      consent: bool = Form(False), p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
-    data = await _read(file)
-    try:
-        m = json.loads(mapping)
-        assert isinstance(m, dict)
-    except (ValueError, AssertionError):
-        raise HTTPException(400, "The column mapping is not valid") from None
-    return _handle(service.import_file, db, get_tenant(db, p.tenant_id), data, file.filename or "", sheet=sheet or None,
-                   mapping=m, consent=consent, user_email=p.email)
 
 
 @router.post("/run")
@@ -116,7 +85,6 @@ class StepBody(BaseModel):
 
 class WorkflowBody(BaseModel):
     steps: list[StepBody] | None = Field(default=None, max_length=10)
-    lapse_days_after: int | None = None
     daily_limit: int | None = None
 
 

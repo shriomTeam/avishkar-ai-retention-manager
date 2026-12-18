@@ -13,6 +13,7 @@
 
 import hashlib
 import logging
+import math
 import uuid
 from collections import defaultdict
 from dataclasses import dataclass
@@ -27,7 +28,7 @@ from app.modules.connectors import AppointmentDTO, CanonicalEvent, GuestDTO
 from app.modules.nurture import importer, intervals
 from app.modules.nurture.models import NurtureImport, NurtureJourney, NurtureService
 from app.modules.sync import Normalizer
-from app.modules.tenancy import Tenant, merge_settings, tenant_lang
+from app.modules.tenancy import Tenant, merge_settings, tenant_lang, tenant_setting
 
 log = logging.getLogger(__name__)
 SOURCE = "csv"  # same source as the generic CSV pipe, so the same client in two files is one patient
@@ -49,12 +50,11 @@ DEFAULT_STEPS = [
 ]
 DEFAULT_WORKFLOW = {
     "steps": DEFAULT_STEPS,
-    "lapse_days_after": 90,  # after this the client is dormant: the dormant list takes over
-    "daily_limit": 30,
+    "daily_limit": 30,  # new cards a day at most, so a big import does not bury the front desk
 }
 MAX_STEPS = 10
 DAYS_LIMITS = {"after_visit": (0, 60), "before_due": (0, 120), "after_due": (1, 365)}
-WORKFLOW_LIMITS = {"lapse_days_after": (14, 730), "daily_limit": (1, 500)}
+WORKFLOW_LIMITS = {"daily_limit": (1, 500)}
 OVERDUE_AFTER = 7  # days past the due date before a client counts as overdue rather than due
 KINDS = ("nurture_thanks", "nurture_reminder", "nurture_followup", "nurture_call")
 STEP_BADGE = {  # (badge type, label, card colour, priority)
@@ -89,10 +89,21 @@ def _legacy_steps(saved: dict) -> list[dict]:
 
 
 def workflow(tenant: Tenant) -> dict:
+    """The clinic's steps and daily limit. `dormant_days` is the clinic-wide "Dormant after" setting: a client
+    leaves the cycle when they count as dormant (see lapse_day), so Nurture has no lapse setting of its own."""
     saved = (tenant.settings or {}).get("nurture") or {}
     steps = saved["steps"] if isinstance(saved.get("steps"), list) else _legacy_steps(saved)
-    return {"steps": [dict(s) for s in steps],
-            **{k: saved.get(k, DEFAULT_WORKFLOW[k]) for k in ("lapse_days_after", "daily_limit")}}
+    return {"steps": [dict(s) for s in steps], "daily_limit": saved.get("daily_limit", DEFAULT_WORKFLOW["daily_limit"]),
+            "dormant_days": int(tenant_setting(tenant, "dormant_days"))}
+
+
+def lapse_day(cfg: dict, interval: int) -> int:
+    """Days after the due date when the client leaves the cycle: when they count as dormant, as everywhere else in
+    the app (no visit for the clinic's "Dormant after" days, or 1.5x the treatment's interval if longer), but never
+    before the last step had its chance (its day plus the 3-day rest between messages)."""
+    dormant = max(cfg["dormant_days"], math.ceil(1.5 * interval)) - interval
+    last = max((step_offset(s) for s in due_steps(cfg)), default=0)
+    return max(dormant, last + 4)
 
 
 def step_offset(step: dict) -> int:
@@ -162,10 +173,7 @@ def save_workflow(db: Session, tenant: Tenant, values: dict) -> dict:
         if o in seen:
             raise NurtureError(f"{seen[o]} and {s['name']} are on the same day; move one of them")
         seen[o] = s["name"]
-    last = max((step_offset(s) for s in due_steps(cfg)), default=0)
-    if cfg["lapse_days_after"] <= last:
-        raise NurtureError("A client can only lapse after the last step")
-    merge_settings(db, tenant, {"nurture": cfg})
+    merge_settings(db, tenant, {"nurture": {"steps": cfg["steps"], "daily_limit": cfg["daily_limit"]}})
     return cfg
 
 
@@ -268,6 +276,7 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
         visits.append(AppointmentDTO(
             external_id="h:" + hashlib.sha256(f"{key}|{start.isoformat()}|{service}".encode()).hexdigest()[:24],
             guest_external_id=key, service_name=service[:200], provider_name=(get(row, "provider") or None),
+            service_category=get(row, "category")[:200] or None,
             start_at=start, booked_at=importer.to_utc(bd, bt, tz) if bd else None,
             status=importer.visit_status(get(row, "status"), start, now),
             price=importer.parse_money(get(row, "price")), invoice_external_id=None))
@@ -306,17 +315,41 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
     return {"stats": stats, "skipped": skipped[:20]}
 
 
+def sync_from_visits(db: Session, tenant: Tenant, *, filename: str = "", stats: dict | None = None,
+                     consent: bool = False, user_email: str = "", now: datetime | None = None) -> dict:
+    """After any client file is imported (Settings, Dormant or Nurture: one upload for all), learn the services in
+    the clinic's visits and rebuild every client's cycle. Creates no cards: "Find who to contact today" and the
+    morning job do that."""
+    seen: dict[str, dict] = {}
+    for name, category, n in db.execute(
+            select(patients.Appointment.service_name, patients.Appointment.service_category, func.count())
+            .where(patients.Appointment.tenant_id == tenant.id, patients.Appointment.status == "closed",
+                   patients.Appointment.service_name != "")
+            .group_by(patients.Appointment.service_name, patients.Appointment.service_category)
+            .order_by(func.count().desc())):
+        s = seen.setdefault(importer.norm(name)[:200], {"name": name[:300], "category": None, "visits": 0})
+        s["category"] = s["category"] or category  # the export's category names the treatment (most visits first)
+        s["visits"] += n
+    new_services = learn_services(db, tenant, seen, recount=True)
+    journeys = refresh_journeys(db, tenant, now)
+    out = {"services": len(seen), "new_services": new_services, "journeys": journeys}
+    db.add(NurtureImport(tenant_id=tenant.id, filename=filename[:200], sheet="", signature="", mapping={},
+                         options={"consent": consent}, stats={**(stats or {}), **out}, created_by=user_email))
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Services and intervals
 # ---------------------------------------------------------------------------
 
-def learn_services(db: Session, tenant: Tenant, seen: dict[str, dict]) -> int:
-    """Add services we have not seen, with the AI's interval (or the rule's). Count visits for all. Returns new ones."""
+def learn_services(db: Session, tenant: Tenant, seen: dict[str, dict], recount: bool = False) -> int:
+    """Add services we have not seen, with the AI's interval (or the rule's). Count visits for all (added to the
+    count, or replacing it when `recount` gives totals). Returns how many are new."""
     existing = {s.key: s for s in db.scalars(select(NurtureService).where(NurtureService.tenant_id == tenant.id))}
     new = []
     for key, s in seen.items():
         if key in existing:
-            existing[key].visits = (existing[key].visits or 0) + s["visits"]
+            existing[key].visits = s["visits"] if recount else (existing[key].visits or 0) + s["visits"]
             if not existing[key].category and s.get("category"):
                 existing[key].category = s["category"]
             continue
@@ -412,7 +445,7 @@ def stage_for(today: date, last_visit: date, due_on: date, next_appt: date | Non
         return "due_soon"
     if d < OVERDUE_AFTER:
         return "due"
-    if d < cfg["lapse_days_after"]:
+    if d < lapse_day(cfg, (due_on - last_visit).days):
         return "overdue"
     return "lapsed"
 
@@ -433,7 +466,7 @@ def next_step(today: date, last_visit: date, due_on: date, next_appt: date | Non
     if next_appt and next_appt >= today:
         return None  # booked: nothing to remind
     d = (today - due_on).days
-    if d >= cfg["lapse_days_after"] or since < 2:
+    if d >= lapse_day(cfg, (due_on - last_visit).days) or since < 2:
         return None
     for s in due_steps(cfg):
         if s["id"] in steps:
@@ -468,8 +501,9 @@ def refresh_journeys(db: Session, tenant: Tenant, now: datetime | None = None) -
     current = {(j.patient_id, j.family): j for j in db.scalars(
         select(NurtureJourney).where(NurtureJourney.tenant_id == tenant.id))}
     for k, j in current.items():
-        if k not in last:
-            db.delete(j)  # service switched off or turned into an add-on
+        if k not in last:  # service switched off or made an add-on, or the visit is no longer counted (not "Venu")
+            _withdraw_open(db, j.steps)  # its unsent cards must not stay in Today
+            db.delete(j)
     for (pid, family), (start, service_name, interval) in last.items():
         j = current.get((pid, family))
         if j is None:

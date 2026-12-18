@@ -2,6 +2,9 @@
 carries client details creates the clients, and a clients list with a "last visit" column stands in for the history."""
 
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import pytest
 
 from app.modules import patients, rules, sync
 from app.modules.connectors import read_csv
@@ -57,6 +60,30 @@ def test_french_clients_file_with_last_visit(db, tenant):
             f"Élodie;Martin;elodie@example.com;Oui;{(datetime.now() - timedelta(days=120)).strftime('%d/%m/%Y')}\r\n").encode("utf-8")
     sync.ingest_csv(db, tenant.id, "csv", "auto", data, timezone_name="Europe/Paris")
     assert "Élodie Martin" in dormant_names(db, tenant)
+
+
+@pytest.mark.parametrize("header", ["Date de dernière visite", "Date de la dernière visite", "Dernier passage",
+                                    "Date du dernier rendez-vous", "Dernier RDV"])
+def test_french_last_visit_headers(db, tenant, header):
+    data = (f"Identifiant client;Prénom;Nom;Courriel;{header}\r\n"
+            f"F1;Zoé;Durand;zoe@example.com;{(datetime.now() - timedelta(days=120)).strftime('%d/%m/%Y')}\r\n").encode("utf-8")
+    sync.ingest_csv(db, tenant.id, "csv", "auto", data, timezone_name="Europe/Paris")
+    assert "Zoé Durand" in dormant_names(db, tenant)
+
+
+def test_a_us_client_list_in_a_french_clinic_reads_every_last_visit_month_first(db, tenant):
+    """12/13/2026 proves the file is month first, so 11/03/2026 is 3 November, not 11 March."""
+    tenant.timezone = "Europe/Paris"
+    # a recent date that reads both ways (day 12 or less), so only the file's other row can settle it
+    recent = next(d for d in (datetime.now(timezone.utc) - timedelta(days=n) for n in range(30, 60))
+                  if d.day <= 12 and d.day != d.month)
+    data = ("Client Id,First Name,Last Name,Email,Last Visit\n"
+            "c1,Una,Early,una@example.com,12/13/2025\n"
+            f"c2,Vic,Recent,vic@example.com,{recent.strftime('%m/%d/%Y')}\n").encode()
+    sync.ingest_csv(db, tenant.id, "csv", "auto", data, timezone_name="Europe/Paris")
+    vic = patients.find_patient_by_email(db, tenant.id, "vic@example.com")
+    assert vic.last_visit_at.astimezone(ZoneInfo("Europe/Paris")).date() == recent.date()
+    assert set(dormant_names(db, tenant)) == {"Una Early"}
 
 
 def test_a_bad_last_visit_is_reported_and_the_client_is_still_imported(db, tenant):

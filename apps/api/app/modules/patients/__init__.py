@@ -21,7 +21,9 @@ from app.modules.patients.service import (
     find_patient_by_phone,
     get_patient,
     get_patients,
+    grant_consent,
     iter_features,
+    known_external_ids,
     list_segment,
     mark_email_opted_in,
     mark_email_opted_out,
@@ -44,7 +46,7 @@ from app.modules.patients.service import (
 )
 
 __all__ = [
-    "Appointment", "Patient", "PatientPackage", "RiskSnapshot", "Features", "apply_assessment",
+    "Appointment", "Patient", "PatientPackage", "RiskSnapshot", "Features", "apply_assessment", "grant_consent", "known_external_ids",
     "count_opted_in_sms", "find_patient_by_email", "find_patient_by_external", "find_patient_by_phone", "get_patient", "get_patients",
     "iter_features", "list_segment", "query_segment", "mark_email_opted_in", "mark_email_opted_out", "mark_sms_opted_in", "mark_sms_opted_out", "normalize_phone", "normalize_us_phone",
     "recompute_stats", "save_snapshot", "segment_counts", "snapshot_before", "upsert_appointment",

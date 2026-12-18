@@ -153,7 +153,7 @@ def test_interval_rules():
 
 # ---------- the cycle (no database) ----------
 
-CFG = dict(nurture.DEFAULT_WORKFLOW)
+CFG = {**nurture.DEFAULT_WORKFLOW, "dormant_days": 60}  # the clinic's "Dormant after" setting
 
 
 def test_steps_follow_the_cycle():
@@ -254,6 +254,21 @@ def test_pausing_takes_the_unsent_card_off_today(db, paris):
     assert "reminder" not in _journeys(db, paris)["Bruno"].steps  # the withdrawn reminder can be made again
 
 
+def test_a_cycle_that_ends_takes_its_unsent_card_off_today(db, paris):
+    """A later export says the visit did not happen (or was never confirmed): the cycle goes, and so does its card."""
+    from app.modules.patients import Appointment
+
+    _import(db, paris)
+    nurture.run_nurture(db, paris, now=NOW)
+    j = _journeys(db, paris)["Bruno"]
+    card = actions.get_action(db, j.steps["reminder"]["action_id"])
+    assert card.status in ("pending_ai", "awaiting_approval")
+    for a in db.scalars(select(Appointment).where(Appointment.patient_id == j.patient_id)):
+        a.status = "other"
+    nurture.refresh_journeys(db, paris, NOW)
+    assert "Bruno" not in _journeys(db, paris) and card.status == "withdrawn"
+
+
 def test_no_consent_means_one_call_instead_of_messages(db, paris):
     _import(db, paris, consent=False)
     ids = nurture.run_nurture(db, paris, now=NOW)
@@ -278,17 +293,35 @@ def _step(name, anchor, days, action="message", **kw):
     return {"name": name, "anchor": anchor, "days": days, "action": action, **kw}
 
 
-@pytest.mark.parametrize("steps,lapse,error", [
-    ([_step("A", "after_due", 7), _step("B", "after_due", 7)], None, "same day"),
-    ([_step("A", "before_due", 7), _step("B", "after_due", 120)], 90, "lapse"),
-    ([_step("", "after_due", 7)], None, "name"),
-    ([_step("A", "after_due", 0)], None, "between"),
-    ([_step("A", "sometime", 3)], None, "when"),
-    ([_step(f"S{i}", "after_due", i + 1) for i in range(11)], None, "at most"),
+@pytest.mark.parametrize("steps,error", [
+    ([_step("A", "after_due", 7), _step("B", "after_due", 7)], "same day"),
+    ([_step("", "after_due", 7)], "name"),
+    ([_step("A", "after_due", 0)], "between"),
+    ([_step("A", "sometime", 3)], "when"),
+    ([_step(f"S{i}", "after_due", i + 1) for i in range(11)], "at most"),
 ])
-def test_workflow_is_checked(db, paris, steps, lapse, error):
+def test_workflow_is_checked(db, paris, steps, error):
     with pytest.raises(nurture.NurtureError, match=error):
-        nurture.save_workflow(db, paris, {"steps": steps, **({"lapse_days_after": lapse} if lapse else {})})
+        nurture.save_workflow(db, paris, {"steps": steps})
+
+
+def test_a_client_leaves_the_cycle_when_dormant():
+    """No Nurture setting of its own: the clinic's "Dormant after" days, or 1.5x the treatment's interval if longer,
+    but never before the last step (its day plus 3 days of rest)."""
+    visit, due = date(2026, 11, 1), date(2026, 11, 29)  # every 28 days
+    stage = lambda today, cfg: nurture.stage_for(today, visit, due, None, cfg)  # noqa: E731
+    assert nurture.lapse_day(CFG, 28) == 32  # 60 days after the visit
+    assert stage(date(2026, 12, 30), CFG) == "overdue" and stage(date(2026, 12, 31), CFG) == "lapsed"
+    assert nurture.lapse_day({**CFG, "dormant_days": 120}, 28) == 92
+    assert nurture.lapse_day(CFG, 90) == 45  # Botox every 90 days: dormant after 135 days, not 60
+    assert nurture.lapse_day({**CFG, "dormant_days": 14}, 28) == 25  # the call 21 days after the due date still runs
+    assert nurture.next_step(date(2027, 1, 1), visit, due, None, {"reminder": {"at": "2026-11-22"}}, CFG) is None
+
+
+def test_the_daily_limit_is_kept_and_lapse_is_not_saved(db, paris):
+    cfg = nurture.save_workflow(db, paris, {"daily_limit": 12, "lapse_days_after": 200})
+    assert cfg["daily_limit"] == 12 and "lapse_days_after" not in paris.settings["nurture"]
+    assert nurture.workflow(paris)["dormant_days"] == 60
 
 
 def test_old_saved_settings_become_steps(db, paris):
@@ -304,7 +337,7 @@ def test_added_and_removed_steps_change_the_cycle():
         _step("Early note", "before_due", 14, id="early", enabled=True),
         _step("Reminder", "before_due", 3, id="reminder", enabled=True),
         _step("Call", "after_due", 10, "call", id="call", enabled=True),
-    ], "lapse_days_after": 90, "daily_limit": 30}  # no follow-up: removed
+    ], "dormant_days": 60, "daily_limit": 30}  # no follow-up: removed
     visit, due = date(2026, 11, 1), date(2026, 11, 29)
     step = lambda today, steps: nurture.next_step(today, visit, due, None, steps, cfg)  # noqa: E731
     assert step(date(2026, 11, 2), {}) == "thanks"

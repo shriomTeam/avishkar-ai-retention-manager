@@ -8,7 +8,7 @@ from sqlalchemy import select
 from app.core.db import SessionLocal
 from app.modules import actions, nurture, reports, rules
 from app.modules.connectors import Connection, active_connections, begin_sync
-from app.modules.sync import sync_connection
+from app.modules.sync import detect_csv, ingest_csv, sync_connection
 from app.modules.tenancy import Tenant, list_tenants
 
 log = logging.getLogger(__name__)
@@ -52,3 +52,47 @@ def run_rules_job(tenant_id: uuid.UUID | None = None) -> int:
         actions.request_analysis(new_ids)  # after commit, so the worker can see the rows
         total += len(new_ids)
     return total
+
+
+def import_client_file(db, tenant: Tenant, provider: str, entity: str, data: bytes, *, filename: str = "",
+                       consent: bool = False, user_email: str = "", connection_id: uuid.UUID | None = None) -> dict:
+    """The one upload for every page (Settings, Dormant patients, Nurture). The file's clients and visits are saved
+    once, then every page is brought up to date: patients are labelled (dormant, at risk) and Nurture learns the
+    services and rebuilds each client's cycle. No card is created here.
+
+    Known column names are read first (French and English, platform presets). When they find no visit date in an
+    "any other file" upload, Nurture's column matching (the AI's when it is on) gets a look before anything is saved:
+    a visits file from other software must not be saved as a bare client list."""
+    matched = _visits_by_matching(db, tenant, provider, entity, data, filename)
+    if matched is None:
+        result = ingest_csv(db, tenant.id, provider, entity, data, timezone_name=tenant.timezone,
+                            connection_id=connection_id, filename=filename, assume_consent=consent)
+        result["read_by"] = "columns"
+        result["nurture"] = nurture.sync_from_visits(db, tenant, filename=filename, stats=result["stats"],
+                                                     consent=consent, user_email=user_email)
+    else:
+        out = nurture.import_file(db, tenant, data, filename, sheet=matched["sheet"], mapping=matched["mapping"],
+                                  consent=consent, user_email=user_email)
+        s = out["stats"]
+        result = {"stats": {"clients": s["clients"], "appointments": s["visits"], "skipped": s["skipped"]},
+                  "skipped": out["skipped"], "read_by": "matching",
+                  "nurture": {"services": s["services"], "new_services": s["new_services"], "journeys": s["journeys"]}}
+    result["segments"] = rules.score_patients(db, tenant)
+    return result
+
+
+def _visits_by_matching(db, tenant: Tenant, provider: str, entity: str, data: bytes, filename: str) -> dict | None:
+    """Nurture's reading of the file (sheet and column mapping) when the known column names miss its visits, else
+    None. Only for "any other file": a platform export keeps its preset, so it merges with that platform's data."""
+    if provider != "csv" or entity not in ("auto", "appointment"):
+        return None
+    try:
+        if detect_csv(provider, data) != "client":
+            return None  # visits or sales found by their column names
+    except ValueError:
+        pass  # no known column at all: maybe the matching can read it
+    try:
+        prev = nurture.preview_file(db, tenant, data, filename)
+    except nurture.NurtureError:
+        return None
+    return None if prev["missing"] else prev

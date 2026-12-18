@@ -89,6 +89,27 @@ def upsert_patient(db: Session, tenant_id: uuid.UUID, source: str, external_id: 
     return p
 
 
+def known_external_ids(db: Session, tenant_id: uuid.UUID, source: str) -> set[str]:
+    """Ids of the patients a source already has, to tell new clients from known ones after an import."""
+    return set(db.scalars(select(Patient.external_id).where(Patient.tenant_id == tenant_id, Patient.source == source)))
+
+
+def grant_consent(db: Session, tenant_id: uuid.UUID, patient_ids: set[uuid.UUID], fields: list[str]) -> int:
+    """Record that staff confirmed these patients agreed to messages (an import whose file has no consent column).
+    Never overrides a STOP or an unsubscribe. Returns how many patients changed."""
+    changed = 0
+    if not patient_ids:
+        return 0
+    for p in db.scalars(select(Patient).where(Patient.tenant_id == tenant_id, Patient.id.in_(patient_ids))):
+        for f in fields:
+            out = p.sms_opted_out_at if f == "sms_opt_in" else p.email_opted_out_at
+            if out is None and not getattr(p, f):
+                setattr(p, f, True)
+                changed += 1
+    db.flush()
+    return changed
+
+
 def upsert_appointment(db: Session, tenant_id: uuid.UUID, source: str, external_id: str, **fields) -> Appointment:
     a = db.scalar(select(Appointment).where(
         Appointment.tenant_id == tenant_id, Appointment.source == source, Appointment.external_id == external_id))

@@ -50,6 +50,7 @@ class AppointmentDTO:
     price: Decimal | None
     invoice_external_id: str | None = None
     guest: GuestDTO | None = None  # client details from the same file row; used only if the client is unknown
+    service_category: str | None = None  # the export's service category (Planity: "Categorie prestation")
 
 
 @dataclass
