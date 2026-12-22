@@ -32,7 +32,8 @@ gcloud iam service-accounts add-iam-policy-binding "$SA" --project="$PROJECT" \
 # 4. Roles: the same set the existing github-cicd account has, because Terraform creates these resource types.
 for role in artifactregistry.admin cloudscheduler.admin cloudsql.admin cloudtasks.admin compute.networkAdmin \
             iam.serviceAccountAdmin iam.serviceAccountUser resourcemanager.projectIamAdmin run.admin \
-            secretmanager.admin servicenetworking.networksAdmin serviceusage.serviceUsageAdmin storage.admin; do
+            secretmanager.admin servicenetworking.networksAdmin serviceusage.serviceUsageAdmin storage.admin \
+            pubsub.admin logging.configWriter monitoring.editor; do
   gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${SA}" --role="roles/${role}" --condition=None >/dev/null
 done
 

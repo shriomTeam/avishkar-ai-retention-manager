@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.events import emit, reported
 from app.core.tasks import enqueue
 from app.modules import actions, ai_agent, audit, brand, patients
 from app.modules.outreach import email_config
@@ -186,7 +187,10 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
             pid = provider.send(to, subject, body, es["from_name"], es["from_email"], **extra)
     except ProviderError as exc:
         if not exc.permanent:
+            emit("send_retry", severity="WARNING", tenant_id=tenant.id, ref=action.id, channel=action.channel, error=exc)
+            reported(exc)
             raise  # queue retries
+        emit("send_failed", tenant_id=tenant.id, ref=action.id, channel=action.channel, error=exc)
         msg.status, msg.error = "failed", str(exc)[:200]
         actions.mark_failed(db, action, str(exc))
         return "failed"
@@ -270,6 +274,7 @@ def _send_help(db: Session, tenant: Tenant, patient) -> None:
         status, name = "sent", provider.name
     except ProviderError as exc:
         log.warning("help reply failed: %s", exc)
+        emit("send_failed", tenant_id=tenant.id, channel="sms", error=exc)
         pid, status, name = None, "failed", "twilio"
     db.add(Message(tenant_id=tenant.id, patient_id=patient.id, channel="sms", direction="out", body=text, provider=name,
                    provider_message_id=pid, status=status))
@@ -346,6 +351,7 @@ def send_staff_text(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, te
         pid = provider.send(to, label + body, tenant.sms_from_number)
     except ProviderError as exc:
         log.warning("staff text failed: %s", exc)
+        emit("send_failed", tenant_id=tenant.id, channel="sms", error=exc)
         raise StaffTextError("The text provider refused this message. Nothing was sent.") from exc
     action = actions.record_staff_message(db, patient, text, user_email)
     msg = Message(tenant_id=tenant.id, patient_id=patient.id, action_id=action.id, channel="sms", direction="out", body=body,
@@ -447,6 +453,7 @@ def update_delivery(db: Session, provider_message_id: str, status: str, error: s
         return True
     msg.status, msg.error, msg.updated_at = status, (error or None), datetime.now(timezone.utc)
     if status == "failed":
+        emit("delivery_failed", tenant_id=msg.tenant_id, ref=msg.id, channel=msg.channel, error=error)
         audit.record(db, msg.tenant_id, "delivery_failed", "Message could not be delivered", status="escalated",
                      patient_id=msg.patient_id, action_id=msg.action_id, meta={"error": (error or "")[:100]})
     return True

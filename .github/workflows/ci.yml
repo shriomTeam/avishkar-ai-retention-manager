@@ -23,6 +23,8 @@ jobs:
         run: docker compose run --rm --build --no-deps --entrypoint "" test ruff check app tests
       - name: Tests (starts Postgres)
         run: docker compose run --rm test
+      - name: Monitor lint and tests
+        run: docker compose run --rm --build monitor-test
       - name: Compose stack builds
         run: docker compose build api worker mock-zenoti
 
@@ -84,3 +86,11 @@ jobs:
           push: false
           cache-from: type=gha,scope=web
           cache-to: type=gha,scope=web,mode=max
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/monitor/Dockerfile
+          target: base
+          push: false
+          cache-from: type=gha,scope=monitor
+          cache-to: type=gha,scope=monitor,mode=max

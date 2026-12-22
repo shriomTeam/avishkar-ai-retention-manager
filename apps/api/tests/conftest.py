@@ -7,7 +7,7 @@ import pytest
 TEST_DB = "retention_test"
 os.environ["DATABASE_URL"] = os.environ.get(
     "TEST_DATABASE_URL", f"postgresql+psycopg://retention:retention@db:5432/{TEST_DB}")
-os.environ.update({"PLATFORM_ADMIN_EMAILS": "admin@example.com", "AI_ENABLED": "false", "SMS_PROVIDER": "mock", "EMAIL_PROVIDER": "mock", "QUEUE_BACKEND": "local"})
+os.environ.update({"PLATFORM_ADMIN_EMAILS": "admin@example.com", "AI_ENABLED": "false", "SMS_PROVIDER": "mock", "EMAIL_PROVIDER": "mock", "QUEUE_BACKEND": "local", "EVENTS_URL": ""})
 
 
 def _ensure_database() -> None:

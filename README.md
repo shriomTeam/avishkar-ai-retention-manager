@@ -209,6 +209,8 @@ Growth and Upsell are rule-based guesses: Zenoti gives no satisfaction score, so
 
 See `infra/README.md`. Short version: Terraform builds the cloud resources, a merge to `main` builds the images and deploys them to dev.
 
+Health, alerts and the team dashboard are a separate service in `apps/monitor` (see its README).
+
 ## Things you must know
 
 **Verified here:** sync from a mock Zenoti, rules, Gemini drafts on Vertex AI with ADC, approve, send (mock), audit, replies and STOP, attribution, the UI on desktop and mobile widths, 81 tests, Terraform `validate`.

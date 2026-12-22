@@ -14,6 +14,10 @@ module "stack" {
   email_provider        = var.email_provider
   sendgrid_from_email   = var.sendgrid_from_email
 
+  monitor_allowed_emails = var.monitor_allowed_emails
+  alert_emails           = var.alert_emails
+  slack_webhook_url      = var.slack_webhook_url
+
   twilio_account_sid          = var.twilio_account_sid
   twilio_auth_token           = var.twilio_auth_token
   sendgrid_api_key            = var.sendgrid_api_key

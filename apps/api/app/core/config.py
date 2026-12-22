@@ -44,6 +44,10 @@ class Settings(BaseSettings):
     tasks_service_account: str = ""
     internal_token: str = ""
 
+    # Monitor service. Only used on a laptop: in the cloud, event lines travel through Cloud Logging.
+    events_url: str = ""
+    events_token: str = ""
+
     # Outreach providers
     sms_provider: Literal["mock", "twilio"] = "mock"
     email_provider: Literal["mock", "sendgrid"] = "mock"

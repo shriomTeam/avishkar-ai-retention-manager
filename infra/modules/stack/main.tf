@@ -300,6 +300,38 @@ module "scheduler" {
   depends_on = [google_project_service.apis]
 }
 
+# ---------------- Observability ----------------
+
+module "monitoring" {
+  source         = "../monitoring"
+  project_id     = var.project_id
+  project_number = var.project_number
+  region         = var.region
+  prefix         = local.prefix
+  env            = var.env
+  labels         = local.labels
+  vpc            = local.vpc
+
+  sql_instance_name   = "${local.prefix}-pg"
+  database_secret_id  = local.secret_ids["database-url"]
+  sendgrid_secret_id  = local.secret_ids["sendgrid-api-key"]
+  sendgrid_from_email = var.sendgrid_from_email
+
+  api_url       = local.api_public_url
+  web_url       = local.web_public_url
+  worker_url    = local.worker_public_url
+  service_names = { api = module.api.name, worker = module.worker.name, web = module.web.name }
+  job_names     = [local.sync_job_name, local.rules_job_name, local.migrate_job_name]
+  queue_names   = values(module.cloud_tasks.queue_names)
+
+  google_client_id                = var.google_client_id
+  allowed_emails                  = length(var.monitor_allowed_emails) > 0 ? var.monitor_allowed_emails : var.platform_admin_emails
+  alert_emails                    = var.alert_emails
+  slack_webhook_url               = var.slack_webhook_url
+  scheduler_service_account_email = module.service_accounts.emails["scheduler"]
+  depends_on                      = [google_project_service.apis]
+}
+
 # ---------------- IAM ----------------
 
 locals {

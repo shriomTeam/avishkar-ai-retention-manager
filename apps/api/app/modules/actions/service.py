@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.events import emit
 from app.core.tasks import enqueue
 from app.modules import audit
 from app.modules.actions.models import OPEN_STATUSES, Action, Outbox, TodayState
@@ -475,6 +476,7 @@ def dispatch_outbox(db: Session, limit: int = 50) -> int:
             row.attempts += 1
             row.last_error = str(exc)[:500]
             log.exception("outbox dispatch failed for %s", row.id)
+            emit("dispatch_failed", tenant_id=row.tenant_id, ref=row.action_id, error=exc)
     db.flush()
     return done
 
