@@ -1,8 +1,9 @@
 import logging
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 
 from app.core.config import get_settings
+from app.core.events import emit
 from app.core.security import check_origin
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -14,8 +15,18 @@ def create_app() -> FastAPI:
     app = FastAPI(title="Avishkar Retention Manager", docs_url="/docs" if s.env == "local" else None, redoc_url=None)
 
     @app.get("/healthz", include_in_schema=False)
+    @app.get("/health", include_in_schema=False)  # Cloud Run reserves /healthz on run.app: the monitor uses this one
     def healthz():
         return {"ok": True, "mode": s.app_mode}
+
+    @app.middleware("http")
+    async def report_errors(request: Request, call_next):
+        try:
+            return await call_next(request)
+        except Exception as exc:
+            if not getattr(exc, "_reported", False):
+                emit("unhandled_error", error=exc)
+            raise
 
     if s.app_mode == "worker":
         from app.worker import router as worker_router

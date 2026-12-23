@@ -6,6 +6,7 @@ import uuid
 from sqlalchemy import select
 
 from app.core.db import SessionLocal
+from app.core.events import emit, reported
 from app.modules import actions, nurture, reports, rules
 from app.modules.connectors import Connection, active_connections, begin_sync
 from app.modules.sync import detect_csv, ingest_csv, sync_connection
@@ -14,8 +15,27 @@ from app.modules.tenancy import Tenant, list_tenants
 log = logging.getLogger(__name__)
 
 
+def _report_job(name: str, work, succeeded=lambda result: True):
+    """Run a job and tell the monitor how it ended, so it can also notice a job that never ran."""
+    try:
+        result = work()
+    except Exception as exc:
+        emit("job_finished", job=name, ok=False, error=exc)
+        reported(exc)
+        raise
+    ok = succeeded(result)
+    emit("job_finished", severity="INFO" if ok else "ERROR", job=name, ok=ok)
+    return result
+
+
 def run_sync_job(connection_id: uuid.UUID | None = None) -> dict:
     """Sync one connection, or all active ones. Each connection has its own transaction."""
+    if connection_id:  # "Sync now" for one clinic is not the nightly job
+        return _sync(connection_id)
+    return _report_job("sync", lambda: _sync(None), lambda totals: not totals["failed"])
+
+
+def _sync(connection_id: uuid.UUID | None) -> dict:
     with SessionLocal() as db:
         ids = [connection_id] if connection_id else [c.id for c in active_connections(db)]
     totals = {"connections": 0, "failed": 0}
@@ -39,6 +59,12 @@ def run_sync_job(connection_id: uuid.UUID | None = None) -> dict:
 
 def run_rules_job(tenant_id: uuid.UUID | None = None) -> int:
     """Score patients and create actions for each tenant, then ask the AI worker for drafts."""
+    if tenant_id:
+        return _rules(tenant_id)
+    return _report_job("rules", lambda: _rules(None))
+
+
+def _rules(tenant_id: uuid.UUID | None) -> int:
     with SessionLocal() as db:
         tenants = [db.get(Tenant, tenant_id)] if tenant_id else list_tenants(db)
         tenant_ids = [t.id for t in tenants if t]

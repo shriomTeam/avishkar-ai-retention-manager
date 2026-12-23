@@ -23,6 +23,8 @@ x-api-env: &api-env
   SENDGRID_FROM_EMAIL: ${SENDGRID_FROM_EMAIL:-noreply@example.com}
   SENDGRID_WEBHOOK_PUBLIC_KEY: ${SENDGRID_WEBHOOK_PUBLIC_KEY:-}
   PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
+  EVENTS_URL: ${EVENTS_URL:-http://monitor:8090/events}
+  EVENTS_TOKEN: local-monitor-token
   GOOGLE_APPLICATION_CREDENTIALS: /adc/application_default_credentials.json
 
 x-adc: &adc
@@ -65,6 +67,34 @@ services:
     environment: { <<: *api-env, APP_MODE: worker, PORT: "8080" }
     volumes: *adc
     depends_on: { db: { condition: service_healthy } }
+
+  monitor:
+    build: { context: ., dockerfile: apps/monitor/Dockerfile, target: base }
+    environment:
+      DATABASE_URL: postgresql+psycopg://retention:retention@db:5432/retention
+      ENV: local
+      AUTH_MODE: dev
+      ALLOWED_EMAILS: ${MONITOR_ALLOWED_EMAILS:-owner@radiance.test}
+      EVENTS_TOKEN: local-monitor-token
+      API_URL: http://api:8000
+      WEB_URL: http://web:3000
+      WORKER_URL: http://worker:8080
+      QUEUE_NAMES: retention-dev-ai,retention-dev-outreach
+      LOCAL_CHECK_SECONDS: ${MONITOR_CHECK_SECONDS:-60}
+      SLACK_WEBHOOK_URL: ${SLACK_WEBHOOK_URL:-}
+      ALERT_EMAILS: ${ALERT_EMAILS:-}
+      SENDGRID_API_KEY: ${SENDGRID_API_KEY:-}
+      SENDGRID_FROM_EMAIL: ${SENDGRID_FROM_EMAIL:-}
+      PUBLIC_URL: http://localhost:8090
+      PORT: "8090"
+    ports: ["8090:8090"]
+    depends_on: { db: { condition: service_healthy } }
+
+  monitor-test:
+    build: { context: ., dockerfile: apps/monitor/Dockerfile, target: test }
+    environment: { DATABASE_URL: "postgresql+psycopg://retention:retention@db:5432/monitor_test" }
+    depends_on: { db: { condition: service_healthy } }
+    profiles: ["tools"]
 
   web:
     build: { context: ./apps/web }

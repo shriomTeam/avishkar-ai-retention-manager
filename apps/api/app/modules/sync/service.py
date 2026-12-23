@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.events import emit
 from app.modules import audit, patients
 from app.modules.connectors import (
     CanonicalEvent,
@@ -103,6 +104,7 @@ def sync_connection(db: Session, conn: Connection, now: datetime | None = None) 
                      f"{stats['appointments']} appointments, {stats['sales']} sales", status="sent", meta=stats)
     except Exception as exc:
         log.exception("sync failed for connection %s", conn.id)
+        emit("sync_failed", tenant_id=conn.tenant_id, ref=conn.id, error=exc)
         mark_synced(conn, error=str(exc))
         audit.record(db, conn.tenant_id, "sync_failed", f"{conn.provider} sync failed", status="escalated",
                      meta={"error": str(exc)[:300]})
@@ -159,6 +161,7 @@ def _apply_stored(db: Session, conn: Connection, row: IngestEvent, receiver=None
                 row.stats, row.status, row.error = dict(norm.stats), "processed", None
     except Exception as exc:  # noqa: BLE001 - keep the event for replay
         log.exception("webhook event %s failed", row.id)
+        emit("webhook_event_failed", tenant_id=row.tenant_id, ref=row.id, error=exc)
         row.status, row.error = "failed", str(exc)[:500]
     row.processed_at = datetime.now(timezone.utc)
 

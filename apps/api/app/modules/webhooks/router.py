@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.db import get_db
+from app.core.events import emit
 from app.modules import connectors, outreach, sync
 
 log = logging.getLogger(__name__)
@@ -29,6 +30,7 @@ def _verify_twilio(request: Request, form: dict) -> None:
 
     url = f"{s.public_base_url}{request.url.path}"
     if not RequestValidator(s.twilio_auth_token).validate(url, form, request.headers.get("x-twilio-signature", "")):
+        emit("webhook_rejected", severity="WARNING", channel="sms")
         raise HTTPException(403, "Bad signature")
 
 
@@ -65,6 +67,7 @@ async def sendgrid_events(request: Request, db: Session = Depends(get_db)):
             raw.decode(), request.headers.get("x-twilio-email-event-webhook-signature", ""),
             request.headers.get("x-twilio-email-event-webhook-timestamp", ""), key)
         if not ok:
+            emit("webhook_rejected", severity="WARNING", channel="email")
             raise HTTPException(403, "Bad signature")
     elif s.env != "local":
         raise HTTPException(503, "SendGrid webhook key is not configured")
@@ -99,6 +102,7 @@ async def pms_event(token: str, request: Request, db: Session = Depends(get_db))
     try:
         result = sync.ingest_webhook(db, conn, dict(request.headers), raw)
     except connectors.WebhookAuthError:
+        emit("webhook_rejected", severity="WARNING", tenant_id=conn.tenant_id, ref=conn.id)
         raise HTTPException(401, "Bad signature") from None
     log.info("pms webhook %s for connection %s: %s", conn.provider, conn.id, result.get("status"))
     return {"ok": True, "status": result["status"]}

@@ -21,3 +21,7 @@ output "twilio_status_callback" {
 output "sendgrid_event_webhook" {
   value = module.stack.sendgrid_event_webhook
 }
+
+output "monitor_url" {
+  value = module.stack.monitor_url
+}

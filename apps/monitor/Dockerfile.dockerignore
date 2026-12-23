@@ -1,0 +1,8 @@
+# The build context is the repository root. Send only what the monitor image needs: never .env or data files.
+*
+!apps/monitor
+!apps/api/app
+!apps/api/pyproject.toml
+!apps/web/app/*.css
+**/__pycache__
+**/.DS_Store

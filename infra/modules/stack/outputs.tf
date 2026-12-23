@@ -31,3 +31,8 @@ output "twilio_status_callback" {
 output "sendgrid_event_webhook" {
   value = "${local.api_public_url}/webhooks/sendgrid/events"
 }
+
+output "monitor_url" {
+  description = "Observability dashboard. Add it to the OAuth client's Authorized JavaScript origins."
+  value       = module.monitoring.url
+}

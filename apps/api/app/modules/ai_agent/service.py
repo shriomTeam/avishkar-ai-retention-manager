@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.events import emit, reported
 from app.modules import actions, brand, patients
 from app.modules.tenancy import get_tenant, tenant_lang, tenant_setting
 
@@ -326,8 +327,11 @@ def analyze_action(db: Session, action_id: uuid.UUID, final_attempt: bool = Fals
             raise RuntimeError("AI disabled")
         d = _generate(Draft, with_language(_with_guide(SYSTEM, guide), facts.get("language", "en")), facts)
     except Exception as exc:
-        if not final_attempt and s.ai_enabled and s.gcp_project:
-            raise  # let the queue retry with back-off
+        if s.ai_enabled and s.gcp_project:  # AI switched off is a choice, not a failure
+            emit("ai_failed", severity="WARNING", tenant_id=action.tenant_id, ref=action_id, error=exc)
+            if not final_attempt:
+                reported(exc)
+                raise  # let the queue retry with back-off
         log.warning("using fallback draft for action %s: %s", action_id, exc)
         d, model, fallback = fallback_draft(facts, voice), "template", True
     _write(db, action, d, model, fallback)
@@ -389,6 +393,8 @@ def classify_reply(text: str) -> ReplyAnalysis:
         return _generate(ReplyAnalysis, REPLY_SYSTEM, {"reply": text[:1000]})
     except Exception as exc:
         log.warning("reply classification failed, using keywords: %s", exc)
+        if s.ai_enabled and s.gcp_project:
+            emit("ai_failed", severity="WARNING", error=exc)
         book = any(w in t for w in ("book", "appointment", "available", "slot", "yes", "friday", "monday", "tuesday", "wednesday", "thursday", "saturday",
                                     "rendez-vous", "rdv", "réserver", "reserver", "disponible", "oui", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"))
         return ReplyAnalysis(sentiment="neutral", intent="booking_request" if book else "question",
@@ -446,6 +452,8 @@ def draft_reply(facts: dict) -> ReplyDraft:
         d = _generate(ReplyDraft, with_language(_with_guide(REPLY_DRAFT_SYSTEM, guide), facts.get("language", "en")), facts)
     except Exception as exc:
         log.warning("reply draft failed, a person will answer: %s", exc)
+        if s.ai_enabled and s.gcp_project:
+            emit("ai_failed", severity="WARNING", error=exc)
         return ReplyDraft(sms="", needs_human=True, reason="The AI could not write a reply")
     d.sms = _clean(d.sms, 300)
     if not d.sms:

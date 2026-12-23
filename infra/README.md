@@ -46,6 +46,7 @@ The GCP project `avishkar-market-intelligence` already runs the prod app. This s
    | `TWILIO_AUTH_TOKEN` | SMS |
    | `SENDGRID_API_KEY` | Email |
    | `SENDGRID_WEBHOOK_PUBLIC_KEY` | Email events (not needed yet) |
+   | `SLACK_WEBHOOK_URL` | Monitor alerts in Slack |
 
    The workflow passes them to Terraform as `TF_VAR_*`. Terraform stores them in Secret Manager. Cloud Run reads them from there. An empty secret is stored as the word `unset`.
 5. Push to `main`. The workflow `terraform-apply` creates the resources. Run it before `deploy-dev`, because the deploy needs the Artifact Registry and the Cloud Run services.
@@ -68,9 +69,11 @@ The GCP project `avishkar-market-intelligence` already runs the prod app. This s
 
 Terraform sets up each Cloud Run service with a placeholder image. After that, the deploy workflow owns the image tag. Terraform ignores image changes, so `terraform apply` never rolls back a deploy.
 
+The monitor (health, alerts, dashboard) is in `modules/monitoring`. See `apps/monitor/README.md`.
+
 ## Cost (dev, small)
 
-Cloud SQL `db-f1-micro` with 10 GB HDD is the main fixed cost. Cloud Run reaches the database through Direct VPC egress (no connector, no NAT, so no extra cost). Cloud Run scales to zero and CPU is billed only during requests. Cloud Scheduler has 3 jobs (the first 3 are free). Gemini cost depends on use: the default model is `gemini-3.1-flash-lite`, the cheapest one that works in this project.
+Cloud SQL `db-f1-micro` with 10 GB HDD is the main fixed cost. Cloud Run reaches the database through Direct VPC egress (no connector, no NAT, so no extra cost). Cloud Run scales to zero and CPU is billed only during requests. Cloud Scheduler has 4 jobs (the first 3 are free; the monitor's check is the fourth). The monitor calls the API, web app and worker once a minute. Gemini cost depends on use: the default model is `gemini-3.1-flash-lite`, the cheapest one that works in this project.
 
 ## Secrets
 

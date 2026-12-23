@@ -65,3 +65,22 @@ variable "sendgrid_webhook_public_key" {
   default   = ""
   sensitive = true
 }
+
+variable "monitor_allowed_emails" {
+  description = "Google emails that may open the monitor. Empty means platform_admin_emails."
+  type        = list(string)
+  default     = []
+}
+
+variable "alert_emails" {
+  description = "Who gets monitor alerts by email."
+  type        = list(string)
+  default     = []
+}
+
+# Set by the GitHub workflow from the GitHub secret SLACK_WEBHOOK_URL.
+variable "slack_webhook_url" {
+  type      = string
+  default   = ""
+  sensitive = true
+}

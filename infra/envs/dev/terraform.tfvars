@@ -14,5 +14,9 @@ sms_provider        = "twilio"
 email_provider      = "sendgrid"
 sendgrid_from_email = "noreply@avishkar.app"
 
+# Always get monitor alerts by email, and the "monitor is down" email from Google. Add other people on the
+# monitor's Alerts page.
+alert_emails = ["vishnu.arredhula@avishkar.app"]
+
 # Custom domain for the web app. The API accepts browser calls from these origins as well as the Cloud Run address.
 extra_allowed_origins = ["https://retention.avishkar.app"]

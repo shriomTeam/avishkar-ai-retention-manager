@@ -7,6 +7,7 @@ import httpx
 from google.auth.transport.requests import AuthorizedSession
 
 from app.core.config import get_settings
+from app.core.events import emit
 from app.core.tasks import enqueue
 
 log = logging.getLogger(__name__)
@@ -23,4 +24,5 @@ def run_job(job_name: str, local_path: str, env: dict[str, str]) -> None:
     r = AuthorizedSession(creds).post(url, json=body, timeout=30)
     if r.status_code >= 300:
         log.error("run job %s failed: %s %s", job_name, r.status_code, r.text[:300])
+        emit("job_start_failed", job=job_name.rsplit("-", 1)[-1], error=r.status_code)
         raise httpx.HTTPError(f"could not start job {job_name}")
