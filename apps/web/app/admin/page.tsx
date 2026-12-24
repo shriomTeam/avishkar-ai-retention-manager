@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { post, useApi, ago } from "@/lib/api";
@@ -37,7 +38,7 @@ export default function AdminPage() {
         <section className="page page--active" style={{ margin: "0 auto" }}>
           <h1 className="h1">Clinics</h1>
           <div className="sub">Create a clinic and its first owner. The owner then signs in with Google at <strong>{signInUrl}</strong> and starts setup (Connections, Settings, Team).</div>
-          <div className="chips"><button className="chip chip--active" onClick={() => setCreating(true)}>+ Create clinic</button></div>
+          <div className="chips"><button className="chip chip--active" onClick={() => setCreating(true)}>+ Create clinic</button><Link className="chip" href="/admin/templates">Message templates</Link></div>
 
           {error ? <ErrorState message={error} onRetry={reload} /> : loading && !data ? <Loading rows={3} height={56} /> : !data || data.length === 0 ? (
             <Empty title="No clinics yet" text="Create the first clinic to get started." />

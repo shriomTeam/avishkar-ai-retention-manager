@@ -10,7 +10,7 @@ type Rules = {
   quiet_hours: { start: number; end: number; off: boolean };
   weekly_limit: number; today_size: number; retry_days: number; positive_daily_cap: number; cooldown_days: number;
   demo: { enabled: boolean; has_phone: boolean; has_email: boolean };
-  auto_reply: boolean; auto_replies_per_day: number; sms_footer: string;
+  auto_reply: boolean; auto_reply_available: boolean; auto_replies_per_day: number; sms_footer: string;
   email_ready: boolean; has_review_link: boolean; has_booking_link: boolean;
 };
 
@@ -90,6 +90,16 @@ export default function HowSendingWorksPage() {
       outcome: "blocked",
     },
     {
+      title: t("The patient still needs it"),
+      text: t("Not sent when the patient booked a visit in the meantime, or when your clinic marked them as do not contact."),
+      outcome: "blocked",
+    },
+    {
+      title: t("The text is approved and complete"),
+      text: t("It must come from an approved template or be typed by your team, with no detail missing and no prescription medicine named. If the template was withdrawn after you approved the card, the card comes back with another message."),
+      outcome: "blocked",
+    },
+    {
       title: t("Demo mode sends to your demo contacts only"),
       text: t("While demo mode is on, every text and email goes to the demo phone or email instead of the patient, starting with “[Demo · patient name]”. If no demo contact is set, the message is stopped. It never falls back to the real patient."),
       outcome: "redirected",
@@ -106,14 +116,14 @@ export default function HowSendingWorksPage() {
     },
     {
       title: t("Opt-out text is added"),
-      text: t("Every text ends with “{footer}”. Every email ends with your clinic name and postal address, and has an unsubscribe link. The AI never writes these: the system adds them, so they are never missing.", { footer: r.sms_footer }),
+      text: t("Every text ends with “{footer}”. Every email ends with your clinic name and postal address, and has an unsubscribe link. The system adds these, so they are never missing.", { footer: r.sms_footer }),
       outcome: "added", why: t("TCPA and CAN-SPAM"),
     },
   ];
 
   return (
     <div className="how">
-      <SectionHead title={t("How sending works")} sub={tx("Every message from {clinic} passes the checks on this page, every time. If one check fails, the message is not sent and the <link>Audit log</link> says why. Nothing here can be skipped by the AI.",
+      <SectionHead title={t("How sending works")} sub={tx("Every message from {clinic} passes the checks on this page, every time. If one check fails, the message is not sent and the <link>Audit log</link> says why. Nothing here can be skipped.",
         { link: (s) => <Link href="/settings/audit">{s}</Link> }, { clinic: r.clinic })} />
 
       <h3 className="h3">{t("Right now at {clinic}", { clinic: r.clinic })}</h3>
@@ -122,8 +132,8 @@ export default function HowSendingWorksPage() {
           value={r.quiet_hours.off ? t("Off (test)") : hours}
           note={r.quiet_hours.off ? t("Texts can go out at any hour. Turn this back on before real use.") : t("Texts only in this window, {zone}", { zone: r.timezone })} />
         <Status label={t("Weekly limit")} tone="neutral" value={limit} note={t("For each patient, every 7 days")} />
-        <Status label={t("AI auto-reply")} tone={r.auto_reply ? "warn" : "ok"} value={r.auto_reply ? t("On") : t("Off")}
-          note={r.auto_reply ? t("Simple replies go without approval, up to {n} a day per patient", { n: r.auto_replies_per_day }) : t("Staff approve every reply")} />
+        {r.auto_reply_available && <Status label={t("AI auto-reply")} tone={r.auto_reply ? "warn" : "ok"} value={r.auto_reply ? t("On") : t("Off")}
+          note={r.auto_reply ? t("Simple replies go without approval, up to {n} a day per patient", { n: r.auto_replies_per_day }) : t("Staff approve every reply")} />}
         <Status label={t("Demo mode")} tone={r.demo.enabled ? "warn" : "neutral"} value={r.demo.enabled ? t("On") : t("Off")}
           note={r.demo.enabled ? t("No patient is contacted. Messages go to your demo contacts.") : t("Messages go to patients")} />
         <Status label={t("Email")} tone={r.email_ready ? "ok" : "warn"} value={r.email_ready ? t("Ready") : t("Needs address")}
@@ -153,23 +163,23 @@ export default function HowSendingWorksPage() {
           </ul>
         </Stage>
 
-        <Stage n={2} when={t("Within minutes")} title={t("The AI writes a draft")}>
+        <Stage n={2} when={t("Within minutes")} title={t("An approved message is chosen and filled in")}>
           <ul className="how-rules">
-            <Rule icon="ti-eye-off" title={t("It sees only what it needs")}>
-              {t("First name, treatment and visit history. Never the phone number, email, last name or date of birth.")}
+            <Rule icon="ti-eye-off" title={t("No AI sees your patients")}>
+              {t("Messages come from templates that Avishkar has read and approved. Our own system picks one and adds the first name and the other details. No patient data is sent to an AI.")}
             </Rule>
-            <Rule icon="ti-ban" title={t("It never invents facts")}>
-              {t("No prices, discounts, dates, appointment times or provider names that are not in your records.")}
-              {r.has_booking_link ? ` ${t("It may include your booking link.")}` : ""}
+            <Rule icon="ti-ban" title={t("Nothing is made up")}>
+              {t("No prices, discounts or dates. A template that needs a detail we do not have for this patient is not used.")}
+              {r.has_booking_link ? ` ${t("Some messages include your booking link.")}` : ""}
             </Rule>
             <Rule icon="ti-stethoscope" title={t("No medical claims")}>
-              {t("No promises of results and no mention of health conditions.")}
+              {t("No promises of results, no health conditions and no names of prescription medicines.")}
             </Rule>
-            <Rule icon="ti-gift-off" title={t("No rewards for reviews")}>
-              {t("A review request never offers a discount or gift.")}
+            <Rule icon="ti-repeat-off" title={t("Not the same message twice")}>
+              {t("A patient does not get the same win-back message again within 18 months. Reminders for a regular treatment may repeat.")}
             </Rule>
-            <Rule icon="ti-file-text" title={t("A safe template if the AI is down")}>
-              {t("Your team always gets a plain, safe draft to work with.")}
+            <Rule icon="ti-pencil" title={t("When no template fits")}>
+              {t("The card says so. Your team writes the message or calls the patient.")}
             </Rule>
           </ul>
         </Stage>
@@ -177,13 +187,13 @@ export default function HowSendingWorksPage() {
         <Stage n={3} when={t("When your team is ready")} title={t("A person on your team approves it")}>
           <ul className="how-rules">
             <Rule icon="ti-hand-stop" title={t("Nothing goes out without a person")}>
-              {t("New outreach always waits for approval. The only exception is the AI auto-reply to a patient's own text, and only if an owner turned it on (see below).")}
+              {r.auto_reply_available ? t("New outreach always waits for approval. The only exception is the AI auto-reply to a patient's own text, and only if an owner turned it on (see below).") : t("Every message waits for approval. There are no automatic replies.")}
             </Rule>
             <Rule icon="ti-lock" title={t("Only the channels the patient allowed")}>
               {t("Text or email can only be picked when the patient agreed to it. The card says why an option is greyed out.")}
             </Rule>
             <Rule icon="ti-pencil" title={t("Edit before sending")}>
-              {t("Change any word. Every edit is recorded with who made it.")}
+              {t("Change any word. Every edit is recorded with who made it. A text that names a prescription medicine is refused.")}
             </Rule>
             <Rule icon="ti-stack-2" title={t("Bulk send skips patients without consent")}>
               {t("They stay on the list so nobody is missed by accident.")}
@@ -227,28 +237,28 @@ export default function HowSendingWorksPage() {
       <div className="how-replies">
         <div className="how-reply">
           <div className="how-reply__when"><code>STOP</code> <code>UNSUBSCRIBE</code> <code>CANCEL</code> <code>END</code> <code>QUIT</code></div>
-          <div className="how-reply__what">{tx("Opted out at once. No more texts until they send <code>START</code>. Handled by fixed rules, never by the AI.", { code: (s) => <code>{s}</code> })}</div>
+          <div className="how-reply__what">{tx("Opted out at once. No more texts until they send <code>START</code>. Handled by fixed rules.", { code: (s) => <code>{s}</code> })}</div>
         </div>
         <div className="how-reply">
           <div className="how-reply__when"><code>HELP</code> <code>INFO</code></div>
-          <div className="how-reply__what">{t("An instant help message with your clinic name and how to opt out. Works even when the AI is off.")}</div>
+          <div className="how-reply__what">{t("An instant help message with your clinic name and how to opt out. It goes out by itself.")}</div>
         </div>
         <div className="how-reply">
-          <div className="how-reply__when">{t("“Thanks”, “OK”")}</div>
+          <div className="how-reply__when">{r.auto_reply_available ? t("“Thanks”, “OK”") : t("“Thanks”")}</div>
           <div className="how-reply__what">{t("Saved, but not answered. This stops two automatic systems from texting each other forever.")}</div>
         </div>
         <div className="how-reply">
           <div className="how-reply__when">{t("Wants to book, or asks a simple question")}</div>
-          <div className="how-reply__what">{t("The AI drafts a short answer.")}
+          <div className="how-reply__what">{!r.auto_reply_available ? t("Goes to your team, who answer in Conversations. No AI reads it.") : <>{t("The AI drafts a short answer.")}
             {` ${r.has_booking_link ? t("It may include your booking link.") : t("It asks for a day that suits them.")} ${t("It never promises a time.")}`}
             {r.auto_reply
               ? ` ${t("Auto-reply is on, so it goes out without approval, up to {n} a day per patient, and still passes every final check above.", { n: r.auto_replies_per_day })}`
-              : ` ${t("Auto-reply is off, so a person approves it in Conversations.")}`}</div>
+              : ` ${t("Auto-reply is off, so a person approves it in Conversations.")}`}</>}</div>
         </div>
         <div className="how-reply how-reply--human">
           <div className="how-reply__when">{t("Anything sensitive")}</div>
           <div className="how-reply__what">
-            {tx("<b>Always goes to a person, never answered by the AI alone:</b> medical or safety questions (pain, swelling, allergy, pregnancy, side effects), money (price, refund, payment, insurance), cancelling or changing an appointment, complaints, anger or legal words. Also when the AI's draft mentions a price, or the AI cannot write a reply. It shows as <b>Needs a person</b> in <link>Conversations</link>.",
+            {!r.auto_reply_available ? tx("Goes to your team like every other text, marked <b>Needs a person</b> in <link>Conversations</link>.", { ...b, link: (s) => <Link href="/conversations">{s}</Link> }) : tx("<b>Always goes to a person, never answered by the AI alone:</b> medical or safety questions (pain, swelling, allergy, pregnancy, side effects), money (price, refund, payment, insurance), cancelling or changing an appointment, complaints, anger or legal words. Also when the AI's draft mentions a price, or the AI cannot write a reply. It shows as <b>Needs a person</b> in <link>Conversations</link>.",
               { ...b, link: (s) => <Link href="/conversations">{s}</Link> })}
           </div>
         </div>
@@ -270,6 +280,9 @@ export default function HowSendingWorksPage() {
               ["not sent (no phone number) / (no email address)", t("Your records have no number or address for them."), t("Update the patient in your booking system. It syncs here.")],
               ["not sent (email not configured)", t("The email footer has no postal address yet."), <Link key="c" href="/settings/connections">{t("Add it in Connections")}</Link>],
               ["not sent (frequency limit)", t("The patient already got {limit} in the last 7 days.", { limit }), t("Nothing. The card can wait, or call the patient.")],
+              ["not sent (already booked)", t("The patient booked a visit after the card was approved."), t("Nothing.")],
+              ["not sent (do not contact)", t("Your clinic marked this patient as do not contact."), t("Nothing. An owner can lift the mark.")],
+              ["not sent (no approved template)", t("The text did not come from an approved template or from your team."), t("Open the card and choose or write another message.")],
               ["not sent (demo no phone) / (demo no email)", t("Demo mode is on but has no demo contact for that channel."), <Link key="s" href="/settings">{t("Add a demo contact in Settings")}</Link>],
               ["SMS held for quiet hours", t("Approved outside {hours}.", { hours }), t("Nothing. It goes out at {time} by itself.", { time: hour(r.quiet_hours.start) })],
               ["send failed", t("The phone or email provider refused it, for example a wrong number."), t("Check the number or address, then try again.")],

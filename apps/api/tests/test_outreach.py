@@ -19,9 +19,9 @@ def approved_action(db, tenant, make_patient):
     def _make(channel="sms", **patient_kw):
         p = make_patient(**patient_kw)
         a = actions.create_action(db, p, "reactivation", channel=channel, source="manual")
-        actions.apply_draft(db, a, action_text="x", body="Hi Ana, we miss you.", subject="Hello", call_script=None,
+        actions.apply_draft(db, a, action_text="x", body=None, subject=None, call_script=None,
                             sentiment="neutral", channel=None, model="t", fallback=False)
-        approve(db, tenant.id, a.id, "staff@example.com")
+        approve(db, tenant.id, a.id, "staff@example.com", body="Hi Ana, we miss you.")  # typed by staff
         return a, p
 
     return _make
@@ -62,9 +62,9 @@ def test_frequency_limit(db, tenant, approved_action):
     a1, p = approved_action()
     outreach.send_action(db, a1.id, NOON)
     a2 = actions.create_action(db, p, "recall", channel="sms", source="manual")
-    actions.apply_draft(db, a2, action_text="x", body="Second message", subject=None, call_script=None,
+    actions.apply_draft(db, a2, action_text="x", body=None, subject=None, call_script=None,
                         sentiment=None, channel=None, model="t", fallback=False)
-    approve(db, tenant.id, a2.id, "staff@example.com")
+    approve(db, tenant.id, a2.id, "staff@example.com", body="Second message")
     assert outreach.send_action(db, a2.id, NOON) == "blocked:frequency_limit"
 
 

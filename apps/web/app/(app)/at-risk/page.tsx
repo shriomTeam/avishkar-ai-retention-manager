@@ -25,7 +25,7 @@ export default function AtRiskPage() {
   const m = all?.metrics ?? data?.metrics;
 
   const add = async (id: string) => {
-    try { await post("/actions/manual", { patient_id: id, kind: "recall" }); toast(t("Added to Today. The AI is writing the draft.")); await reload(); }
+    try { await post("/actions/manual", { patient_id: id, kind: "recall" }); toast(t("Added to Today. The message is being prepared.")); await reload(); }
     catch (e) { toast(e instanceof Error ? e.message : t("Could not add"), true); }
   };
 

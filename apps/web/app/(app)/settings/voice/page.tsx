@@ -12,7 +12,7 @@ type Voice = {
   use_words: string[]; avoid_words: string[]; about: string; difference: string;
   services: { name: string; description: string }[]; answers: { question: string; answer: string }[]; examples: string[];
 };
-type Record_ = { voice: Voice; version: number; updated_by: string; updated_at: string | null; tones: string[]; max_tones: number; ai_enabled: boolean };
+type Record_ = { voice: Voice; version: number; updated_by: string; updated_at: string | null; tones: string[]; max_tones: number };
 type Scenario = "reactivation" | "review_request" | "reply";
 type Preview = { ai: boolean; scenario: Scenario; sms: string; email?: { subject: string; body: string }; patient_message?: string; needs_human?: boolean };
 
@@ -84,7 +84,7 @@ export default function BrandVoicePage() {
     <div className="bv">
       <SectionHead
         title={t("Brand voice")}
-        sub={tx("Teach the AI how {clinic} sounds. Every text, email and reply it drafts follows this voice and uses only the facts you give it here. It changes how messages <em>sound</em>, never what is allowed.", { em: (s) => <em>{s}</em> }, { clinic })}
+        sub={tx("Your greeting and email sign-off go on every message {clinic} sends. The texts themselves come from templates approved by Avishkar, so the other parts are saved but do <em>not</em> change them today.", { em: (s) => <em>{s}</em> }, { clinic })}
         actions={data.version > 0
           ? <span className="bv-version" title={data.updated_by}><i className="ti ti-history" aria-hidden="true" /> {t("Version {n}", { n: data.version })} · {ago(data.updated_at)}</span>
           : <span className="bv-version bv-version--new"><i className="ti ti-sparkles" aria-hidden="true" /> {t("Not set up yet")}</span>}
@@ -166,10 +166,10 @@ export default function BrandVoicePage() {
             </div>
           </Section>
 
-          <Section id="bv-knowledge" icon="ti-book-2" title={t("Knowledge base")} sub={t("Facts the AI may use. It never adds facts of its own, so what is here is what patients hear.")}>
+          <Section id="bv-knowledge" icon="ti-book-2" title={t("Knowledge base")} sub={t("Facts about your clinic. Saved here, not used in messages today.")}>
             <div className="sec-note bv-note">
               <i className="ti ti-info-circle" aria-hidden="true" />
-              <span>{tx("Leave out <b>prices, links and patient details</b>. The AI never quotes prices (your team does), and your booking and review links come from <link>General</link>.", { b: (s) => <strong>{s}</strong>, link: (s) => <Link href="/settings">{s}</Link> })}</span>
+              <span>{tx("Leave out <b>prices, links and patient details</b>. Your booking and review links come from <link>General</link>.", { b: (s) => <strong>{s}</strong>, link: (s) => <Link href="/settings">{s}</Link> })}</span>
             </div>
             <Area label={t("About your clinic")} max={600} value={v.about} disabled={!isOwner} onChange={(x) => set("about", x)}
               placeholder="A boutique med spa in Scottsdale. Natural-looking results, unhurried appointments, the same provider every visit." />
@@ -189,7 +189,7 @@ export default function BrandVoicePage() {
             />
 
             <h4 className="bv-sub">{t("Approved answers")} <span>{t("{n} of 12", { n: v.answers.length })}</span></h4>
-            <p className="bv-hint bv-hint--block">{t("The reply agent uses these when a patient texts a question. Questions about health, money or cancelling always go to a person, whatever is here.")}</p>
+            <p className="bv-hint bv-hint--block">{t("Your team answers every patient text. Nothing here is sent by itself.")}</p>
             <ListRows
               items={v.answers} max={12} disabled={!isOwner} addText={t("Add an answer")} empty={{ question: "", answer: "" }}
               onChange={(x) => set("answers", x)}
@@ -202,7 +202,7 @@ export default function BrandVoicePage() {
             />
           </Section>
 
-          <Section id="bv-examples" icon="ti-quote" title={t("Example messages")} sub={t("Up to three messages your team wrote that felt just right. The AI copies the feeling, never the facts.")}>
+          <Section id="bv-examples" icon="ti-quote" title={t("Example messages")} sub={t("Up to three messages your team wrote that felt just right.")}>
             {v.examples.map((e, i) => (
               <div key={i} className="bv-example">
                 <span className="bv-example__num" aria-hidden="true">{i + 1}</span>
@@ -223,7 +223,7 @@ export default function BrandVoicePage() {
         </div>
 
         <aside className="bv__side">
-          <PreviewPanel voice={clean(v)} canRun={isOwner} aiOn={data.ai_enabled} clinic={clinic} />
+          <PreviewPanel voice={clean(v)} canRun={isOwner} clinic={clinic} />
           <div className="bv-guard">
             <div className="bv-guard__title"><i className="ti ti-shield-check" aria-hidden="true" /> {t("Always on, whatever the voice")}</div>
             <ul>{GUARDRAILS.map((g) => <li key={g.text}><i className={`ti ${g.icon}`} aria-hidden="true" />{t(g.text)}</li>)}</ul>
@@ -256,7 +256,7 @@ function Section({ id, icon, title, sub, children }: { id?: string; icon: string
   );
 }
 
-/** How much the AI has to work with. A fuller voice gives drafts that need fewer edits. */
+/** How much of the voice is filled in. */
 function Strength({ v }: { v: Voice }) {
   const { t } = useT();
   const items = [
@@ -356,10 +356,9 @@ function ListRows<T>({ items, max, disabled, addText, empty, onChange, render }:
 const SCENARIOS: { key: Scenario; text: string }[] = [
   { key: "reactivation", text: T("Win-back") },
   { key: "review_request", text: T("Review request") },
-  { key: "reply", text: T("Reply to a text") },
 ];
 
-function PreviewPanel({ voice, canRun, aiOn, clinic }: { voice: Voice; canRun: boolean; aiOn: boolean; clinic: string }) {
+function PreviewPanel({ voice, canRun, clinic }: { voice: Voice; canRun: boolean; clinic: string }) {
   const { t, tn } = useT();
   const [scenario, setScenario] = useState<Scenario>("reactivation");
   const [channel, setChannel] = useState<"sms" | "email">("sms");
@@ -388,7 +387,7 @@ function PreviewPanel({ voice, canRun, aiOn, clinic }: { voice: Voice; canRun: b
     <div className="bv-preview">
       <div className="bv-preview__head">
         <div className="bv-preview__title"><i className="ti ti-eye" aria-hidden="true" /> {t("Live preview")}</div>
-        {out && <span className={`bv-badge${out.ai ? " bv-badge--ai" : ""}`}>{out.ai ? <><i className="ti ti-sparkles" /> {t("Written by AI")}</> : t("Backup template")}</span>}
+        {out && <span className="bv-badge">{t("Sample text")}</span>}
       </div>
       <div className="bv-preview__who">{t("Sample patient")} <strong>Sarah</strong> · HydraFacial · {t("last visit 118 days ago · made up, nothing is sent")}</div>
 
@@ -434,13 +433,11 @@ function PreviewPanel({ voice, canRun, aiOn, clinic }: { voice: Voice; canRun: b
       {canRun && (
         <button type="button" className={stale ? "cta-btn bv-run" : "conn__btn bv-run"} disabled={busy} onClick={() => run()}>
           <i className={`ti ${busy ? "ti-loader-2 bv-spin" : "ti-refresh"}`} aria-hidden="true" />
-          {busy ? ` ${t("Writing…")}` : stale ? ` ${t("Update preview with your changes")}` : ` ${t("Write another version")}`}
+          {busy ? ` ${t("Writing…")}` : stale ? ` ${t("Update preview with your changes")}` : ` ${t("Refresh the preview")}`}
         </button>
       )}
-      {out && !out.ai && (
-        <p className="bv-hint bv-hint--block">
-          {aiOn ? t("The AI could not be reached just now, so this is the backup template that staff get when the AI is down. It uses your greeting and sign-off; AI drafts use every part of the voice.") : t("The AI is off in this environment, so this is the backup template that staff get when the AI is down. It uses your greeting and sign-off; AI drafts use every part of the voice.")}
-        </p>
+      {out && (
+        <p className="bv-hint bv-hint--block">{t("A sample with your greeting and sign-off. Real messages come from templates approved by Avishkar.")}</p>
       )}
     </div>
   );

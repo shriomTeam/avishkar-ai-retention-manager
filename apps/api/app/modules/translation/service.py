@@ -42,6 +42,8 @@ def translate_for_display(db: Session, tenant_id: uuid.UUID, texts: list[str], l
                                                 Translation.source_hash.in_(hashes.values()))).all()
     by_hash = {r.source_hash: r.text for r in rows}
     out = {t: by_hash[h] for t, h in hashes.items() if h in by_hash}
+    if not ai_agent.patient_data_allowed():
+        return out  # messages may name a patient, so they are not sent to the AI: the screen shows the original
     missing = [t for t in wanted if t not in out]
     chunks = [missing[i:i + BATCH] for i in range(0, len(missing), BATCH)]
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:

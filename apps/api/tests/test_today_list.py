@@ -288,9 +288,8 @@ def test_a_blocked_send_keeps_the_card_on_today_with_the_error(db, tenant, make_
     actions.mark_failed(db, a, "provider refused")
     assert a.status == "awaiting_approval" and a.block_reason == "provider refused"
     # and it can be approved again: the outbox row is reused, not duplicated
-    a.draft_body = "Hello"
     a.status = "awaiting_approval"
-    actions.approve(db, tenant.id, a.id, "u@example.com")
+    actions.approve(db, tenant.id, a.id, "u@example.com", body="Hello, how are you?")
     a.status = "blocked"  # the send ran and was blocked once more
     actions.mark_blocked(db, a, "frequency_limit")
     actions.approve(db, tenant.id, a.id, "u@example.com")

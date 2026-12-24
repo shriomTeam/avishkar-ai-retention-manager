@@ -200,7 +200,8 @@ def preview_file(db: Session, tenant: Tenant, data: bytes, filename: str, sheet:
     if saved:
         mapping, source = importer.clean_mapping(saved, table.headers), "saved"
     elif use_ai:
-        ai = ai_agent.suggest_column_mapping(importer.FIELDS, importer.column_profile(table), table.mapping)
+        columns = importer.column_profile(table)
+        ai = ai_agent.suggest_column_mapping(importer.FIELDS, columns, table.mapping) if columns else None
         if ai and importer.mapping_score(ai) >= importer.mapping_score(table.mapping) - 20:
             mapping, source = importer.clean_mapping(ai, table.headers), "ai"
     lang = tenant_lang(tenant)
@@ -603,7 +604,7 @@ def run_nurture(db: Session, tenant: Tenant, now: datetime | None = None, limit:
     todo.sort(key=lambda x: (x[0], x[1]))
     cap = 1 if only is not None else limit or cfg["daily_limit"]
     created: list[uuid.UUID] = []
-    done_patients: set[uuid.UUID] = set()
+    done_patients: set[uuid.UUID] = patients.suppressed_patients(db, tenant.id, now)
     by_patient: dict[uuid.UUID, list[NurtureJourney]] = defaultdict(list)
     for _o, _d, _s, j in todo:
         by_patient[j.patient_id].append(j)

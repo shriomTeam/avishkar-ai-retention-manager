@@ -37,8 +37,8 @@ export default function PrivacyPage() {
       </Section>
 
       <Section id="ai" title="How the AI uses data">
-        <p>Avishkar uses an AI model (Gemini on Google Cloud Vertex AI) to write draft messages. The AI receives the patient&apos;s first name and visit facts, such as the treatment, the number of visits and the days since the last visit. It does not receive the phone number, email address, last name or date of birth. When a patient replies by text, the AI also reads that reply so it can suggest an answer.</p>
-        <p>Staff review drafts before they are sent unless the clinic turns on auto-reply. Replies that look medical or sensitive always go to a person. The words STOP and similar opt-out words are handled by fixed rules, not by the AI.</p>
+        <p>Avishkar uses an AI model (Gemini on Google Cloud Vertex AI), and does not send it patient data. The AI helps us write reusable message templates for a category, for example skin care six months after a visit. It also reads the column names of a file that a clinic imports, and the names of the clinic&apos;s services. It does not receive patient names, contact details, visits, notes or text messages.</p>
+        <p>Avishkar reads and approves every template before it is used. Our own software chooses a template for a patient and fills in the details, and clinic staff review each message before it is sent. Clinic staff answer patients&apos; replies. The words STOP and similar opt-out words are handled by fixed rules.</p>
       </Section>
 
       <Section id="share" title="Who else processes data">

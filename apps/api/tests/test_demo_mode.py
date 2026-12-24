@@ -51,9 +51,10 @@ def client(db, tenant):
 
 def _approved(db, tenant, patient, channel):
     a = actions.create_action(db, patient, "reactivation", priority=80, channel=channel)
-    actions.apply_draft(db, a, action_text="x", body="Hi, we miss you.", subject="We miss you" if channel == "email" else None,
+    actions.apply_draft(db, a, action_text="x", body=None, subject=None,
                         call_script=None, sentiment="neutral", channel=None, model="t", fallback=False)
-    actions.approve(db, tenant.id, a.id, "owner@example.com")
+    actions.approve(db, tenant.id, a.id, "owner@example.com", body="Hi, we miss you.",
+                    subject="We miss you" if channel == "email" else None)
     return a
 
 

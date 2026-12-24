@@ -54,6 +54,22 @@ class Patient(Base):
         return f"{self.first_name} {self.last_name}".strip() or "Unknown patient"
 
 
+class Suppression(Base):
+    """Do not contact this patient, whatever their consent says: a flag set by the clinic, or data marked for erasure.
+    Opt-outs from a channel stay on the patient (sms_opted_out_at, email_opted_out_at)."""
+
+    __tablename__ = "suppressions"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    patient_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.patients.id"), index=True)
+    reason: Mapped[str] = mapped_column(String(16))  # clinic_flag | erasure
+    until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # None: until someone lifts it
+    created_by: Mapped[str] = mapped_column(String(320), default="")
+    created_at: Mapped[datetime] = created_col()
+    lifted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class Appointment(Base):
     __tablename__ = "appointments"
     __table_args__ = (UniqueConstraint("tenant_id", "source", "external_id"),)

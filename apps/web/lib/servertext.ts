@@ -10,6 +10,10 @@ const EXACT: Record<string, string> = {
   Text: "SMS", Email: "E-mail", Call: "Appel",
   // nurture cards
   "Thank you": "Merci", "Due soon": "Bientôt à renouveler", Overdue: "En retard",
+  "Message with a re-booking offer": "Message avec une offre de nouveau rendez-vous", "Review request message": "Message de demande d'avis",
+  "Membership pitch at the next visit": "Proposition d'abonnement à la prochaine visite",
+  "Call or text the patient back today": "Appeler le patient ou lui répondre par SMS aujourd'hui", "Personal call to resolve the concern": "Appel personnel pour régler le problème",
+  "Read the patient's reply first. Thank them, answer the question or concern, and offer a time to book.": "Lisez d'abord la réponse du patient. Remerciez-le, répondez à sa question ou à son problème, puis proposez un créneau.",
   "Thank-you message after the visit": "Message de remerciement après la visite", "Follow-up to rebook": "Relance pour reprendre rendez-vous",
   "Reminder: treatment coming due": "Rappel : soin bientôt à renouveler",
   "Thank-you after visit": "Remerciement après la visite", "Treatment due reminder": "Rappel de soin à renouveler",
@@ -22,7 +26,11 @@ const EXACT: Record<string, string> = {
   "Patient opted out of texts": "Le patient a refusé les SMS", "No text-message consent": "Pas de consentement aux SMS",
   "No mobile number": "Pas de numéro de mobile", "No email consent": "Pas de consentement aux e-mails",
   "No email address": "Pas d'adresse e-mail", "No phone number": "Pas de numéro de téléphone",
-  "At check-in:": "À l'accueil :", "Context:": "Contexte :", "Draft is being written...": "Le brouillon est en cours de rédaction…",
+  "At check-in:": "À l'accueil :", "Context:": "Contexte :", "Preparing the message...": "Préparation du message…",
+  "No approved message fits this patient yet. Write your own, or call them.": "Aucun message approuvé ne convient encore à ce patient. Écrivez le vôtre ou appelez-le.",
+  "No approved message for this patient yet. Write your own text, or call them.": "Pas encore de message approuvé pour ce patient. Écrivez votre propre texte ou appelez-le.",
+  "No approved message for this channel yet": "Pas encore de message approuvé pour ce canal", "No approved message yet": "Pas encore de message approuvé",
+  "Replace the text in curly braces before sending": "Remplacez le texte entre accolades avant l'envoi",
   "Flag at check-in": "Signaler à l'accueil", "Mark as called": "Marquer comme appelé", "Approve & send": "Approuver et envoyer",
   Script: "Script", Edit: "Modifier", "next 90 days (estimate)": "90 prochains jours (estimation)",
   "Single visit and no rebooking (most new patients never return)": "Une seule visite et pas de nouveau rendez-vous (la plupart des nouveaux patients ne reviennent pas)",
@@ -47,7 +55,9 @@ const EXACT: Record<string, string> = {
   // reasons shown when a send is skipped or blocked
   "no consent": "pas de consentement", "opted out": "désabonné", "quiet hours": "heures calmes", "7 day limit": "limite de 7 jours",
   "no contact": "pas de contact", "no phone": "pas de téléphone", "no email": "pas d'e-mail", "no sms consent": "pas de consentement aux SMS",
-  "no email consent": "pas de consentement aux e-mails", "no mobile": "pas de mobile", "no email address": "pas d'adresse e-mail",
+  "no email consent": "pas de consentement aux e-mails", "no mobile": "pas de mobile", "already booked": "rendez-vous déjà pris", "do not contact": "ne pas contacter",
+  "no approved template": "pas de modèle approuvé", "template retired": "modèle retiré", "empty slot": "détail manquant", "medicine name": "nom de médicament",
+  "too long": "trop long", "frequency limit": "limite de messages atteinte", "no phone number": "pas de numéro de téléphone", "no email address": "pas d'adresse e-mail",
 };
 
 const plural = (n: number, one: string, many: string) => (n < 2 ? one : many);
@@ -65,6 +75,7 @@ const frDate = (m: RegExpMatchArray, i: number) => `${m[i + 2]}/${m[i + 1]}/${m[
 const stepFr = (name: string) => ({ "Thank-you": "Remerciement", Reminder: "Rappel", "Follow-up": "Relance", Call: "Appel" } as Record<string, string>)[name] ?? name;
 
 const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
+  [/^Take out "(.+)": a message may not name a prescription medicine$/, (m) => `Retirez « ${m[1]} » : un message ne peut pas nommer un médicament sur ordonnance`],
   // Bulk email messages
   [/^The subject is empty\.?$/, () => "L'objet est vide"],
   [/^The subject must be one line\.?$/, () => "L'objet doit tenir sur une ligne"],
@@ -95,6 +106,11 @@ const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
   [new RegExp(`^(.+) · due ${D} · no consent for messages: call to rebook$`), (m) => `${m[1]} · à renouveler le ${frDate(m, 2)} · pas de consentement aux messages : appeler pour reprendre rendez-vous`],
   [new RegExp(`^(.+) · overdue by (\\d+) days · reminder sent ${D}$`), (m) => `${m[1]} · ${m[2]} jours de retard · rappel envoyé le ${frDate(m, 3)}`],
   [/^(.+) · overdue by (\d+) days · no booking after (\d+) messages$/, (m) => `${m[1]} · ${m[2]} jours de retard · pas de réservation après ${m[3]} messages`],
+  [/^Patient wrote: "(.*)"$/, (m) => `Le patient a écrit : « ${m[1]} »`],
+  // why to call or talk to this patient (written by our own code: the name, then the card's context line)
+  [/^(.+?) has not visited recently\. (.+)$/, (m) => `${m[1]} n'est pas venu récemment. ${serverText("fr", m[2])}`],
+  [/^(.+?) is a regular and is not on a membership\. (.+)$/, (m) => `${m[1]} vient régulièrement et n'a pas d'abonnement. ${serverText("fr", m[2])}`],
+  [/^(.+?) has not rebooked (.+?)\. (.+)$/, (m) => `${m[1]} n'a pas repris rendez-vous pour ${m[2]}. ${serverText("fr", m[3])}`],
   // nurture workflow errors
   [/^(.+) and (.+) are on the same day; move one of them$/, (m) => `${stepFr(m[1])} et ${stepFr(m[2])} tombent le même jour ; déplacez l'une des deux`],
   [/^A client can only lapse after the last step$/, () => "Le cycle ne peut s'arrêter qu'après la dernière étape"],
@@ -118,9 +134,9 @@ const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
       return part;
     }).map((x, i) => (i ? x.charAt(0).toLowerCase() + x.slice(1) : x)).join(", ")],
   [/^(.+?) · overdue by (\d+) days · (\$[\d,]+) LTV$/, (m) => `${m[1]} · ${m[2]} jours de retard · ${ltv(m[3])}`],
+  [/^(.+) · (\d+) days since last visit · (\$[\d,]+) LTV$/, (m) => `${m[1]} · ${m[2]} jours depuis la dernière visite · ${ltv(m[3])}`],
   [/^(.+?) · (\$[\d,]+) LTV$/, (m) => `${m[1]} · ${ltv(m[2])}`],
   [/^(.+?) · overdue by (\d+) days$/, (m) => `${m[1]} · ${m[2]} jours de retard`],
-  [/^(.+) · (\d+) days since last visit · (\$[\d,]+) LTV$/, (m) => `${m[1]} · ${m[2]} jours depuis la dernière visite · ${ltv(m[3])}`],
   [/^(\d+) days since last visit, usual gap is (\d+)$/, (m) => `${m[1]} jours depuis la dernière visite, intervalle habituel : ${m[2]}`],
   [/^(\d+) days since last visit$/, (m) => `${m[1]} jours depuis la dernière visite`],
   [/^Loyal patient · (\d+) visits · last visit (\d+) days ago$/, (m) => `Patient fidèle · ${m[1]} visites · dernière visite il y a ${m[2]} jours`],

@@ -74,7 +74,7 @@ def test_with_auto_reply_off_the_draft_waits_in_the_conversation_and_staff_send_
     assert client.get("/api/conversations").json()[0]["state"] == "sent"
 
 
-def test_auto_reply_is_labelled_as_the_ai(db, tenant, make_patient, monkeypatch, sms, client):
+def test_auto_reply_is_labelled_as_the_ai(db, tenant, make_patient, monkeypatch, sms, client, patient_ai):
     _agent(monkeypatch)
     tenant.settings = {"sms_auto_reply": True}
     p = make_patient()
@@ -123,7 +123,7 @@ def _text(db, tenant, patient, body, sid):
     return m
 
 
-def test_open_person_card_blocks_new_drafts_until_staff_resolve_it(db, tenant, make_patient, monkeypatch, sms, client):
+def test_open_person_card_blocks_new_drafts_until_staff_resolve_it(db, tenant, make_patient, monkeypatch, sms, client, patient_ai):
     tasks = []
     monkeypatch.setattr(out_service, "enqueue", lambda queue, path, payload, task_id=None, run_at=None: tasks.append((path, payload)))
     p = make_patient()
@@ -214,3 +214,28 @@ def test_staff_text_respects_consent_quiet_hours_and_length(db, tenant, make_pat
     db.flush()
     assert client.post(f"/api/conversations/{p.id}/send", json={"text": "Hello"}).status_code == 409  # no consent
     assert sms == []
+
+
+def test_without_the_ai_resolve_closes_the_card_for_good(db, tenant, make_patient, monkeypatch, sms, client):
+    """Nobody but staff reads patient texts, so nothing is handed back to the agent, which would open the same card again."""
+    tasks = []
+    monkeypatch.setattr(out_service, "enqueue", lambda queue, path, payload, task_id=None, run_at=None: tasks.append(payload))
+    p = make_patient()
+    m = _text(db, tenant, p, "Hi, how much is a filler session?", "SM-1")
+    thread = client.get(f"/api/conversations/{p.id}").json()
+    assert thread["auto_reply_available"] is False
+    assert [x["context"] for x in thread["pending"]] == ['Patient wrote: "Hi, how much is a filler session?"']
+    waiting = lambda: [r["patient_id"] for r in client.get("/api/conversations?filter=needs_reply").json()]  # noqa: E731
+    assert waiting() == [str(p.id)]
+
+    tasks.clear()
+    r = client.post(f"/api/conversations/{p.id}/resolve").json()
+    assert r["resolved"] == 1 and r["reprocessing"] is False and tasks == [] and m.status == "processed"
+    assert client.get(f"/api/conversations/{p.id}").json()["pending"] == [] and waiting() == []
+
+
+def test_stop_needs_no_reply(db, tenant, make_patient, sms, client):
+    p = make_patient()
+    assert outreach.record_inbound_sms(db, tenant.sms_from_number, p.phone, "STOP", "SM-stop") == "opted_out"
+    assert client.get("/api/conversations?filter=needs_reply").json() == []
+    assert [r["patient_id"] for r in client.get("/api/conversations").json()] == [str(p.id)]

@@ -11,11 +11,10 @@ from pydantic import BaseModel
 
 from app.core.config import get_settings
 from app.core.db import SessionLocal
-from app.modules import actions, ai_agent, outreach
+from app.modules import actions, outreach, templates
 from app.orchestration import run_rules_job, run_sync_job
 
 log = logging.getLogger(__name__)
-AI_MAX_ATTEMPTS = 5  # keep equal to max_attempts of the AI queue in Terraform
 
 
 def internal_auth(x_internal_token: str | None = Header(default=None)) -> None:
@@ -32,11 +31,11 @@ class ActionTask(BaseModel):
 
 
 @router.post("/ai/analyze")
-def ai_analyze(task: ActionTask, x_cloudtasks_taskretrycount: int = Header(default=0)):
-    final = x_cloudtasks_taskretrycount >= AI_MAX_ATTEMPTS - 1
+def ai_analyze(task: ActionTask):
+    """Prepare a card's message from the approved templates. No AI: the path keeps its old name for tasks in the queue."""
     with SessionLocal() as db:
         try:
-            result = ai_agent.analyze_action(db, task.action_id, final_attempt=final)
+            result = templates.write_action(db, task.action_id)
         except LookupError:
             raise HTTPException(404, "action not found") from None  # may not be committed yet: retry
         db.commit()

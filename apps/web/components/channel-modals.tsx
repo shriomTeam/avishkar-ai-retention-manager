@@ -9,7 +9,7 @@ const fail = (e: unknown, fallback: string) => (e instanceof Error ? e.message :
 
 /* ---------------------------------------------------------------- SMS (Twilio) */
 
-type SmsStatus = { auto_reply: boolean; number_releasable: boolean | null; test_number: string | null; mode: "twilio" | "mock"; number: string | null; number_in_account: boolean | null; account: { status: string; type: string } | null; messaging_service: boolean };
+type SmsStatus = { auto_reply: boolean; auto_reply_available: boolean; number_releasable: boolean | null; test_number: string | null; mode: "twilio" | "mock"; number: string | null; number_in_account: boolean | null; account: { status: string; type: string } | null; messaging_service: boolean };
 type Pool = { numbers: { sid: string; number: string; label: string }[] };
 type Found = { numbers: { number: string; locality: string | null; region: string | null }[]; monthly_price: number | null };
 
@@ -48,7 +48,9 @@ export function SmsModal({ owner, onClose, onDone }: { owner: boolean; onClose: 
           )}
           {data.mode === "twilio" && !owner && <p style={{ fontSize: 13, color: "var(--av-text-muted)" }}>{t("Only an owner can change the number.")}</p>}
 
-          <AutoReply on={data.auto_reply} owner={owner} onDone={done} setErr={setErr} />
+          {data.auto_reply_available
+            ? <AutoReply on={data.auto_reply} owner={owner} onDone={done} setErr={setErr} />
+            : <p style={{ fontSize: 13, color: "var(--av-text-muted)" }}>{t("Your team answers patient texts in Conversations. No AI reads them.")}</p>}
 
           {owner && data.number && <TestText key={data.test_number ?? ""} saved={data.test_number} live={data.mode === "twilio"} setErr={setErr} />}
 

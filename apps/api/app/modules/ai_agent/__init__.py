@@ -1,19 +1,29 @@
-"""AI agent module: drafts, sentiment, reply classification and reply drafts with Gemini (Vertex AI)."""
+"""AI agent module: every call to Gemini (Vertex AI). It cannot read patients, and patient data is refused by default."""
 
 from app.modules.ai_agent.service import (
     ReplyAnalysis,
     ReplyDraft,
-    analyze_action,
+    ai_on,
     classify_reply,
     draft_reply,
+    draft_templates,
     keyword_intent,
-    preview_voice,
-    rewrite_action,
+    patient_data_allowed,
     suggest_column_mapping,
     suggest_service_intervals,
     translate_texts,
 )
+from app.modules.ai_agent.template_prompt import (
+    Channel,
+    Language,
+    Purpose,
+    Slot,
+    TemplateDraft,
+    TemplateSpec,
+    Treatment,
+)
 
-__all__ = ["ReplyAnalysis", "ReplyDraft", "analyze_action", "classify_reply", "draft_reply", "keyword_intent",
-           "preview_voice", "rewrite_action", "suggest_column_mapping",
+__all__ = ["Channel", "Language", "Purpose", "ReplyAnalysis", "ReplyDraft", "Slot", "TemplateDraft", "TemplateSpec", "Treatment",
+           "ai_on", "classify_reply", "draft_reply",
+           "draft_templates", "keyword_intent", "patient_data_allowed", "suggest_column_mapping",
            "suggest_service_intervals", "translate_texts"]

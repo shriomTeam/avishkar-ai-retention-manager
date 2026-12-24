@@ -506,3 +506,19 @@ a.nav__item { text-decoration: none; }
 .nurture__channels .chip:disabled:not(.chip--active) { opacity: .4; cursor: not-allowed; }
 .nurture__clamp--open { display: block; -webkit-line-clamp: unset; overflow: visible; }
 .nurture__more { background: none; border: 0; padding: 0; margin-top: 6px; font: inherit; font-size: 12px; font-weight: 600; text-decoration: underline; color: inherit; cursor: pointer; }
+/* Avishkar's template pool (/admin/templates) and cards without a message */
+.note__buttons { flex-wrap: wrap; }
+.note__btn { white-space: nowrap; }
+.note__none { font-style: normal; color: var(--av-text-muted); }
+.tpl__bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.tpl__tools, .tpl__rowbtns { display: flex; gap: 8px; flex-wrap: wrap; }
+.tpl__waiting { font-size: 14px; margin: 0 0 16px; }
+.tpl { min-height: 0; }
+.tpl__body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.tpl__pick { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.tpl__pick .input { margin-top: 0; width: auto; }
+.tpl__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0 12px; }
+.tpl__text { resize: vertical; line-height: 1.5; }
+.tpl__job { margin-bottom: 8px; padding: 14px 18px; font-size: 14px; }
+.tpl__job summary { cursor: pointer; }
+.tpl__prompt { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.5; background: #f6f6f4; padding: 12px 14px; border-radius: 12px; }

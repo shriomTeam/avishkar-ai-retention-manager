@@ -1,0 +1,38 @@
+"""What a patient message may never contain. Used on templates, on staff edits and once more right before sending.
+
+A leaf file: it imports no module, so every module can use it.
+"""
+
+import re
+import unicodedata
+
+# Prescription-only medicines. Advertising them to the public is not allowed in France (ANSM), botulinum toxin included.
+MEDICINES = (
+    "botox", "vistabel", "dysport", "azzalure", "bocouture", "xeomin", "nuceiva", "jeuveau", "letybo", "alluzience",
+    "relfydess", "daxxify", "botulinum", "toxine botulique", "toxine botulinique", "neurotoxin", "neurotoxine",
+    "ozempic", "wegovy", "mounjaro", "zepbound", "saxenda", "semaglutide", "tirzepatide", "liraglutide",
+    "kybella", "belkyra", "isotretinoin", "isotretinoine", "accutane", "roaccutane", "tretinoin", "tretinoine",
+    "hydroquinone",
+)
+
+
+def plain(text: str) -> str:
+    """Lower case, no accents."""
+    return unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()
+
+
+_MEDICINE = re.compile(r"\b(" + "|".join(re.escape(m).replace(r"\ ", r"\s+") for m in MEDICINES) + r")s?\b")
+_SLOT = re.compile(r"\{\s*[A-Za-z_]*\s*\}")
+
+
+def medicine_named(text: str, ignore: str = "") -> str | None:
+    """The first prescription medicine named in the text. `ignore` is the clinic's own name, which may hold one."""
+    t = plain(text)
+    if ignore:
+        t = t.replace(plain(ignore), " ")
+    m = _MEDICINE.search(t)
+    return m.group(1) if m else None
+
+
+def has_unfilled_slot(text: str) -> bool:
+    return bool(_SLOT.search(text or ""))

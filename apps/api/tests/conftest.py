@@ -28,7 +28,29 @@ def engine():
         c.exec_driver_sql("drop schema if exists retention cascade")
         c.exec_driver_sql("create schema retention")
     Base.metadata.create_all(engine)
+    _approve_starters(engine)
     return engine
+
+
+def _approve_starters(engine) -> None:
+    """Cards need approved templates. Every test starts with the starter set, approved."""
+    from sqlalchemy.orm import Session
+
+    from app.modules.templates import MessageTemplate, add_starters
+
+    with Session(engine) as s:
+        add_starters(s, "admin@example.com")
+        for t in s.query(MessageTemplate):
+            t.status = "approved"
+        s.commit()
+
+
+@pytest.fixture
+def patient_ai(monkeypatch):
+    """The reply agent and the on-screen translation read patient text. They are off unless a deployment allows it."""
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "ai_patient_data_allowed", True)
 
 
 @pytest.fixture

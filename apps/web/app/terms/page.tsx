@@ -25,13 +25,13 @@ export default function TermsPage() {
         <ul>
           <li>You have the right to use the patient data you connect, and the data is accurate to the best of your knowledge.</li>
           <li>You have the consent that the law requires before you text or email a patient, including under the TCPA and CAN-SPAM. Avishkar checks the consent your booking system provides, but you remain responsible.</li>
-          <li>You read every message before you approve it, and you read the AI&apos;s suggestions as drafts, not as final advice.</li>
+          <li>You read every message before you approve it, and you treat the suggested texts as drafts, not as final advice.</li>
           <li>You follow the laws that apply to your clinic, including HIPAA where it applies.</li>
         </ul>
       </Section>
 
-      <Section id="ai" title="AI drafts">
-        <p>Messages are written by an AI model and can contain mistakes. Avishkar does not give medical advice and is not a substitute for a clinician. Replies that look medical or sensitive are sent to your team, and your team decides what to do. You are responsible for any message sent from your account, including messages sent when you turn on auto-reply.</p>
+      <Section id="ai" title="Message templates">
+        <p>Suggested messages come from templates, some of them drafted with an AI model and all of them approved by Avishkar. They can still contain mistakes. Avishkar does not give medical advice and is not a substitute for a clinician. Patients&apos; replies are sent to your team, and your team decides what to do. You are responsible for any message sent from your account.</p>
       </Section>
 
       <Section id="use" title="Acceptable use">

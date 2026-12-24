@@ -18,6 +18,7 @@ from app.modules.patients.models import (
     PatientPackage,
     Sale,
     StaffMember,
+    Suppression,
 )
 
 REVENUE_STATUSES = ("closed", "refunded")
@@ -417,3 +418,82 @@ def mark_email_opted_out(db: Session, patient_id: uuid.UUID) -> None:
 def mark_email_opted_in(db: Session, patient_id: uuid.UUID) -> None:
     """The patient chose to get email again (not a sync or an import)."""
     db.execute(update(Patient).where(Patient.id == patient_id).values(email_opt_in=True, email_opted_out_at=None))
+
+
+# ---------- for choosing a message ----------
+
+@dataclass
+class LastServices:
+    """One patient's visits, for counting segments. No name, no contact detail."""
+
+    services: list[tuple[str, str | None]]  # (service, category), newest first
+    last_visit_at: datetime
+    visit_count: int
+    injector: bool  # is a practitioner on record?
+
+
+RECENT_VISITS = 20
+
+
+def recent_services(db: Session, patient_id: uuid.UUID) -> list[tuple[str, str | None, str | None]]:
+    """(service, category, practitioner) of the patient's visits, newest first."""
+    return [tuple(r) for r in db.execute(
+        select(Appointment.service_name, Appointment.service_category, Appointment.provider_name)
+        .where(Appointment.patient_id == patient_id, Appointment.status == "closed")
+        .order_by(Appointment.start_at.desc(), Appointment.external_id).limit(RECENT_VISITS))]
+
+
+def last_services(db: Session, tenant_id: uuid.UUID, before: datetime) -> list[LastServices]:
+    """Every patient of the clinic whose last visit was before `before`, with what they came for."""
+    out: dict[uuid.UUID, LastServices] = {}
+    for p in db.scalars(select(Patient).where(Patient.tenant_id == tenant_id, Patient.last_visit_at < before)):
+        out[p.id] = LastServices([], p.last_visit_at, p.visit_count, bool(p.primary_provider))
+    if out:
+        for pid, service, category in db.execute(
+                select(Appointment.patient_id, Appointment.service_name, Appointment.service_category)
+                .join(Patient, Patient.id == Appointment.patient_id)
+                .where(Appointment.tenant_id == tenant_id, Appointment.status == "closed", Patient.last_visit_at < before)
+                .order_by(Appointment.start_at.desc(), Appointment.external_id)):
+            if pid in out and len(out[pid].services) < RECENT_VISITS:
+                out[pid].services.append((service, category))
+    return list(out.values())
+
+
+# ---------- do not contact ----------
+
+SUPPRESSION_REASONS = ("clinic_flag", "erasure")
+
+
+def _suppressed_now(now: datetime | None = None):
+    now = now or datetime.now(timezone.utc)
+    return (Suppression.lifted_at.is_(None), or_(Suppression.until.is_(None), Suppression.until > now))
+
+
+def suppression(db: Session, patient_id: uuid.UUID, now: datetime | None = None) -> str | None:
+    """Why this patient may not be contacted ("erasure" wins over "clinic_flag"), or None."""
+    reasons = set(db.scalars(select(Suppression.reason).where(Suppression.patient_id == patient_id, *_suppressed_now(now))))
+    return next((r for r in ("erasure", "clinic_flag") if r in reasons), None)
+
+
+def suppressed_patients(db: Session, tenant_id: uuid.UUID, now: datetime | None = None) -> set[uuid.UUID]:
+    return set(db.scalars(select(Suppression.patient_id).where(Suppression.tenant_id == tenant_id, *_suppressed_now(now))))
+
+
+def suppress(db: Session, patient: Patient, reason: str, by: str, until: datetime | None = None) -> Suppression:
+    if reason not in SUPPRESSION_REASONS:
+        raise ValueError("Unknown reason")
+    row = Suppression(tenant_id=patient.tenant_id, patient_id=patient.id, reason=reason, until=until, created_by=by)
+    db.add(row)
+    db.flush()
+    return row
+
+
+def lift_suppression(db: Session, patient: Patient) -> int:
+    """Take the clinic's own flag off. A mark for erasure stays: only the erasure itself ends it."""
+    now = datetime.now(timezone.utc)
+    rows = db.scalars(select(Suppression).where(Suppression.patient_id == patient.id, Suppression.reason == "clinic_flag",
+                                                Suppression.lifted_at.is_(None))).all()
+    for r in rows:
+        r.lifted_at = now
+    db.flush()
+    return len(rows)

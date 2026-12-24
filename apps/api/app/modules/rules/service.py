@@ -66,11 +66,14 @@ def run_rules(db: Session, tenant: Tenant, now: datetime | None = None) -> list[
     by_id = patients.get_patients(db, tenant.id, [f.patient_id for f in features])
     percentiles = spend_percentiles({f.patient_id: f.ltv for f in features})
 
+    flagged = patients.suppressed_patients(db, tenant.id, now)
     positives, scored = [], {}
     for f in features:
         a = assess(f, th)
         patients.apply_assessment(db, f.patient_id, segment=a.segment, score=a.score, level=a.level,
                                   signals=a.signals, predicted_lapse_days=a.predicted_lapse_days)
+        if f.patient_id in flagged:  # labelled like everyone, but never on a list of people to contact
+            continue
         c = _growth_or_upsell(by_id[f.patient_id], f, a, th, f.main_treatment or "Last visit")
         if c:
             positives.append((by_id[f.patient_id], c))

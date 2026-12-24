@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from app.core.db import SessionLocal
 from app.core.events import emit, reported
-from app.modules import actions, nurture, reports, rules
+from app.modules import actions, nurture, reports, rules, templates
 from app.modules.connectors import Connection, active_connections, begin_sync
 from app.modules.sync import detect_csv, ingest_csv, sync_connection
 from app.modules.tenancy import Tenant, list_tenants
@@ -74,8 +74,10 @@ def _rules(tenant_id: uuid.UUID | None) -> int:
             tenant = db.scalar(select(Tenant).where(Tenant.id == tid))
             new_ids = rules.run_rules(db, tenant)
             new_ids += nurture.run_nurture(db, tenant)  # treatment-cycle steps: thank-you, due reminder, follow-up, call
+            again = templates.reopen_waiting(db, tid)  # cards that found no approved template: there may be one now
             db.commit()
         actions.request_analysis(new_ids)  # after commit, so the worker can see the rows
+        actions.request_analysis(again, again=True)
         total += len(new_ids)
     return total
 

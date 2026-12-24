@@ -8,6 +8,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -48,18 +49,21 @@ class Action(Base):
     meta: Mapped[dict] = mapped_column(JSONB, default=dict)
     action_text: Mapped[str] = mapped_column(Text, default="")
 
-    # AI output
+    # What staff review
     draft_subject: Mapped[str | None] = mapped_column(String(200))
     draft_body: Mapped[str | None] = mapped_column(Text)
     call_script: Mapped[str | None] = mapped_column(Text)
-    # Every channel's AI draft, so staff can switch Text / Email / Call without waiting:
-    # {"sms": {"body"}, "email": {"subject", "body"}, "call": {"summary", "script"}}
+    # The finished text for every channel, so staff can switch Text / Email / Call without waiting:
+    # {"sms": {"body", "template_id", "level"}, "email": {"subject", "body", ...}, "call": {"summary", "script"}}
     drafts: Mapped[dict] = mapped_column(JSONB, default=dict)
     # Channels staff ticked on the card, e.g. ["sms", "email", "call"]. Empty = just `channel`.
     channels: Mapped[list] = mapped_column(JSONB, default=list)
     sentiment: Mapped[str | None] = mapped_column(String(16))
     ai_model: Mapped[str | None] = mapped_column(String(64))
     ai_fallback: Mapped[bool] = mapped_column(Boolean, default=False)
+    # The approved template behind the text on the card, and how specific it was (1 exact segment ... 5 universal)
+    template_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
+    template_level: Mapped[int | None] = mapped_column(SmallInteger)
 
     # Human review
     edited: Mapped[bool] = mapped_column(Boolean, default=False)

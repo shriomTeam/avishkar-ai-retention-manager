@@ -11,7 +11,7 @@ type Msg = { id: string; direction: "in" | "out"; channel: string; subject: stri
 type Pending = { id: string; kind: string; channel: string; context: string; draft: string; can_send: boolean };
 type Thread = {
   patient: { id: string; name: string; phone: string | null; email: string | null; sms_opt_in: boolean; sms_opted_out: boolean };
-  auto_reply: boolean; waiting: number; messages: Msg[]; pending: Pending[];
+  auto_reply: boolean; auto_reply_available: boolean; waiting: number; messages: Msg[]; pending: Pending[];
 };
 type Filter = "all" | "needs_reply";
 
@@ -49,7 +49,7 @@ export default function ConversationsPage() {
     <section className="page page--active">
       <Crumb items={[t("Workspace"), t("Conversations"), t("Messages")]} />
       <h1 className="h1">{t("Messages")}</h1>
-      <div className="sub">{t("Every text between your clinic, the AI agent and your patients. When auto-reply is off, the agent writes a draft and you approve it here.")}</div>
+      <div className="sub">{t("Every text between your clinic and your patients. Your team answers here.")}</div>
 
       <div className="chips">
         {([["all", t("All conversations")], ["needs_reply", t("Needs a reply")]] as [Filter, string][]).map(([k, l]) => (
@@ -106,7 +106,7 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
             {!viaEmail && patient.sms_opted_out ? ` · ${t("Opted out of texts")}` : ""}
           </div>
         </div>
-        <span className={`conv__auto conv__auto--${data.auto_reply ? "on" : "off"}`}>{data.auto_reply ? t("Auto-reply on") : t("Auto-reply off")}</span>
+        {data.auto_reply && <span className="conv__auto conv__auto--on">{t("Auto-reply on")}</span>}
       </div>
 
       <div className="conv__msgs">
@@ -119,7 +119,7 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
             </div>
           </div>
         ))}
-        {data.pending.map((d) => <Draft key={d.id} d={d} patientId={id} waiting={data.waiting} autoReply={data.auto_reply} onDone={refresh} />)}
+        {data.pending.map((d) => <Draft key={d.id} d={d} patientId={id} waiting={data.waiting} autoReply={data.auto_reply} agent={data.auto_reply_available} onDone={refresh} />)}
         <div ref={end} />
       </div>
       {data.auto_reply && !data.pending.some((d) => !d.can_send) ? (
@@ -135,7 +135,7 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
   );
 }
 
-function Draft({ d, patientId, waiting, autoReply, onDone }: { d: Pending; patientId: string; waiting: number; autoReply: boolean; onDone: () => void }) {
+function Draft({ d, patientId, waiting, autoReply, agent, onDone }: { d: Pending; patientId: string; waiting: number; autoReply: boolean; agent: boolean; onDone: () => void }) {
   const { t, tn, show } = useT();
   const [text, setText] = useState(d.draft);
   const [busy, setBusy] = useState(false);
@@ -153,13 +153,14 @@ function Draft({ d, patientId, waiting, autoReply, onDone }: { d: Pending; patie
         <div className="draft__title"><i className="ti ti-user-exclamation" /> {t("This message needs a person")}</div>
         <div className="draft__text">{show(d.draft || d.context)}</div>
         <div className="draft__help">
-          {t("Answer the patient yourself (call or text). Then click Resolve so the agent can answer the next messages.")}
-          {waiting > 0 && <> <strong>{tn(waiting, "{n} text is waiting.", "{n} texts are waiting.")}</strong> {t("The agent will write one reply to the newest text, using the whole thread.")}</>}
+          {agent ? t("Answer the patient yourself (call or text). Then click Resolve so the agent can answer the next messages.")
+            : t("Answer with a text below, or call the patient and then click Resolve.")}
+          {agent && waiting > 0 && <> <strong>{tn(waiting, "{n} text is waiting.", "{n} texts are waiting.")}</strong> {t("The agent will write one reply to the newest text, using the whole thread.")}</>}
         </div>
         {err && <div className="form-error" role="alert">{err}</div>}
         <div className="draft__actions">
           <button className="table__btn" disabled={busy}
-            onClick={() => run(() => post(`/conversations/${patientId}/resolve`), waiting > 0 ? t("Resolved. The agent is writing a reply to the newest text.") : t("Resolved. The agent will answer the next message."))}>
+            onClick={() => run(() => post(`/conversations/${patientId}/resolve`), !agent ? t("Resolved") : waiting > 0 ? t("Resolved. The agent is writing a reply to the newest text.") : t("Resolved. The agent will answer the next message."))}>
             {t("Resolve")}</button>
           <Link href="/" className="table__btn table__btn--ghost" style={{ textDecoration: "none", display: "inline-block" }}>{t("Open Today")}</Link>
         </div>
@@ -206,7 +207,7 @@ function Composer({ patientId, name, blocked, humanNeeded, onSent }: { patientId
         <button type="submit" className="table__btn" disabled={blocked || busy || !text.trim()}>{busy ? t("Sending…") : t("Send")}</button>
       </div>
       {err && <div className="form-error" role="alert">{err}</div>}
-      <div className="draft__help">{t("Goes out now as a text. Sending your own text closes any AI draft or “needs a person” card for this patient. Texts go out only between 9:00 and 21:00 clinic time.")}</div>
+      <div className="draft__help">{t("Goes out now as a text. Sending your own text closes any open reply card for this patient. Texts go out only between 9:00 and 21:00 clinic time.")}</div>
     </form>
   );
 }

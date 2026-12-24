@@ -1,4 +1,4 @@
-"""Text / Email / Call picker on Today cards: every channel has an AI draft, consent decides what is offered."""
+"""Text / Email / Call picker on Today cards: every channel has its message ready, consent decides what is offered."""
 
 import pytest
 from fastapi.testclient import TestClient
@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from app.core.db import get_db
 from app.core.security import Principal, current_principal, require_owner
 from app.main import create_app
-from app.modules import actions, ai_agent
+from app.modules import actions, templates
 
 
 @pytest.fixture
@@ -24,7 +24,7 @@ def client(db, tenant):
 
 def _drafted(db, patient, channel="sms"):
     a = actions.create_action(db, patient, "outreach", priority=85, score=85, context="Away 200 days", channel=channel)
-    ai_agent.analyze_action(db, a.id, final_attempt=True)  # AI is off in tests: template drafts
+    templates.write_action(db, a.id)
     return a
 
 
@@ -63,7 +63,7 @@ def test_api_switch_and_rewrite(client, db, make_patient):
     assert card["channel"] == "email" and card["subject"]
     assert [c["key"] for c in card["channels"]] == ["sms", "email", "call"]
     r = client.post(f"/api/actions/{a.id}/rewrite")
-    assert r.status_code == 200 and r.json()["channel"] == "email" and r.json()["rewrite"] == "fallback"
+    assert r.status_code == 200 and r.json()["channel"] == "email" and r.json()["rewrite"] == "no_other"  # no visit and no booking link: only one template fits
     assert client.post(f"/api/actions/{a.id}/channel", json={"channel": "fax"}).status_code == 422
 
 

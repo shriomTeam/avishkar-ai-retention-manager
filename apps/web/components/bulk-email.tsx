@@ -53,6 +53,7 @@ export function CampaignWizard({ onClose, onDone }: { onClose: () => void; onDon
   const reasonLabel = (r: string) => ({
     unsubscribed: t("Unsubscribed"), no_consent: t("Has not opted in to marketing messages"), no_email: t("No valid email address"), no_phone: t("No phone number"),
     skipped: t("Skipped by your team"), future_booking: t("Already has an upcoming booking"), contacted_recently: t("Contacted in the last 7 days"),
+    do_not_contact: t("Marked as do not contact"),
   } as Record<string, string>)[r] ?? r;
 
   const isOn = (id: string) => (all ? !off.has(id) : ids.has(id));
