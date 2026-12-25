@@ -30,6 +30,7 @@ class Patient(Base):
     sms_opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     email_opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # unsubscribed: no sync may undo it
     source_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    gender: Mapped[str | None] = mapped_column(String(1))  # f | m, only when the clinic's file says so. Never sent to the AI
 
     # Derived by sync (recompute_stats)
     visit_count: Mapped[int] = mapped_column(Integer, default=0)

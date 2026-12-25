@@ -1,8 +1,10 @@
 "use client";
+import Link from "next/link";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { post, useApi, money } from "@/lib/api";
 import { useToast } from "@/components/toast";
 import { Chips, Crumb, Empty, ErrorState, Loading, Modal } from "@/components/ui";
+import { HowMade, type Made } from "@/components/how-made";
 import { T, locale, useT } from "@/lib/i18n";
 
 type Card = {
@@ -15,7 +17,7 @@ type Card = {
   booked_at: string | null; skip_reason: string | null; call_outcome: string | null;
   channels: { key: "sms" | "email" | "call"; label: string; available: boolean; reason: string | null }[];
   selected: string[];
-  previews: { channel: "sms" | "email" | "call"; label: string; text: string; subject?: string | null; script?: string | null }[];
+  previews: { channel: "sms" | "email" | "call"; label: string; text: string; subject?: string | null; script?: string | null; made?: Made | null }[];
 };
 type Today = {
   heading: string; sub: string; counts: { today: number; contacted: number; booked: number; skipped: number };
@@ -239,7 +241,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
   const canPick = open && c.channels.length > 0;
   const variant = c.variant !== "standard" ? ` note--${c.variant}` : "";
 
-  const nothingYet = c.status === "pending_ai" ? t("Preparing the message…") : t("No approved message fits this patient yet. Write your own, or call them.");
+  const nothingYet = c.status === "pending_ai" ? t("Preparing the message…") : <>{t("No approved message fits this patient yet. Write your own, or call them.")} <Link href="/templates">{t("Set up messages")}</Link></>;
 
   const act = async (fn: () => Promise<unknown>, ok: string) => { setBusy(true); await run(fn, ok); setBusy(false); };
   const sendLabel = messages.length
@@ -354,7 +356,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
                     )}
                     {(showScript || messages.length === 0) && pv.script &&
                       <div className="note__script" style={{ marginTop: 8 }}><span className="note__preview-label">{t("Script:")}</span> {mt(pv.script)}</div>}</>
-                : pv.text ? <Clamp>&ldquo;{mt(pv.text)}&rdquo;</Clamp> : <span className="note__none">{nothingYet}</span>}
+                : pv.text ? <><Clamp>&ldquo;{mt(pv.text)}&rdquo;</Clamp><HowMade made={pv.made} /></> : <span className="note__none">{nothingYet}</span>}
             </div>
           ))}
         </div>

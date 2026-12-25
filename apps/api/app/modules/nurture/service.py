@@ -198,7 +198,7 @@ def preview_file(db: Session, tenant: Tenant, data: bytes, filename: str, sheet:
     mapping, source = table.mapping, "rules"
     saved = _saved_mapping(db, tenant.id, signature)
     if saved:
-        mapping, source = importer.clean_mapping(saved, table.headers), "saved"
+        mapping, source = importer.clean_mapping({**{k: h for k, h in table.mapping.items() if k not in saved}, **saved}, table.headers), "saved"
     elif use_ai:
         columns = importer.column_profile(table)
         ai = ai_agent.suggest_column_mapping(importer.FIELDS, columns, table.mapping) if columns else None
@@ -220,6 +220,7 @@ class _Client:
     last: str = ""
     email: str = ""
     phone: str = ""
+    gender: str | None = None
     sms: bool | None = None
     email_ok: bool | None = None
 
@@ -269,6 +270,7 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
         c.last = c.last or last
         c.email = c.email or email
         c.phone = c.phone or phone
+        c.gender = c.gender or patients.normalize_gender(get(row, "gender"))
         for attr, field in (("sms", "sms_opt_in"), ("email_ok", "email_opt_in")):
             v = importer.parse_bool(get(row, field)) if mapping.get(field) else None
             if v is not None:
@@ -297,7 +299,7 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
         mail = c.email_ok if c.email_ok is not None else (consent or bool(existing and existing.email_opt_in))
         norm.apply_one(CanonicalEvent.upsert(GuestDTO(
             external_id=c.key, first_name=c.first[:100], last_name=c.last[:100], email=c.email or None,
-            phone=c.phone or None, sms_opt_in=sms, email_opt_in=mail)))
+            phone=c.phone or None, sms_opt_in=sms, email_opt_in=mail, gender=c.gender)))
     for v in visits:
         norm.apply_one(CanonicalEvent.upsert(v))
     patients.recompute_stats(db, tenant.id, now=now, patient_ids=norm.touched)
@@ -754,6 +756,7 @@ def overview(db: Session, tenant: Tenant, stage: str | None = None, now: datetim
                               "status": a.status if a else ("skipped" if s.get("skipped") else "unknown"),
                               "channel": a.channel if a else None,
                               "draft": (a.draft_body if a else None), "subject": (a.draft_subject if a else None),
+                              "made": (actions.how_made(a, a.channel) if a else None),
                               "script": (a.call_script if a else None),
                               "outcome": (a.call_outcome if a else None), "attempts": (a.attempts if a else 0),
                               "note": ((a.meta or {}).get("call_note") if a else None)})

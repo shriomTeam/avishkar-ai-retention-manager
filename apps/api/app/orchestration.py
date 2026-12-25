@@ -105,7 +105,7 @@ def import_client_file(db, tenant: Tenant, provider: str, entity: str, data: byt
                                   consent=consent, user_email=user_email)
         s = out["stats"]
         result = {"stats": {"clients": s["clients"], "appointments": s["visits"], "skipped": s["skipped"]},
-                  "skipped": out["skipped"], "read_by": "matching",
+                  "skipped": out["skipped"], "read_by": "matching", "ai_helped": matched["mapping_source"] == "ai",
                   "nurture": {"services": s["services"], "new_services": s["new_services"], "journeys": s["journeys"]}}
     result["new_action_ids"] = rules.run_rules(db, tenant)  # labels everyone and fills the empty places on Today
     steps = nurture.run_nurture(db, tenant)  # today's Nurture steps too, as the morning job and "Find who" do

@@ -21,6 +21,7 @@ from app.modules import actions, ai_agent, brand, nurture, outreach, patients, t
 from app.modules.actions.service import KIND_LABELS
 from app.modules.ai_agent import TemplateSpec
 from app.modules.ai_agent import service as ai_service
+from app.modules.templates import segments
 from app.modules.templates import service as pool
 from app.modules.tenancy import merge_settings
 from app.modules.translation import translate_for_display
@@ -29,6 +30,11 @@ from app.orchestration import import_client_file
 APP = Path(__file__).resolve().parents[1] / "app"
 NOW = datetime.now(timezone.utc)
 SECRET = {"first_name": "Zephyrine", "last_name": "Quillfeather", "email": "zq.private@example.org", "phone": "+33698765432"}
+
+
+def ask_ai(db, tenant, **kw):
+    """Prepare a request and send it, as the page does in two steps."""
+    return pool.run_job(db, tenant.id, pool.prepare_job(db, tenant.id, **kw).id)
 
 
 @pytest.fixture
@@ -118,13 +124,31 @@ def test_only_a_spec_can_be_sent(ai_spy):
 
 
 def test_asking_for_templates_sends_the_category_and_nothing_else(db, tenant, someone, ai_spy):
-    job = pool.generate(db, purpose="reactivation", channel="sms", language="en", level=1, key="antiwrinkle|6-9m|t1|injector", by="a@x.com")
+    job = ask_ai(db, tenant, purpose="reactivation", channel="sms", language="en", level=1, key="antiwrinkle|6-9m|t1|injector", by="a@x.com")
     assert job.status == "failed" and len(ai_spy) == 1  # the provider is down in this test: no draft, no crash
     sent = json.loads(ai_spy[0].split("\n")[-1])
     assert sent == job.prompt  # what we keep is exactly what was sent
     assert sent["category"] == "injectables" and sent["treatment"] is None and sent["sensitive"] is True
     _nothing_private(ai_spy, tenant)
     assert "antiwrinkle" not in ai_spy[0] and "otox" not in json.dumps(sent)
+
+
+def test_the_clinics_own_names_and_patient_groups_stay_with_us(db, tenant, someone, ai_spy):
+    """Criteria may name a service or a practitioner. The AI gets our fixed kind of treatment and nothing about the rest."""
+    someone.gender = "f"
+    patients.upsert_appointment(db, tenant.id, "test", "v2", patient_id=someone.id, service_name="Soin Zephyrine Glow", service_category="Visage Deluxe",
+                                provider_name="Dr Ravenscroft", start_at=NOW - timedelta(days=100), status="closed", price=777)
+    level, key = segments.segment(service=segments.own_id("Soin Zephyrine Glow"), staff=segments.own_id("Dr Ravenscroft"), gender="f", spend=777, missed=True, when="weekend")
+    ask_ai(db, tenant, purpose="reactivation", channel="sms", language="en", level=level, key=key, by="a@x.com")
+    sent = json.loads(ai_spy[0].split("\n")[-1])
+    assert (sent["treatment"], sent["category"], sent["missed_last_visit"]) == ("facial", "skin", True) and "injector_name" in sent["slots"]
+    _nothing_private(ai_spy, tenant, "Glow", "Deluxe", segments.own_id("Dr Ravenscroft"), segments.own_id("Soin Zephyrine Glow"))
+    assert "777" not in ai_spy[0] and "gender" not in ai_spy[0] and "weekend" not in ai_spy[0] and "service_name" not in ai_spy[0]
+    # A sensitive service: not even our own word for it.
+    level, key = segments.segment(service=segments.own_id("Botox for Zephyrine (allergic to lidocaine)"))
+    ask_ai(db, tenant, purpose="reactivation", channel="sms", language="en", level=level, key=key, by="a@x.com")
+    sent = json.loads(ai_spy[1].split("\n")[-1])
+    assert sent["treatment"] is None and sent["sensitive"] is True and "treatment_name" not in sent["slots"]
 
 
 # ---------- whole flows, with the AI on ----------

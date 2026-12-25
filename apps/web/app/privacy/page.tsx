@@ -17,7 +17,7 @@ export default function PrivacyPage() {
         <p><strong>Clinic staff.</strong> Your name and email address from your Google account when you sign in. We record the actions you take in the app (for example approving or skipping a message) in an audit log.</p>
         <p><strong>Patients.</strong> The clinic connects its booking system. From it we read:</p>
         <ul>
-          <li>name, mobile number and email address;</li>
+          <li>name, mobile number and email address, and gender when the clinic&apos;s file has it;</li>
           <li>whether the patient agreed to be contacted;</li>
           <li>visit, treatment, package and purchase history.</li>
         </ul>
@@ -37,8 +37,8 @@ export default function PrivacyPage() {
       </Section>
 
       <Section id="ai" title="How the AI uses data">
-        <p>Avishkar uses an AI model (Gemini on Google Cloud Vertex AI), and does not send it patient data. The AI helps us write reusable message templates for a category, for example skin care six months after a visit. It also reads the column names of a file that a clinic imports, and the names of the clinic&apos;s services. It does not receive patient names, contact details, visits, notes or text messages.</p>
-        <p>Avishkar reads and approves every template before it is used. Our own software chooses a template for a patient and fills in the details, and clinic staff review each message before it is sent. Clinic staff answer patients&apos; replies. The words STOP and similar opt-out words are handled by fixed rules.</p>
+        <p>Avishkar uses an AI model (Gemini on Google Cloud Vertex AI), and does not send it patient data. The AI helps clinics write reusable message templates for a category, for example skin care six months after a visit. It also reads the column names of a file that a clinic imports, and the names of the clinic&apos;s services. It does not receive patient names, contact details, visits, notes or text messages.</p>
+        <p>The clinic approves every template before it is used. Our own software chooses a template for a patient and fills in the details, and clinic staff review each message before it is sent. Clinic staff answer patients&apos; replies. The words STOP and similar opt-out words are handled by fixed rules.</p>
       </Section>
 
       <Section id="share" title="Who else processes data">

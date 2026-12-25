@@ -70,6 +70,7 @@ class Normalizer:
             self.db, self.tenant_id, self.source, g.external_id,
             first_name=g.first_name, last_name=g.last_name, email=g.email,
             phone=patients.normalize_phone(g.phone), sms_opt_in=g.sms_opt_in, email_opt_in=g.email_opt_in,
+            **({"gender": g.gender} if g.gender else {}),  # a file without it must not wipe what we know
         )
         self._patients[g.external_id] = p
         self.touched.add(p.id)
@@ -97,6 +98,8 @@ class Normalizer:
 
     def _appointment(self, a: AppointmentDTO):
         p = self.patient_for(a.guest_external_id, a.guest)
+        if a.guest and a.guest.gender:  # the client may be known from an earlier file that did not say
+            p.gender = a.guest.gender
         patients.upsert_appointment(
             self.db, self.tenant_id, self.source, a.external_id, patient_id=p.id,
             service_name=a.service_name, service_category=a.service_category, provider_name=a.provider_name,

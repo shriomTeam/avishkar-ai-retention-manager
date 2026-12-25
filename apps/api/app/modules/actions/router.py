@@ -108,9 +108,10 @@ def _previews(a: Action) -> list[dict]:
         if ch == a.channel:  # the main channel may hold staff edits
             d = {"body": a.draft_body, "subject": a.draft_subject, "summary": a.draft_body, "script": a.call_script}
         if ch == "sms":
-            out.append({"channel": ch, "label": "Text", "text": d.get("body") or ""})
+            out.append({"channel": ch, "label": "Text", "text": d.get("body") or "", "made": service.how_made(a, ch)})
         elif ch == "email":
-            out.append({"channel": ch, "label": "Email", "subject": d.get("subject"), "text": d.get("body") or ""})
+            out.append({"channel": ch, "label": "Email", "subject": d.get("subject"), "text": d.get("body") or "",
+                        "made": service.how_made(a, ch)})
         else:
             out.append({"channel": ch, "label": "Call", "text": d.get("summary") or a.context, "script": d.get("script")})
     return out

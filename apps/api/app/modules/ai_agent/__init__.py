@@ -14,16 +14,21 @@ from app.modules.ai_agent.service import (
     translate_texts,
 )
 from app.modules.ai_agent.template_prompt import (
+    TEMPLATE_SYSTEM,
+    Category,
     Channel,
     Language,
+    LapseWindow,
     Purpose,
     Slot,
     TemplateDraft,
     TemplateSpec,
     Treatment,
+    VisitTier,
 )
 
-__all__ = ["Channel", "Language", "Purpose", "ReplyAnalysis", "ReplyDraft", "Slot", "TemplateDraft", "TemplateSpec", "Treatment",
+__all__ = ["TEMPLATE_SYSTEM", "Category", "Channel", "Language", "LapseWindow", "Purpose", "ReplyAnalysis", "ReplyDraft", "Slot",
+           "TemplateDraft", "TemplateSpec", "Treatment", "VisitTier",
            "ai_on", "classify_reply", "draft_reply",
            "draft_templates", "keyword_intent", "patient_data_allowed", "suggest_column_mapping",
            "suggest_service_intervals", "translate_texts"]

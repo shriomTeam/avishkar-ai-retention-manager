@@ -34,6 +34,7 @@ class TemplateSpec(BaseModel):
     lapse_window: LapseWindow | None = None
     visit_tier: VisitTier | None = None
     injector_on_record: bool = False
+    missed_last_visit: bool = False
     slots: tuple[Slot, ...] = Field(min_length=1, max_length=7)
     max_characters: int = Field(ge=80, le=1500)
     count: int = Field(ge=1, le=3)
@@ -75,4 +76,6 @@ Rules:
   (sessions left on a package that will expire).
 - lapse_window is the time since the last visit; visit_tier is t1 (one visit), t2 (two to four) or t3 (five or more). Let them
   shape the tone. Do not state them.
+- missed_last_visit: they did not come to their last appointment. Be warm and make it easy to come back. Never blame, and do not
+  say that they missed it.
 - Write "count" drafts that differ in angle and wording, not only in a few words."""

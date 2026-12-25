@@ -20,6 +20,6 @@ from app.modules.patients.models import (  # noqa: F401
 )
 from app.modules.reports.models import Outcome  # noqa: F401
 from app.modules.sync.models import IngestEvent  # noqa: F401
-from app.modules.templates.models import MessageTemplate, TemplateJob  # noqa: F401
+from app.modules.templates.models import MessageTemplate, TemplateCriteria, TemplateJob  # noqa: F401
 from app.modules.tenancy.models import Tenant, User  # noqa: F401
 from app.modules.translation.models import Translation  # noqa: F401

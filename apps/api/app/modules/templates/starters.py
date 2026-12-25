@@ -1,6 +1,6 @@
 """First templates for the universal level (L5), so every clinic has something to send while the pool grows.
 
-They are ordinary templates: they go through the automatic checks and wait for Avishkar's approval like any other.
+They are ordinary templates: they go through the automatic checks and wait for the clinic's approval like any other.
 Greetings match what `service._finish` swaps for the clinic's own greeting word.
 """
 

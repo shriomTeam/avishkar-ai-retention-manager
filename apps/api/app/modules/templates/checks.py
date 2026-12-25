@@ -1,4 +1,4 @@
-"""Automatic checks on every template, before a person at Avishkar sees it and again when they approve it."""
+"""Automatic checks on every template, before the clinic sees it and again when they approve it."""
 
 import re
 from difflib import SequenceMatcher
@@ -7,7 +7,7 @@ from typing import get_args
 from app.core.message_rules import medicine_named, plain
 from app.modules.ai_agent import Slot
 
-SLOTS = get_args(Slot)
+SLOTS = (*get_args(Slot), "service_name")  # the last one only in messages written by hand: the AI is not offered it
 LIMITS = {"sms": 260, "email": 1500}  # characters, slots included; the system adds the opt-out line to a text
 SUBJECT_LIMIT = 80
 NEAR_DUPLICATE = 0.92
@@ -40,7 +40,7 @@ def problems(*, subject: str | None, body: str, channel: str, language: str, oth
     if not body:
         return ["The message is empty"]
     if unknown:
-        out.append(f"Unknown slot: {', '.join(unknown)}")
+        out.append(f"Unknown detail: {', '.join(unknown)}")
     if "{" in bare or "}" in bare:
         out.append("A curly brace is not closed")
     if "first_name" not in slots_in(body):
@@ -74,5 +74,5 @@ def problems(*, subject: str | None, body: str, channel: str, language: str, oth
     if hits[language] <= hits["en" if language == "fr" else "fr"]:
         out.append("Does not look like " + ("French" if language == "fr" else "English"))
     if any(SequenceMatcher(None, plain(body), plain(o)).ratio() >= NEAR_DUPLICATE for o in others):
-        out.append("Almost the same as another template of this segment")
+        out.append("Almost the same as another message for these patients")
     return out

@@ -6,9 +6,10 @@ import { useMe } from "@/components/me";
 import { useToast } from "@/components/toast";
 import { Crumb, Empty, ErrorState, Loading, Metric, Modal } from "@/components/ui";
 import { ClientFileModal } from "@/components/client-file-upload";
+import { HowMade, type Made } from "@/components/how-made";
 import { locale, T, useT } from "@/lib/i18n";
 
-type Step = { step: string; name: string; at: string; action_id: string | null; status: string; channel: string | null; draft: string | null; subject: string | null; script?: string | null; outcome?: string | null; attempts?: number; note?: string | null };
+type Step = { step: string; name: string; at: string; action_id: string | null; status: string; channel: string | null; draft: string | null; subject: string | null; script?: string | null; outcome?: string | null; attempts?: number; note?: string | null; made?: Made | null };
 type Row = {
   id: string; patient_id: string; name: string; contact: { sms: boolean; email: boolean; phone: boolean };
   family: string; service: string; last_visit: string; interval_days: number; due_on: string; days_until_due: number;
@@ -267,11 +268,12 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
                     onChange={(e) => setEditing({ id: r.id, text: e.target.value })} aria-label={t("Edit message")} />
                 ) : (
                   <>
-                    <div className={`nurture__clamp${open.has(r.id) ? " nurture__clamp--open" : ""}`}>{text ? (isCall ? mt(text) : <>&ldquo;{mt(text)}&rdquo;</>) : pending.status === "pending_ai" ? t("Preparing the message…") : t("No approved message fits yet. Write your own, or skip.")}</div>
+                    <div className={`nurture__clamp${open.has(r.id) ? " nurture__clamp--open" : ""}`}>{text ? (isCall ? mt(text) : <>&ldquo;{mt(text)}&rdquo;</>) : pending.status === "pending_ai" ? t("Preparing the message…") : <span className="note__none">{t("No approved message fits yet. Write your own, or skip.")} <Link href="/templates">{t("Set up messages")}</Link></span>}</div>
                     {text && text.length > 140 && (  // about four lines on a card
                       <button type="button" className="nurture__more" aria-expanded={open.has(r.id)} onClick={() => toggleOpen(r.id)}>
                         {open.has(r.id) ? t("Show less") : t("Show more")}</button>
                     )}
+                    {text && !isCall && <HowMade made={pending.made} />}
                   </>
                 )}
                 {isCall && (pending.attempts ?? 0) > 0 && <div className="nurture__callnote">{tn(pending.attempts ?? 0, "Called once, no answer", "Called {n} times, no answer")}</div>}
@@ -367,7 +369,7 @@ function Services({ owner, onChange }: { owner: boolean; onChange: () => void })
   return (
     <>
       <div className="nurture__bar">
-        <div className="sub" style={{ margin: 0 }}>{t("How many days until a client should come back after each service. Services in the same group share one reminder. Add-ons never get a reminder of their own.")}</div>
+        <div className="sub" style={{ margin: 0 }}>{t("How many days until a client should come back after each service. Services in the same group share one reminder. Add-ons never get a reminder of their own.")} {t("When the AI suggests the days, it gets the service names and categories only, never anything about a client.")}</div>
         {owner && <button className="table__btn table__btn--ghost" disabled={busy} onClick={again}><i className="ti ti-sparkles" /> {busy ? t("Asking the AI…") : t("Ask the AI again")}</button>}
       </div>
       <div className="table-wrap">

@@ -31,7 +31,7 @@ export default function TermsPage() {
       </Section>
 
       <Section id="ai" title="Message templates">
-        <p>Suggested messages come from templates, some of them drafted with an AI model and all of them approved by Avishkar. They can still contain mistakes. Avishkar does not give medical advice and is not a substitute for a clinician. Patients&apos; replies are sent to your team, and your team decides what to do. You are responsible for any message sent from your account.</p>
+        <p>Suggested messages come from templates, some of them drafted with an AI model and all of them approved by your clinic before they are used. They can still contain mistakes. Avishkar does not give medical advice and is not a substitute for a clinician. Patients&apos; replies are sent to your team, and your team decides what to do. You are responsible for any message sent from your account.</p>
       </Section>
 
       <Section id="use" title="Acceptable use">

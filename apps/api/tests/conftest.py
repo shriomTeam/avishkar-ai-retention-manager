@@ -28,21 +28,18 @@ def engine():
         c.exec_driver_sql("drop schema if exists retention cascade")
         c.exec_driver_sql("create schema retention")
     Base.metadata.create_all(engine)
-    _approve_starters(engine)
     return engine
 
 
-def _approve_starters(engine) -> None:
-    """Cards need approved templates. Every test starts with the starter set, approved."""
-    from sqlalchemy.orm import Session
-
+def approve_starters(db, tenant) -> None:
+    """Cards need approved messages. The test clinic starts with the starter set in both languages, approved."""
     from app.modules.templates import MessageTemplate, add_starters
 
-    with Session(engine) as s:
-        add_starters(s, "admin@example.com")
-        for t in s.query(MessageTemplate):
-            t.status = "approved"
-        s.commit()
+    for language in ("en", "fr"):
+        add_starters(db, tenant.id, language, "owner@example.com")
+    for t in db.query(MessageTemplate).filter_by(tenant_id=tenant.id):
+        t.status = "approved"
+    db.flush()
 
 
 @pytest.fixture
@@ -75,6 +72,7 @@ def tenant(db):
     t.timezone = "America/Phoenix"
     t.sms_from_number = f"+1602555{uuid.uuid4().int % 10000:04d}"
     db.flush()
+    approve_starters(db, t)
     return t
 
 

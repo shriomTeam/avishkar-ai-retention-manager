@@ -84,7 +84,7 @@ export default function BrandVoicePage() {
     <div className="bv">
       <SectionHead
         title={t("Brand voice")}
-        sub={tx("Your greeting and email sign-off go on every message {clinic} sends. The texts themselves come from templates approved by Avishkar, so the other parts are saved but do <em>not</em> change them today.", { em: (s) => <em>{s}</em> }, { clinic })}
+        sub={tx("Your greeting and email sign-off go on every message {clinic} sends. The texts themselves come from the message templates your clinic approved, so the other parts are saved but do <em>not</em> change them today.", { em: (s) => <em>{s}</em> }, { clinic })}
         actions={data.version > 0
           ? <span className="bv-version" title={data.updated_by}><i className="ti ti-history" aria-hidden="true" /> {t("Version {n}", { n: data.version })} · {ago(data.updated_at)}</span>
           : <span className="bv-version bv-version--new"><i className="ti ti-sparkles" aria-hidden="true" /> {t("Not set up yet")}</span>}
@@ -437,7 +437,7 @@ function PreviewPanel({ voice, canRun, clinic }: { voice: Voice; canRun: boolean
         </button>
       )}
       {out && (
-        <p className="bv-hint bv-hint--block">{t("A sample with your greeting and sign-off. Real messages come from templates approved by Avishkar.")}</p>
+        <p className="bv-hint bv-hint--block">{t("A sample with your greeting and sign-off. Real messages come from the message templates your clinic approved.")}</p>
       )}
     </div>
   );

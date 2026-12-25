@@ -134,6 +134,14 @@ def has_draft(action: Action, channel: str) -> bool:
     return channel not in MESSAGE_CHANNELS or action.source not in TEMPLATE_SOURCES or bool(d.get("template_id"))
 
 
+def how_made(action: Action, channel: str) -> dict | None:
+    """Where the text on a card comes from: the criteria that matched, who wrote the wording, and the details our code put
+    in. None for texts that are not from a template. Never the template itself: clinics do not see the pool."""
+    if channel == action.channel and action.edited:
+        return {"edited": True}
+    return ((action.drafts or {}).get(channel) or {}).get("made")
+
+
 def _set_template(action: Action, draft: dict | None) -> None:
     ref = (draft or {}).get("template_id")
     action.template_id, action.template_level = (uuid.UUID(ref), draft.get("level")) if ref else (None, None)

@@ -1,5 +1,6 @@
 """The template pool: segments, the ladder, checks, versions, choosing a template, and the last check before sending."""
 
+import itertools
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -8,7 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.core.db import get_db
-from app.core.security import Principal, current_admin, current_principal, require_owner
+from app.core.security import Principal, current_principal, require_owner
 from app.main import create_app
 from app.modules import actions, brand, nurture, outreach, patients, rules, templates
 from app.modules.ai_agent import TemplateDraft, TemplateSpec
@@ -18,6 +19,17 @@ from app.modules.templates.starters import STARTERS
 from app.modules.tenancy import merge_settings
 
 NOW = datetime(2026, 11, 28, 19, 0, tzinfo=timezone.utc)  # 12:00 in Phoenix: not quiet hours
+
+
+def ask_ai(db, **kw):
+    """Prepare a request and send it, as the page does in two steps."""
+    return pool.run_job(db, db.info["clinic"], pool.prepare_job(db, db.info["clinic"], **kw).id)
+
+
+@pytest.fixture(autouse=True)
+def _clinic(db, tenant):
+    """The clinic whose messages the helpers below work on."""
+    db.info["clinic"] = tenant.id
 
 
 @pytest.fixture
@@ -36,9 +48,9 @@ def visited(db, tenant, make_patient):
 
 
 def add(db, level, key, body, *, channel="sms", purpose="reactivation", language="en", subject=None, approve=True):
-    t = pool.create(db, purpose=purpose, channel=channel, language=language, level=level, key=key, subject=subject, body=body, by="a@x.com")
+    t = pool.create(db, db.info["clinic"], purpose=purpose, channel=channel, language=language, level=level, key=key, subject=subject, body=body, by="a@x.com")
     if approve:
-        pool.approve(db, t.id, "a@x.com")
+        pool.approve(db, db.info["clinic"], t.id, "a@x.com")
     return t
 
 
@@ -74,11 +86,23 @@ def test_the_ladder_goes_from_the_exact_segment_to_the_universal_one():
     t = segments.traits("facial", NOW - timedelta(days=200), 3, True, NOW)
     assert segments.ladder(t) == [(1, "facial|6-9m|t2|injector"), (2, "facial|6-9m|t2"), (3, "skin|6-9m"), (4, "skin"), (5, "universal")]
     assert segments.ladder(segments.traits(None, None, 0, False, NOW)) == [(5, "universal")]
-    for level, key in segments.ladder(t):
-        segments.parse_key(level, key)  # every key can be read back
+    # Every set of criteria a patient can meet has its own key and its own rank, so there is always one winner.
+    svc, grp, who = segments.own_id("Glow"), segments.own_id("Face care"), segments.own_id("Dr Moreau")
+    t = segments.traits("facial", NOW - timedelta(days=200), 3, True, NOW, service=svc, group=grp, staff=who, gender="f", spend=500, missed=True, when="weekend")
+    every = [segments.segment(**w, window=x[0], tier=x[1], injector=x[2], staff=x[3], gender=x[4], spend=x[5], missed=x[6], when=x[7])
+             for w in ({"service": svc}, {"group": grp}, {"treatment": "facial"}, {"category": "skin"}, {})
+             for x in itertools.product(("6-9m", None), ("t2", None), (True, False), (who, None), ("f", None), (500, 100, None), (True, False), ("weekend", None))
+             if not (x[2] and x[3])]
+    assert len(set(every)) == len(every) == len({segments.rank(*k) for k in every}) and all(segments.fits(t, *k) for k in every)
+    assert all(len(key) <= 160 for _, key in every)
+    ranks = [segments.rank(*k) for k in segments.ladder(t)]
+    assert ranks[0][0] == 2 and ranks[-1] == min(ranks)  # the wide ones come last
 
 
-@pytest.mark.parametrize("level, key", [(1, "facial|6-9m|t2"), (2, "Ana|6-9m|t2"), (3, "skin|2026-01-01"), (4, "Ana"), (5, "x"), (0, "skin")])
+@pytest.mark.parametrize("level, key", [(1, "facial|6-9m|t2"), (2, "Ana|6-9m|t2"), (3, "skin|2026-01-01"), (4, "Ana"), (5, "x"), (0, "skin"),
+                                        (4, "skin|any"), (3, "skin|6-9m|any"), (2, "facial|any"), (4, "any|any|any"), (4, "any|Ana|any"), (3, "c:Ana|any|t1"),
+                                        (2, "s:Ana|any|any"), (4, "any|any|any|staff=Dr X"), (4, "any|any|any|gender=x"), (4, "any|any|any|spend=lots"),
+                                        (4, "any|any|any|spend=0"), (4, "any|any|any|missed=no"), (4, "any|any|any|name=Ana"), (4, "||"), (4, "any|any|any|when=weekend|gender=f")])
 def test_a_made_up_segment_is_refused(level, key):
     with pytest.raises(ValueError):
         segments.parse_key(level, key)
@@ -104,7 +128,7 @@ def test_every_starter_passes_the_checks_and_covers_every_purpose():
 
 @pytest.mark.parametrize("body, why", [
     ("Hi {first_name}, time for Botox at {clinic_name}. Shall we plan it?", "prescription medicine"),
-    ("Hi {first_name}, call {phone} at {clinic_name} and we will help you.", "Unknown slot"),
+    ("Hi {first_name}, call {phone} at {clinic_name} and we will help you.", "Unknown detail"),
     ("Hi Ana, we miss you at {clinic_name}. Will you come and see us?", "by name"),
     ("Hi {first_name}, we would love to see you again for your visit.", "sender is missing"),
     ("Hi {first_name}, book for 20 March at {clinic_name} if you can.", "digit"),
@@ -137,11 +161,11 @@ def test_the_most_specific_approved_template_wins_and_it_steps_down(db, visited)
     waiting = add(db, 1, "facial|6-9m|t2|injector", "Hi {first_name}, {injector_name} at {clinic_name} would be glad to see you again.", approve=False)
     a = card(db, p)
     assert (a.template_id, a.template_level) == (t2.id, 2)  # level 1 is not approved, so it is not there
-    pool.retire(db, t2.id)
+    pool.retire(db, db.info["clinic"], t2.id)
     a.status = "pending_ai"
     templates.write_action(db, a.id, NOW)
     assert (a.template_id, a.template_level) == (t4.id, 4) and "another facial at" in a.draft_body
-    pool.approve(db, waiting.id, "a@x.com")
+    pool.approve(db, db.info["clinic"], waiting.id, "a@x.com")
     a.status = "pending_ai"
     templates.write_action(db, a.id, NOW)
     assert a.template_level == 1 and "Dr Moreau" in a.draft_body
@@ -168,7 +192,8 @@ def test_a_sensitive_treatment_is_called_treatment_in_the_message(db, visited):
 
 def test_weight_loss_visits_are_never_the_subject_of_outreach(db, visited):
     a = card(db, visited((100, "Semaglutide weekly"), (150, "Hydrafacial")))
-    assert pool._treatment(db, a, patients.get_patient(db, a.tenant_id, a.patient_id))[0] == "facial"
+    p = patients.visit_facts(db, a.tenant_id, NOW, a.patient_id)[a.patient_id]
+    assert pool._visit(p, pool.get_tenant(db, a.tenant_id), NOW).traits.treatment == "facial"
 
 
 def test_versions_are_shared_out_evenly(db, visited):
@@ -247,9 +272,9 @@ def test_an_approval_writes_the_waiting_cards_again(db, visited):
     edited.edited = True
     german = add(db, 5, "universal", "Bonjour {first_name}, nous serions ravis de vous revoir chez {clinic_name} pour une visite.",
                  language="fr", approve=False)
-    assert pool.approve(db, german.id, "a@x.com") == []  # another language helps nobody here
+    assert pool.approve(db, db.info["clinic"], german.id, "a@x.com") == []  # another language helps nobody here
     t = add(db, 4, "skin", FACIAL, approve=False)
-    assert pool.approve(db, t.id, "a@x.com") == [a.id] and a.status == "pending_ai"
+    assert pool.approve(db, db.info["clinic"], t.id, "a@x.com") == [a.id] and a.status == "pending_ai"
     assert templates.write_action(db, a.id, NOW) == "ok" and a.template_id == t.id
 
 
@@ -272,10 +297,10 @@ def test_new_wording_is_a_new_version_and_the_old_one_works_until_approval(db, v
     t = add(db, 4, "skin", FACIAL)
     a = card(db, visited((200, "Facial")))
     old_body = t.body
-    v2 = pool.edit(db, t.id, subject=None, body="Hi {first_name}, {clinic_name} would be glad to see you for a visit. Shall we find a day?", by="b@x.com")
+    v2 = pool.edit(db, db.info["clinic"], t.id, subject=None, body="Hi {first_name}, {clinic_name} would be glad to see you for a visit. Shall we find a day?", by="b@x.com")
     assert (v2.family_id, v2.version, v2.status) == (t.family_id, 2, "in_review")
     assert t.status == "approved" and t.body == old_body
-    assert pool.approve(db, v2.id, "b@x.com") == [a.id]  # the unsent card gets the new wording
+    assert pool.approve(db, db.info["clinic"], v2.id, "b@x.com") == [a.id]  # the unsent card gets the new wording
     assert t.status == "retired" and v2.status == "approved"
     templates.write_action(db, a.id, NOW)
     assert a.template_id == v2.id
@@ -284,11 +309,11 @@ def test_new_wording_is_a_new_version_and_the_old_one_works_until_approval(db, v
 def test_rejected_and_retired_templates_cannot_be_approved(db):
     t = add(db, 4, "skin", FACIAL, approve=False)
     with pytest.raises(templates.TemplateError, match="Say why"):
-        pool.reject(db, t.id, " ", "a@x.com")
-    pool.reject(db, t.id, "Too stiff", "a@x.com")
-    for fn in (pool.approve, lambda d, i, b: pool.edit(d, i, subject=None, body=FACIAL + " Thank you", by=b)):
+        pool.reject(db, db.info["clinic"], t.id, " ", "a@x.com")
+    pool.reject(db, db.info["clinic"], t.id, "Too stiff", "a@x.com")
+    for fn in (pool.approve, lambda d, c, i, b: pool.edit(d, c, i, subject=None, body=FACIAL + " Thank you", by=b)):
         with pytest.raises(templates.TemplateError):
-            fn(db, t.id, "a@x.com")
+            fn(db, db.info["clinic"], t.id, "a@x.com")
 
 
 # ---------- the last check ----------
@@ -297,7 +322,7 @@ def test_a_template_retired_after_approval_is_not_sent_and_the_card_comes_back(d
     t = add(db, 4, "skin", FACIAL)
     a = card(db, visited((200, "Facial")))
     actions.approve(db, tenant.id, a.id, "s@x.com")
-    pool.retire(db, t.id)
+    pool.retire(db, db.info["clinic"], t.id)
     assert outreach.send_action(db, a.id, NOW) == "picked_again"
     assert a.status == "awaiting_approval" and a.template_id not in (None, t.id) and a.approved_at is None
     assert db.scalar(select(outreach.Message).where(outreach.Message.action_id == a.id)) is None
@@ -392,29 +417,253 @@ def test_ai_drafts_are_checked_and_wait_for_review(db, monkeypatch):
 
     monkeypatch.setattr(pool.ai_agent, "ai_on", lambda *, patient_data: True)
     monkeypatch.setattr(pool.ai_agent, "draft_templates", fake)
-    job = pool.generate(db, purpose="reactivation", channel="sms", language="en", level=2, key="facial|6-9m|t2", by="a@x.com")
+    job = ask_ai(db, purpose="reactivation", channel="sms", language="en", level=2, key="facial|6-9m|t2", by="a@x.com")
     assert seen[0].treatment == "facial" and seen[0].count == 3
-    assert job.kept == 1 and [d["reasons"][0][:20] for d in job.dropped] == ["Names a prescription", "Uses a slot this seg"]
+    assert job.kept == 1 and [d["reasons"][0][:20] for d in job.dropped] == ["Names a prescription", "Uses a detail these "]
     made = db.scalars(select(MessageTemplate).where(MessageTemplate.job_id == job.id)).all()
     assert [(t.status, t.source) for t in made] == [("in_review", "ai")]  # never used before a person approves it
 
 
 def test_generation_stops_when_a_segment_has_enough_or_the_ai_is_off(db):
     with pytest.raises(templates.TemplateError, match="AI is off"):
-        pool.generate(db, purpose="reactivation", channel="sms", language="en", level=4, key="skin", by="a@x.com")
+        ask_ai(db, purpose="reactivation", channel="sms", language="en", level=4, key="skin", by="a@x.com")
     add(db, 4, "skin", FACIAL)
     with pytest.raises(templates.TemplateError, match="enough"):
-        pool.generate(db, purpose="reactivation", channel="sms", language="en", level=4, key="skin", by="a@x.com")
+        ask_ai(db, purpose="reactivation", channel="sms", language="en", level=4, key="skin", by="a@x.com")
 
 
-def test_coverage_counts_patients_per_segment_and_hides_small_ones(db, tenant, visited):
+def test_the_ai_can_be_asked_for_more_versions_up_to_a_limit(db, monkeypatch):
+    seen = []
+    monkeypatch.setattr(pool.ai_agent, "ai_on", lambda *, patient_data: True)
+    monkeypatch.setattr(pool.ai_agent, "draft_templates", lambda spec: seen.append(spec) or [])
+    ask = {"purpose": "reactivation", "channel": "sms", "language": "en", "level": 4, "key": "skin", "by": "a@x.com"}
+    add(db, 4, "skin", FACIAL)
+    ask_ai(db, **ask, count=2)
+    monkeypatch.setattr(pool, "MAX_VERSIONS", 2)
+    ask_ai(db, **ask, count=3)
+    assert [s.count for s in seen] == [2, 1]
+    monkeypatch.setattr(pool, "MAX_VERSIONS", 1)
+    with pytest.raises(templates.TemplateError, match="enough"):
+        ask_ai(db, **ask, count=1)
+
+
+def test_the_ai_request_is_shown_first_then_sent_once_and_every_draft_comes_back(client, db, monkeypatch):
+    seen = []
+
+    def fake(spec):
+        seen.append(spec)
+        return [TemplateDraft(subject="", body=FACIAL), TemplateDraft(subject="", body="Hi {first_name}, Botox time at {clinic_name} for you!")]
+
+    monkeypatch.setattr(pool.ai_agent, "ai_on", lambda *, patient_data: True)
+    monkeypatch.setattr(pool.ai_agent, "draft_templates", fake)
+    root = "/api/templates/criteria"
+    cid = client.post(root, json={"purpose": "reactivation", "category": "skin", "name": "Our private name"}).json()["id"]
+    ready = client.post(f"{root}/{cid}/generate", json={"channel": "sms", "count": 2}).json()
+    assert ready["status"] == "ready" and seen == []  # shown, not sent yet
+    assert client.get(f"{root}/{cid}").json()["jobs"] == []
+    done = client.post(f"/api/templates/jobs/{ready['id']}/run").json()
+    assert seen[0].model_dump(mode="json") == ready["prompt"] and "Our private name" not in str(ready["prompt"])
+    assert done["status"] == "done" and [d["body"] for d in done["kept_drafts"]] == [FACIAL] and len(done["dropped"]) == 1
+    assert client.post(f"/api/templates/jobs/{ready['id']}/run").status_code == 409 and len(seen) == 1
+    assert client.post(f"/api/templates/jobs/{uuid.uuid4()}/run").status_code == 404
+    page = client.get(f"{root}/{cid}").json()
+    assert page["ai_rules"] and page["jobs"][0]["kept_drafts"] == done["kept_drafts"]
+
+
+def test_a_failed_ai_request_says_so(db, monkeypatch):
+    def down(spec):
+        raise RuntimeError("no answer")
+
+    monkeypatch.setattr(pool.ai_agent, "ai_on", lambda *, patient_data: True)
+    monkeypatch.setattr(pool.ai_agent, "draft_templates", down)
+    job = ask_ai(db, purpose="reactivation", channel="sms", language="en", level=4, key="skin", by="a@x.com")
+    assert job.status == "failed" and job.kept == 0
+
+
+def test_a_card_says_how_its_message_was_made(client, db, visited):
+    only(db)
+    add(db, 4, "skin", FACIAL)
+    p = visited((200, "Facial"))
+    a = card(db, p)
+
+    def shown():
+        cards = client.get("/api/today").json()["cards"]
+        return next(c for c in cards if c["id"] == str(a.id))["previews"][0]["made"]
+
+    made = shown()
+    assert made["segment_key"] == "skin" and made["source"] == "clinic" and made["details"]["first_name"] == p.first_name
+    a.draft_body, a.edited = "Hello, our own words.", True
+    db.flush()
+    assert shown() == {"edited": True}
+
+
+# ---------- criteria ----------
+
+def test_criteria_with_only_some_conditions_match_and_the_most_specific_wins(db, visited):
+    only(db)
+    p = visited((200, "Facial"))  # a facial, 6 to 9 months ago, one visit
+    text = "Hi {first_name}, %s from {clinic_name}. Shall we plan your next visit together?"
+    wide = add(db, *segments.segment(tier="t1"), text % "a warm hello after your first visit")
+    a = card(db, p)
+    assert a.template_id == wide.id
+    for choices, words in (({"window": "6-9m"}, "it has been a little while, a note"), ({"category": "skin", "tier": "t1"}, "your skin came to mind, greetings"),
+                           ({"treatment": "facial"}, "thinking of facials today, regards")):
+        better = add(db, *segments.segment(**choices), text % words)
+        assert a.status == "pending_ai"  # a waiting card gets the better message as soon as it is approved
+        templates.write_action(db, a.id, NOW)
+        assert a.template_id == better.id
+    for other in ({"treatment": "peel"}, {"window": "12m+"}, {"tier": "t3"}, {"category": "laser"}):
+        add(db, *segments.segment(**other), text % f"sent for {sorted(other.items())[0][0]} {'x' * len(str(other))}")
+        assert a.status == "awaiting_approval"  # not for this patient: the card is left alone
+
+
+def test_a_better_message_does_not_replace_what_staff_wrote(db, visited):
+    only(db)
+    add(db, 5, "universal", "Hi {first_name}, a short hello from {clinic_name}. Shall we plan a visit?")
+    a = card(db, visited((200, "Facial")))
+    a.edited = True
+    add(db, 4, "skin", FACIAL)
+    assert a.status == "awaiting_approval" and "a short hello" in a.draft_body
+
+
+def test_criteria_are_created_once_and_archived_with_their_messages(db, visited):
+    only(db)
+    p = visited((200, "Facial"))
+    c = pool.create_criteria(db, db.info["clinic"], purpose="reactivation", name="  Facial   fans ", by="a@x.com", treatment="facial")
+    assert (c.name, c.level, c.segment_key) == ("Facial fans", 2, "facial|any|any")
+    with pytest.raises(templates.TemplateError, match="exist already"):
+        pool.create_criteria(db, db.info["clinic"], purpose="reactivation", name="", by="a@x.com", treatment="facial")
+    t = add(db, c.level, c.segment_key, FACIAL)
+    waiting = pool.create(db, db.info["clinic"], purpose="reactivation", channel="sms", language="en", level=2, key=c.segment_key, subject=None,
+                          body="Hi {first_name}, {clinic_name} here with a completely different idea for you. When could you come?", by="a@x.com")
+    a = card(db, p)
+    assert a.template_id == t.id
+    assert pool.archive_criteria(db, db.info["clinic"], c.id) == [a.id] and {t.status, waiting.status} == {"retired"}
+    with pytest.raises(LookupError):
+        pool.get_criteria(db, db.info["clinic"], c.id)
+    again = pool.create_criteria(db, db.info["clinic"], purpose="reactivation", name="New", by="a@x.com", treatment="facial")
+    assert again.id == c.id and again.archived_at is None and pool.find_criteria(db, db.info["clinic"], "reactivation", "facial|any|any").name == "New"
+
+
+def test_every_message_has_criteria_and_the_fallback_cannot_be_archived(db):
+    add(db, 4, "skin", FACIAL)
+    assert pool.find_criteria(db, db.info["clinic"], "reactivation", "skin") is not None
+    everyone = pool.find_criteria(db, db.info["clinic"], "reactivation", "universal") or pool.create_criteria(db, db.info["clinic"], purpose="reactivation", name="", by="a@x.com")
+    with pytest.raises(templates.TemplateError, match="falls back"):
+        pool.archive_criteria(db, db.info["clinic"], everyone.id)
+
+
+def test_criteria_that_make_no_sense_are_refused():
+    with pytest.raises(templates.TemplateError, match="do not write"):
+        pool.check_criteria(purpose="reactivation", treatment="weight_loss")
+    with pytest.raises(templates.TemplateError, match="win-back"):
+        pool.check_criteria(purpose="thanks", lapse_window="6-9m")
+
+
+def test_patients_are_counted_and_large_groups_are_proposed(db, tenant, visited):
     for _ in range(pool.OWN_TEMPLATES_FROM):
         visited((200, "Facial"))
     visited((400, "Massage"))
-    add(db, 4, "skin", FACIAL)
-    rows = {r["segment_key"]: r for r in pool.coverage(db, now=NOW) if r["language"] == "en"}
-    assert rows["facial|6-9m|t1|injector"]["patients"] == 10 and rows["skin"]["sms"]["approved"] == 1
-    assert rows["universal"]["patients"] >= 11 and not any(k.startswith(("massage", "wellness")) for k in rows)
+    visited((5, "Facial"))  # not dormant: no win-back
+    people = pool.patient_traits(db, tenant, NOW)
+    assert pool.patients_in(people, "reactivation", 2, "facial|any|any") == 10
+    assert pool.patients_in(people, "thanks", 2, "facial|any|any") == 11
+    assert pool.patients_in(people, "reactivation", 2, "peel|any|any") == 0
+    keys = [x["segment_key"] for x in pool.proposals(people, {"universal"}, limit=20)]
+    assert "skin" in keys and "facial|6-9m|t1" in keys and f"s:{segments.own_id('Facial')}|any|any" in keys
+    assert not any("massage" in k or "wellness" in k or "injector" in k for k in keys)
+    assert "skin" not in [x["segment_key"] for x in pool.proposals(people, {"universal", "skin"}, limit=20)]
+
+
+# ---------- criteria from the clinic's own records ----------
+
+def _visit(db, tenant, p, days, service, *, category=None, provider="Shauna", status="closed", price=100, hour=19):
+    patients.upsert_appointment(db, tenant.id, "test", uuid.uuid4().hex[:10], patient_id=p.id, service_name=service, service_category=category,
+                                provider_name=provider, start_at=NOW.replace(hour=hour) - timedelta(days=days), status=status, price=price)
+    patients.recompute_stats(db, tenant.id, NOW)
+    db.refresh(p)
+
+
+def test_the_choices_are_the_clinics_own_services_and_staff(client, db, tenant, make_patient):
+    p = make_patient()
+    _visit(db, tenant, p, 200, "Soin  Glass Skin", category="Soins Coréens")
+    _visit(db, tenant, p, 210, "soin glass skin", category="Soins Coréens", provider="AMINA")
+    _visit(db, tenant, p, 220, "Option masque", category="Soins Coréens")  # an add-on
+    _visit(db, tenant, p, 230, "Ozempic", category="Minceur")  # never the subject of outreach
+    patients.upsert_service(db, tenant.id, "test", "s9", name="Peeling doux", category="Peelings")  # on the price list, nobody had it yet
+    page = client.get("/api/templates").json()
+    assert sorted(s["name"].lower() for s in page["services"]) == ["peeling doux", "soin glass skin"]
+    assert {g["name"] for g in page["groups"]} == {"Soins Coréens", "Peelings"} and {s["name"] for s in page["staff"]} == {"Shauna", "AMINA"}
+    assert {x["code"] for x in page["treatments"]} == {"peel", "facial"} or {x["code"] for x in page["treatments"]} == {"peel"}
+    assert page["genders_known"] is False
+    p.gender = "f"
+    db.flush()
+    assert client.get("/api/templates").json()["genders_known"] is True
+
+
+@pytest.mark.parametrize("choice, change", [
+    ({"service": segments.own_id("Glow facial")}, {"service": "Other facial"}), ({"group": segments.own_id("Face care")}, {"category": "Peels"}),
+    ({"staff": segments.own_id("Shauna")}, {"provider": "Amina"}), ({"spend": 150}, {"price": 149}), ({"when": "weekday"}, {"hour": 1}),
+    ({"gender": "f"}, {"gender": "m"}), ({"gender": "f"}, {"gender": None}), ({"missed": True}, {"missed": False})])
+def test_each_condition_lets_the_right_patients_in(db, tenant, make_patient, choice, change):
+    only(db)
+    fallback = add(db, 5, "universal", "Hi {first_name}, a short hello from {clinic_name}. Shall we plan a visit?")
+    special = add(db, *segments.segment(**choice), FACIAL)
+
+    def picked(**kw):
+        p = make_patient()
+        p.gender = kw.pop("gender", "f")
+        missed = kw.pop("missed", True)
+        _visit(db, tenant, p, 204, **{"service": "Glow facial", "category": "Face care", "price": 150, **kw})  # a Friday at noon
+        if missed:
+            _visit(db, tenant, p, 100, "Glow facial", status="no_show")
+        level, key = segments.segment(**choice)
+        n = pool.patients_in(pool.patient_traits(db, tenant, NOW), "reactivation", level, key)
+        return card(db, p).template_id, n
+
+    assert picked() == (special.id, 1)
+    assert picked(**change) == (fallback.id, 1)  # and the count agrees with what is sent
+
+
+def test_the_clinics_own_service_wins_over_our_general_kind(db, tenant, make_patient):
+    only(db)
+    p = make_patient()
+    _visit(db, tenant, p, 200, "Glow facial (50min) -", category="Face care")
+    text = "Hi {first_name}, %s from {clinic_name}. Shall we plan your next visit together?"
+    general = add(db, *segments.segment(treatment="facial", window="6-9m", tier="t1"), text % "a warm hello about your skin")
+    a = card(db, p)
+    assert a.template_id == general.id
+    own = add(db, *segments.segment(service=segments.own_id("Glow facial (50min) -")), text % "it is time for your {service_name}, a note")
+    assert a.status == "pending_ai"
+    templates.write_action(db, a.id, NOW)
+    assert a.template_id == own.id and "your Glow facial, a note" in a.draft_body
+    assert a.drafts["sms"]["made"]["names"] == {segments.own_id("Glow facial (50min) -"): "Glow facial (50min) -"}
+
+
+def test_a_sensitive_or_unknown_service_name_is_never_put_in_a_message(db, tenant, make_patient):
+    only(db)
+    add(db, 5, "universal", "Hi {first_name}, it is time for your {service_name} at {clinic_name}. When could you come?")
+    for service in ("Botox front", "Forfait Marie"):
+        p = make_patient()
+        _visit(db, tenant, p, 200, service)
+        assert card(db, p).block_reason == "no_template"
+    assert segments.service_name("Visage et cou (séance) - (20min)", "facial") == "Visage et cou"
+
+
+def test_criteria_need_something_from_the_clinics_own_records(client, db, tenant, make_patient):
+    _visit(db, tenant, make_patient(), 200, "Glow facial", category="Face care")
+    root, base = "/api/templates/criteria", {"purpose": "reactivation"}
+    ok = {**base, "service": segments.own_id("Glow facial"), "staff": segments.own_id("Shauna"), "spend": 50, "when": "weekday"}
+    assert client.post(f"{root}/preview", json=ok).json()["patients"] == 1
+    cid = client.post(root, json=ok).json()["id"]
+    page = client.get(f"{root}/{cid}").json()
+    assert page["names"][ok["service"]] == "Glow facial" and page["example"]["injector_name"] == "Shauna" and page["example"]["service_name"] == "Glow facial"
+    assert client.post(root, json={**base, "service": segments.own_id("Someone else's service")}).status_code == 409
+    assert client.post(root, json={**base, "service": ok["service"], "treatment": "facial"}).status_code == 409
+    for bad in ({"service": "Glow facial"}, {"staff": "Shauna"}, {"gender": "Femme"}, {"spend": 0}, {"when": "at 5"}):
+        assert client.post(root, json={**base, **bad}).status_code == 422, bad
+    from app.modules.audit.models import AuditEvent
+    assert "Glow facial" in db.scalars(select(AuditEvent.summary).where(AuditEvent.event_type == "message_template")).all()[-1]
 
 
 # ---------- the API ----------
@@ -439,29 +688,96 @@ def queued(monkeypatch):
     return out
 
 
-def test_clinics_cannot_reach_the_pool(client):
-    for method, path in (("get", ""), ("get", "/coverage"), ("post", "/starters"), ("post", "/generate"), ("post", f"/{uuid.uuid4()}/approve"),
-                         ("post", f"/{uuid.uuid4()}/retire")):
-        assert getattr(client, method)(f"/api/admin/templates{path}").status_code in (401, 403), path
+def test_staff_may_look_but_only_an_owner_changes_messages(client, db):
+    t = pool.list_criteria(db, db.info["clinic"])[0]
+    client.app.dependency_overrides.pop(require_owner)
+    seen = client.app.dependency_overrides[current_principal]()
+    client.app.dependency_overrides[current_principal] = lambda: Principal(seen.user_id, seen.tenant_id, "staff", "staff@example.com")
+    assert client.get("/api/templates").status_code == 200 and client.get(f"/api/templates/criteria/{t.id}").status_code == 200
+    any_id = uuid.uuid4()
+    for path in ("/starters", "/criteria", "/criteria/preview", f"/criteria/{t.id}/rename", f"/criteria/{t.id}/archive", f"/criteria/{t.id}/messages",
+                 f"/criteria/{t.id}/generate", f"/jobs/{any_id}/run", f"/{any_id}/approve", f"/{any_id}/reject", f"/{any_id}/edit", f"/{any_id}/retire"):
+        assert client.post(f"/api/templates{path}").status_code == 403, path
+    assert client.get("/api/admin/templates").status_code == 404  # nothing is left in the admin panel
+
+
+def test_a_clinic_never_sees_or_changes_the_messages_of_another(client, db, tenant, visited, monkeypatch):
+    from app.modules.tenancy import create_tenant_with_owner
+
+    other = create_tenant_with_owner(db, "Other", "", f"{uuid.uuid4().hex[:6]}@example.com", "O")
+    choices = {"purpose": "reactivation", "category": "skin"}
+    theirs = pool.create_criteria(db, other.id, name="Theirs", by="o@x.com", **choices)
+    t = pool.create(db, other.id, purpose="reactivation", channel="sms", language="en", level=4, key="skin", subject=None, body=FACIAL, by="o@x.com")
+    monkeypatch.setattr(pool.ai_agent, "ai_on", lambda *, patient_data: True)
+    job = pool.prepare_job(db, other.id, purpose="reactivation", channel="sms", language="en", level=4, key="skin", by="o@x.com", count=1)
+    first = client.get("/api/templates")
+    assert "Theirs" not in first.text and str(t.id) not in first.text and str(theirs.id) not in first.text
+    text = {"channel": "sms", "body": FACIAL}
+    assert client.get(f"/api/templates/criteria/{theirs.id}").status_code == 404
+    for path, body in ((f"/criteria/{theirs.id}/rename", {"name": "x"}), (f"/criteria/{theirs.id}/archive", None), (f"/criteria/{theirs.id}/messages", text),
+                       (f"/criteria/{theirs.id}/generate", {"channel": "sms"}), (f"/jobs/{job.id}/run", None), (f"/{t.id}/approve", None),
+                       (f"/{t.id}/reject", {"reason": "x"}), (f"/{t.id}/edit", {"body": FACIAL + " Yes?"}), (f"/{t.id}/retire", None)):
+        assert client.post(f"/api/templates{path}", json=body).status_code == 404, path
+    assert t.status == "in_review" and theirs.name == "Theirs" and theirs.archived_at is None and job.status == "ready"
+    # The same criteria and the same words are free for this clinic, and an approval next door leaves its cards alone.
+    assert client.post("/api/templates/criteria/preview", json=choices).json()["exists"] is None
+    a = card(db, visited((200, "Facial")))
+    before = a.template_id
+    assert pool.approve(db, other.id, t.id, "o@x.com") == [] and a.status == "awaiting_approval" and a.template_id == before
+    assert add(db, 4, "skin", FACIAL).tenant_id == tenant.id
+
+
+def test_a_new_clinic_starts_with_the_starters_in_its_own_language(client, db, tenant):
+    for x in db.scalars(select(MessageTemplate).where(MessageTemplate.tenant_id == tenant.id)):
+        db.delete(x)
+    merge_settings(db, tenant, {"language": "fr"})
+    db.flush()
+    n = sum(s["language"] == "fr" for s in STARTERS)
+    assert client.post("/api/templates/starters").json() == {"added": n} and client.post("/api/templates/starters").json() == {"added": 0}
+    page = client.get("/api/templates").json()
+    assert page["language"] == "fr" and len(page["in_review"]) == n and {m["language"] for m in page["in_review"]} == {"fr"}
+
+
+def test_the_ai_is_asked_a_limited_number_of_times_a_day(db, monkeypatch):
+    monkeypatch.setattr(pool.ai_agent, "ai_on", lambda *, patient_data: True)
+    monkeypatch.setattr(pool.ai_agent, "draft_templates", lambda spec: [])
+    monkeypatch.setattr(pool, "AI_REQUESTS_A_DAY", 1)
+    ask = {"purpose": "reactivation", "channel": "sms", "language": "en", "level": 4, "key": "skin", "by": "a@x.com"}
+    ask_ai(db, **ask)
+    with pytest.raises(templates.TemplateError, match="tomorrow"):
+        ask_ai(db, **ask)
 
 
 def test_review_flow_over_the_api(client, db, visited, queued):
-    client.app.dependency_overrides[current_admin] = lambda: "admin@example.com"
     only(db)
     a = card(db, visited((200, "Facial")))
-    base = {"purpose": "reactivation", "channel": "sms", "language": "en", "level": 4, "segment_key": "skin"}
-    assert client.post("/api/admin/templates", json={**base, "body": "Hi {first_name}, Botox at {clinic_name}!"}).status_code == 409
-    t = client.post("/api/admin/templates", json={**base, "body": FACIAL}).json()
+    root, choices = "/api/templates/criteria", {"purpose": "reactivation", "category": "skin"}
+    seen = client.post(f"{root}/preview", json=choices).json()
+    assert seen["patients"] == 1 and seen["exists"] is None
+    cid = client.post(root, json={**choices, "name": "Skin"}).json()["id"]
+    assert client.post(f"{root}/preview", json=choices).json()["exists"] == cid
+    assert client.post(root, json=choices).status_code == 409 and client.post(root, json={**choices, "patient": "Ana"}).status_code == 422
+    base = {"channel": "sms"}
+    assert client.post(f"{root}/{cid}/messages", json={**base, "body": "Hi {first_name}, Botox at {clinic_name}!"}).status_code == 409
+    assert client.post(f"{root}/{cid}/generate", json=base).json()["detail"].startswith("The AI is off")
+    t = client.post(f"{root}/{cid}/messages", json={**base, "body": FACIAL}).json()
     assert t["status"] == "in_review" and t["required_slots"] == ["first_name", "clinic_name", "treatment_name"]
-    page = client.get("/api/admin/templates?status=in_review").json()
-    assert [x["id"] for x in page["templates"]] == [t["id"]] and page["waiting_cards"] == 1 and page["ai_on"] is False
-    r = client.post(f"/api/admin/templates/{t['id']}/approve").json()
+    first = client.get("/api/templates").json()
+    assert [(x["id"], x["criteria_id"]) for x in first["in_review"]] == [(t["id"], cid)]
+    mine = next(c for c in first["criteria"] if c["id"] == cid)
+    assert mine["messages"] == [{**base, "approved": 0, "in_review": 1}] and first["waiting_cards"] == 1
+    assert not {"other", "weight_loss"} & {x["code"] for x in first["treatments"]}
+    r = client.post(f"/api/templates/{t['id']}/approve").json()
     assert r["cards_written_again"] == 1
     payload, name = queued[-1]
     assert payload == {"action_id": str(a.id)} and name != f"ai-{a.id}"  # Cloud Tasks refuses a name it has seen
-    assert client.post(f"/api/admin/templates/{t['id']}/approve").status_code == 409
-    assert client.post(f"/api/admin/templates/{uuid.uuid4()}/approve").status_code == 404
-    assert client.get("/api/admin/templates/coverage").status_code == 200
+    assert client.post(f"/api/templates/{t['id']}/approve").status_code == 409
+    assert client.post(f"/api/templates/{uuid.uuid4()}/approve").status_code == 404
+    one = client.get(f"{root}/{cid}").json()
+    assert [m["status"] for m in one["messages"]] == ["approved"] and one["ai_on"] is False and one["fallback"] is False
+    assert client.post(f"{root}/{cid}/rename", json={"name": "Skin care"}).json() == {"name": "Skin care"}
+    assert client.post(f"{root}/{cid}/archive").json() == {"ok": True, "cards_written_again": 0}  # the card is being written already
+    assert client.get(f"{root}/{cid}").status_code == 404
 
 
 def test_a_card_tells_staff_what_to_do_and_hides_the_template(client, db, visited, queued):
