@@ -8,7 +8,7 @@ from sqlalchemy import select
 from app.core.db import get_db
 from app.core.security import Principal, current_principal, require_owner
 from app.main import create_app
-from app.modules import actions, ai_agent, audit, brand
+from app.modules import actions, ai_agent, audit, brand, templates
 from app.modules.ai_agent import ReplyDraft
 from tests.test_reply_agent import inbound, process, queued, sms  # noqa: F401  (fixtures)
 
@@ -91,13 +91,13 @@ def test_versions_go_up_only_on_real_changes_and_stay_per_clinic(db, tenant):
 def test_template_drafts_use_the_clinic_greeting_and_sign_off(db, tenant, make_patient):
     brand.save_voice(db, tenant.id, VOICE, "o@x.com")
     a = actions.create_action(db, make_patient(first_name="Ana"), "reactivation", priority=85, context="Away", channel="sms")
-    ai_agent.analyze_action(db, a.id, final_attempt=True)  # AI is off in tests: template drafts
+    templates.write_action(db, a.id)
     assert a.drafts["sms"]["body"].startswith("Hello Ana,")
     assert a.drafts["email"]["body"].startswith("Hello Ana,\n\n")
     assert a.drafts["email"]["body"].endswith("With care,\nThe Radiance team")
 
 
-def test_reply_agent_gets_the_clinic_guide(db, tenant, make_patient, sms, queued, monkeypatch):  # noqa: F811
+def test_reply_agent_gets_the_clinic_guide(db, tenant, make_patient, sms, queued, monkeypatch, patient_ai):  # noqa: F811
     seen = {}
     monkeypatch.setattr(ai_agent, "classify_reply", lambda t: ai_agent.ReplyAnalysis(sentiment="neutral", intent="question", summary="q"))
     monkeypatch.setattr(ai_agent, "draft_reply", lambda facts: seen.update(guide=facts.get("brand_guide", "")) or ReplyDraft(
@@ -113,9 +113,9 @@ def test_safety_checks_still_win_over_the_voice(monkeypatch):
     """The code checks after the AI do not read the voice: a sensitive message still goes to a person."""
     from app.modules.ai_agent import service as ai_service
 
-    monkeypatch.setattr(ai_service, "get_settings", lambda: type("S", (), {"ai_enabled": True, "gcp_project": "p", "gemini_model": "m"})())
+    monkeypatch.setattr(ai_service, "get_settings", lambda: type("S", (), {"ai_enabled": True, "gcp_project": "p", "gemini_model": "m", "ai_patient_data_allowed": True})())
     sent = {}
-    monkeypatch.setattr(ai_service, "_generate", lambda schema, system, facts: sent.update(system=system, facts=facts) or ReplyDraft(
+    monkeypatch.setattr(ai_service, "_generate", lambda schema, system, facts, **kw: sent.update(system=system, facts=facts) or ReplyDraft(
         sms="Hello Ana, sure!", needs_human=False, reason=""))
     guide = brand.style_guide(VOICE, "Radiance")
     assert ai_service.draft_reply({"patient_message": "I had a reaction after my facial", "brand_guide": guide}).needs_human is True
@@ -126,7 +126,7 @@ def test_safety_checks_still_win_over_the_voice(monkeypatch):
 
 def test_owner_saves_and_the_change_is_audited(client, db, tenant):
     r = client.get("/api/brand-voice").json()
-    assert r["version"] == 0 and r["voice"]["greeting"] == "Hi" and "warm" in r["tones"] and r["ai_enabled"] is False
+    assert r["version"] == 0 and r["voice"]["greeting"] == "Hi" and "warm" in r["tones"]
 
     r = client.put("/api/brand-voice", json=VOICE.model_dump())
     assert r.status_code == 200 and r.json()["version"] == 1 and r.json()["voice"]["sign_off"] == VOICE.sign_off

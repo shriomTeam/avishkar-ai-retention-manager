@@ -1,8 +1,10 @@
 "use client";
+import Link from "next/link";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { post, useApi, money } from "@/lib/api";
 import { useToast } from "@/components/toast";
 import { Chips, Crumb, Empty, ErrorState, Loading, Modal } from "@/components/ui";
+import { HowMade, type Made } from "@/components/how-made";
 import { T, locale, useT } from "@/lib/i18n";
 
 type Card = {
@@ -10,12 +12,12 @@ type Card = {
   badge: { label: string; type: string }; action: string; channel: "sms" | "email" | "call" | "in_person"; status: string; kind: string;
   preview: { type: "message" | "context"; label?: string; text: string };
   subject: string | null; call_script: string | null; primary_label: string; secondary_label: string;
-  ready: boolean; ai_fallback: boolean; edited: boolean; block_reason: string | null;
+  ready: boolean; edited: boolean; block_reason: string | null;
   score: number | null; reason: string; attempts: number; attempted_at: string | null; contacted_at: string | null;
   booked_at: string | null; skip_reason: string | null; call_outcome: string | null;
   channels: { key: "sms" | "email" | "call"; label: string; available: boolean; reason: string | null }[];
   selected: string[];
-  previews: { channel: "sms" | "email" | "call"; label: string; text: string; subject?: string | null; script?: string | null }[];
+  previews: { channel: "sms" | "email" | "call"; label: string; text: string; subject?: string | null; script?: string | null; made?: Made | null }[];
 };
 type Today = {
   heading: string; sub: string; counts: { today: number; contacted: number; booked: number; skipped: number };
@@ -96,7 +98,7 @@ export default function TodayPage() {
         <div className="bulksend">
           <div className="bulksend__text">
             <strong>{t("Send to everyone waiting")}</strong>
-            <span>{tn(data.bulk.total, "{n} patient", "{n} patients")} · {t("AI drafts are ready · patients without consent are skipped")}</span>
+            <span>{tn(data.bulk.total, "{n} patient", "{n} patients")} · {data.bulk.sms || data.bulk.email ? t("Messages are ready · patients without consent are skipped") : t("No message is ready to send yet")}</span>
           </div>
           <div className="bulksend__btns">
             <button className="bulksend__btn" disabled={!data.bulk.sms}
@@ -138,14 +140,14 @@ export default function TodayPage() {
             ? (ask.ids ? t("Send a text and email?") : t("Send everyone a text and email?"))
             : (ask.ids ? t("Send a {what}?", { what: WORD[ask.channel][0] }) : t("Send everyone a {what}?", { what: WORD[ask.channel][0] }))}
           sub={ask.ids
-            ? t("{patients} will get the AI-written {what}. Anyone without {what} consent is skipped.", {
+            ? t("{patients} will get the {what} on their card. Anyone without {what} consent is skipped.", {
                 patients: tn(ask.ids.length, "{n} selected patient", "{n} selected patients"), what: WORD[ask.channel][0] })
             : ask.channel === "both"
               ? t("{reach} of {total} waiting patients will get every message they allow: a text, an email, or both. The other {rest} have no text or email consent and stay on your list.", { reach: ask.reach, total: ask.total, rest: ask.total - ask.reach })
-              : t("{reach} of {total} waiting patients will get their AI-written {what}. The other {rest} have no {what} consent or contact and stay on your list.", { reach: ask.reach, total: ask.total, what: WORD[ask.channel][0], rest: ask.total - ask.reach })}
+              : t("{reach} of {total} waiting patients will get the {what} on their card. The other {rest} have no {what} consent, contact or approved message and stay on your list.", { reach: ask.reach, total: ask.total, what: WORD[ask.channel][0], rest: ask.total - ask.reach })}
           onClose={() => !sending && setAsk(null)}>
           <ul className="bulksend__checks">
-            <li>{t("Each message is personal: written by AI for that patient")}</li>
+            <li>{t("Each message comes from an approved template, filled in for that patient")}</li>
             <li>{t("Consent, the 7-day limit and quiet hours are checked before anything goes out")}</li>
             <li>{t("Patients replying STOP are opted out automatically")}</li>
           </ul>
@@ -220,11 +222,12 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
   const NAMES: Record<Channel, string> = { sms: t("text"), email: t("email"), call: t("call") };
   const [editing, setEditing] = useState(false);
   const [showScript, setShowScript] = useState(false);
-  const [text, setText] = useState(c.preview.text);
+  const own = c.ready ? c.preview.text : "";  // what the edit box starts with: empty when there is no message yet
+  const [text, setText] = useState(own);
   const [busy, setBusy] = useState(false);
-  const [writing, setWriting] = useState<string | null>(null);  // shown while the AI works
+  const [writing, setWriting] = useState<string | null>(null);  // shown while the card changes
   const toast = useToast();
-  useEffect(() => { setText(c.preview.text); setEditing(false); }, [c.preview.text, c.channel]);
+  useEffect(() => { setText(own); setEditing(false); }, [own, c.channel]);
 
   const open = c.status === "awaiting_approval" && view === "today";
   const [asking, setAsking] = useState<"skip" | "call" | null>(null);
@@ -238,6 +241,8 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
   const canPick = open && c.channels.length > 0;
   const variant = c.variant !== "standard" ? ` note--${c.variant}` : "";
 
+  const nothingYet = c.status === "pending_ai" ? t("Preparing the message…") : <>{t("No approved message fits this patient yet. Write your own, or call them.")} <Link href="/templates">{t("Set up messages")}</Link></>;
+
   const act = async (fn: () => Promise<unknown>, ok: string) => { setBusy(true); await run(fn, ok); setBusy(false); };
   const sendLabel = messages.length
     ? t("Send {what}", { what: messages.map((m) => NAMES[m]).join(" + ") })
@@ -250,7 +255,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
         t("{what} approved. Sending now.", { what: messages.map((m) => NAMES[m][0].toUpperCase() + NAMES[m].slice(1)).join(t(" and ")) }) +
         (withCall ? ` ${t("Call task added.")}` : ""));
 
-  // Tick any mix of Text / Email / Call. The AI already wrote each version, so this is instant.
+  // Tick any mix of Text / Email / Call. Each version is already on the card, so this is instant.
   const toggle = async (key: Channel) => {
     if (busy) return;
     const next = picks.includes(key) ? picks.filter((k) => k !== key) : [...picks, key];
@@ -264,12 +269,12 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
     finally { setBusy(false); setWriting(null); }
   };
   const rewrite = async () => {
-    setBusy(true); setWriting(t("AI is writing a new version…"));
+    setBusy(true); setWriting(t("Choosing another message…"));
     try {
       const r = await post<{ rewrite: string }>(`/actions/${c.id}/rewrite`);
-      toast(r.rewrite === "ok" ? t("New version written") : t("AI is busy. A standard version was used."), r.rewrite !== "ok");
+      toast(r.rewrite === "ok" ? t("Another message is on the card") : r.rewrite === "no_other" ? t("No other approved message fits this patient") : t("No approved message fits this patient yet. Write your own, or call them."));
       await refresh();
-    } catch (e) { toast(e instanceof Error ? e.message : t("Could not rewrite"), true); }
+    } catch (e) { toast(e instanceof Error ? e.message : t("Could not change"), true); }
     finally { setBusy(false); setWriting(null); }
   };
 
@@ -321,9 +326,9 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
               );
             })}
           </div>
-          <button type="button" className="note__rewrite" onClick={rewrite} disabled={busy} title={t("Ask the AI for a fresh version")}>
-            {t("Rewrite with AI")}
-          </button>
+          {c.ready && !isTask && <button type="button" className="note__rewrite" onClick={rewrite} disabled={busy} title={t("Pick another approved message for this patient")}>
+            {t("Another message")}
+          </button>}
         </div>
       )}
       {canPick && c.channels.some((o) => !o.available) && (
@@ -351,7 +356,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
                     )}
                     {(showScript || messages.length === 0) && pv.script &&
                       <div className="note__script" style={{ marginTop: 8 }}><span className="note__preview-label">{t("Script:")}</span> {mt(pv.script)}</div>}</>
-                : <Clamp>&ldquo;{mt(pv.text)}&rdquo;</Clamp>}
+                : pv.text ? <><Clamp>&ldquo;{mt(pv.text)}&rdquo;</Clamp><HowMade made={pv.made} /></> : <span className="note__none">{nothingYet}</span>}
             </div>
           ))}
         </div>
@@ -359,13 +364,12 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
         <div className={c.preview.type === "context" ? "note__preview note__preview--plain" : "note__preview"}>
           {c.preview.type === "context"
             ? <><span className="note__preview-label">{ts(c.preview.label)}</span> {show(c.preview.text)}</>
-            : <>{c.channel === "email" && c.subject && <div className="note__subject">{t("Subject:")} {mt(c.subject)}</div>}<Clamp>&ldquo;{mt(c.preview.text)}&rdquo;</Clamp></>}
+            : <>{c.channel === "email" && c.subject && <div className="note__subject">{t("Subject:")} {mt(c.subject)}</div>}{c.ready ? <Clamp>&ldquo;{mt(c.preview.text)}&rdquo;</Clamp> : <span className="note__none">{nothingYet}</span>}</>}
           {showScript && c.call_script && <div className="note__script" style={{ marginTop: 8, fontStyle: "normal" }}><span className="note__preview-label">{t("Script:")}</span> {mt(c.call_script)}</div>}
         </div>
       )}
 
-      {c.ai_fallback && open && <div className="note__context" style={{ marginBottom: 8 }}>{t("Standard draft: the AI was busy.")}</div>}
-      {c.block_reason && open && <div className="note__context" style={{ marginBottom: 8 }}>{t("Not sent: {why}", { why: ts(c.block_reason.replace(/_/g, " ")) })}</div>}
+      {c.block_reason && c.block_reason !== "no_template" && open && <div className="note__context" style={{ marginBottom: 8 }}>{t("Not sent: {why}", { why: ts(c.block_reason.replace(/_/g, " ")) })}</div>}
 
       {open && !isTask && withCall && (
         <div className="note__context" style={{ marginBottom: 8 }}>{t("A call task for staff is added after sending.")}</div>
@@ -379,14 +383,14 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
       {open && (
         <div className="note__buttons">
           <button className="note__btn note__btn--primary" onClick={primary}
-            disabled={busy || !c.ready || (editing && !text.trim())}>{sendLabel}</button>
+            disabled={busy || (editing ? !text.trim() : !c.ready)}>{sendLabel}</button>
           {isTask ? (
             c.channel !== "in_person" && !c.previews?.length && (
               <button className="note__btn note__btn--secondary" onClick={() => setShowScript((s) => !s)} disabled={busy}>{t("Script")}</button>
             )
           ) : (
             <button className="note__btn note__btn--secondary" onClick={() => setEditing((e) => !e)} disabled={busy}>
-              {editing ? t("Cancel") : t("Edit")}</button>
+              {editing ? t("Cancel") : c.ready || isTask ? t("Edit") : t("Write your own")}</button>
           )}
           <button className="note__btn note__btn--secondary" disabled={busy} aria-label={t("Skip {name}", { name: c.patient.name })}
             onClick={() => needsReason ? setAsking("skip") : act(() => post(`/actions/${c.id}/skip`), t("Skipped"))}>{t("Skip")}</button>

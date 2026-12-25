@@ -10,6 +10,7 @@ from app.modules import actions, ai_agent, brand, outreach
 from app.modules.ai_agent import service as ai_service
 from app.modules.outreach import Message
 from app.modules.outreach import service as out_service
+from app.modules.templates.local_text import local_draft
 from app.modules.tenancy import merge_settings, read_settings, tenant_lang
 from app.modules.translation import translate_for_display
 
@@ -25,9 +26,9 @@ def french(db, tenant):
 def sent_action(db, tenant, make_patient):
     p = make_patient()
     a = actions.create_action(db, p, "reactivation", channel="sms", source="manual")
-    actions.apply_draft(db, a, action_text="x", body="Bonjour Ana, vous nous manquez.", subject=None, call_script=None,
+    actions.apply_draft(db, a, action_text="x", body=None, subject=None, call_script=None,
                         sentiment="neutral", channel=None, model="t", fallback=False)
-    actions.approve(db, tenant.id, a.id, "staff@example.com")
+    actions.approve(db, tenant.id, a.id, "staff@example.com", body="Bonjour Ana, vous nous manquez.")
     return a, p
 
 
@@ -101,7 +102,7 @@ def test_stop_in_french_opts_the_patient_out(db, french, make_patient):
 def test_french_sensitive_replies_need_a_person(text, monkeypatch):
     assert ai_service.SENSITIVE.search(text)
     monkeypatch.setattr(ai_service, "_generate", lambda *a, **k: ai_service.ReplyDraft(sms="Bien sûr.", needs_human=False, reason="x"))
-    monkeypatch.setattr(ai_service, "get_settings", lambda: SimpleNamespace(ai_enabled=True, gcp_project="p"))
+    monkeypatch.setattr(ai_service, "get_settings", lambda: SimpleNamespace(ai_enabled=True, gcp_project="p", ai_patient_data_allowed=True))
     d = ai_agent.draft_reply({"patient_message": text, "language": "fr"})
     assert d.needs_human is True
 
@@ -110,37 +111,37 @@ def test_a_plain_french_booking_message_is_not_sensitive():
     assert not ai_service.SENSITIVE.search("Bonjour, avez-vous de la place vendredi prochain ?")
 
 
-# ---------- AI prompts and backup drafts ----------
+# ---------- the language of prompts and of our own text ----------
 
 def test_french_clinic_gets_a_french_rule_in_the_prompt():
     assert "French" in ai_service.with_language("SYSTEM", "fr")
     assert ai_service.with_language("SYSTEM", "en") == "SYSTEM"
 
 
-def test_backup_draft_is_french_for_a_french_clinic():
+def test_local_text_is_french_for_a_french_clinic():
     facts = {"patient_first_name": "Ana", "clinic_name": "Clinique Test", "main_treatment": "HydraFacial", "kind": "recall",
              "review_url": None, "context": "x", "language": "fr"}
-    d = ai_service.fallback_draft(facts, brand.BrandVoice())
+    d = local_draft(facts, brand.BrandVoice())
     assert d.sms.startswith("Bonjour Ana,") and "chez Clinique Test" in d.sms
     assert "Cordialement" in d.email_body
 
 
-def test_backup_draft_keeps_the_clinic_own_greeting():
+def test_local_text_keeps_the_clinic_own_greeting():
     facts = {"patient_first_name": "Ana", "clinic_name": "C", "main_treatment": None, "kind": "reactivation", "review_url": None,
              "context": "x", "language": "fr"}
-    d = ai_service.fallback_draft(facts, brand.BrandVoice(greeting="Salut"))
+    d = local_draft(facts, brand.BrandVoice(greeting="Salut"))
     assert d.sms.startswith("Salut Ana,")
 
 
-def test_backup_draft_is_english_without_a_language():
+def test_local_text_is_english_without_a_language():
     facts = {"patient_first_name": "Ana", "clinic_name": "C", "main_treatment": None, "kind": "reactivation", "review_url": None,
              "context": "x"}
-    assert "we miss you" in ai_service.fallback_draft(facts, brand.BrandVoice()).sms
+    assert "we miss you" in local_draft(facts, brand.BrandVoice()).sms
 
 
 # ---------- display translation ----------
 
-def test_translation_is_made_once_and_kept(db, tenant, monkeypatch):
+def test_translation_is_made_once_and_kept(db, tenant, monkeypatch, patient_ai):
     calls = []
 
     def fake(texts, lang):
@@ -155,7 +156,7 @@ def test_translation_is_made_once_and_kept(db, tenant, monkeypatch):
     assert again["Hello Ana"] == "FR:Hello Ana" and calls[1] == ["New text"]  # only the new text goes to the AI
 
 
-def test_translation_failure_shows_the_original(db, tenant, monkeypatch):
+def test_translation_failure_shows_the_original(db, tenant, monkeypatch, patient_ai):
     def boom(texts, lang):
         raise RuntimeError("AI off")
 
@@ -163,7 +164,7 @@ def test_translation_failure_shows_the_original(db, tenant, monkeypatch):
     assert translate_for_display(db, tenant.id, ["Hello"]) == {}
 
 
-def test_translation_is_kept_per_clinic(db, tenant, monkeypatch):
+def test_translation_is_kept_per_clinic(db, tenant, monkeypatch, patient_ai):
     from app.modules.tenancy import create_tenant_with_owner
 
     other = create_tenant_with_owner(db, "Other", "X", "o2-x@example.com", "Owner")
@@ -207,15 +208,15 @@ def test_settings_request_accepts_only_known_languages():
         SettingsBody(**base, language="de")
 
 
-def test_translation_can_go_to_english_and_is_kept_per_language(db, tenant, monkeypatch):
+def test_translation_can_go_to_english_and_is_kept_per_language(db, tenant, monkeypatch, patient_ai):
     seen = []
 
-    def fake_generate(schema, system, facts, max_tokens=2048):
+    def fake_generate(schema, system, facts, max_tokens=2048, *, patient_data):
         seen.append(system)
         return schema(items=[f"{'EN' if 'into English' in system else 'FR'}:{t}" for t in facts["texts"]])
 
     monkeypatch.setattr(ai_service, "_generate", fake_generate)
-    monkeypatch.setattr(ai_service, "get_settings", lambda: SimpleNamespace(ai_enabled=True, gcp_project="p"))
+    monkeypatch.setattr(ai_service, "get_settings", lambda: SimpleNamespace(ai_enabled=True, gcp_project="p", ai_patient_data_allowed=True))
     assert translate_for_display(db, tenant.id, ["Bonjour Ana"], "en") == {"Bonjour Ana": "EN:Bonjour Ana"}
     assert translate_for_display(db, tenant.id, ["Bonjour Ana"], "fr") == {"Bonjour Ana": "FR:Bonjour Ana"}  # not the English one
     assert translate_for_display(db, tenant.id, ["Bonjour Ana"], "en") == {"Bonjour Ana": "EN:Bonjour Ana"}

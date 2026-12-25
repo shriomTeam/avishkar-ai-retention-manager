@@ -139,7 +139,7 @@ module "cloud_tasks" {
   prefix     = local.prefix
 
   queues = {
-    # max_attempts must equal AI_MAX_ATTEMPTS in apps/api/app/worker.py: the last try writes a template draft.
+    # The ai queue prepares cards from approved templates (its name predates them). No AI call is made there.
     ai       = { max_dispatches_per_second = 2, max_concurrent_dispatches = 2, max_attempts = 5 }
     outreach = { max_dispatches_per_second = 1, max_concurrent_dispatches = 2, max_attempts = 8 } # 1 message a second at most
   }

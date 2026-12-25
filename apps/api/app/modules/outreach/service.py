@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.events import emit, reported
 from app.core.tasks import enqueue
-from app.modules import actions, ai_agent, audit, brand, patients
+from app.modules import actions, ai_agent, audit, brand, patients, templates
 from app.modules.outreach import email_config
 from app.modules.outreach.models import Message
 from app.modules.outreach.providers import ProviderError, get_email_provider, get_sms_provider
@@ -78,6 +78,9 @@ def messaged_recently(db: Session, tenant: Tenant, patient_ids: list[uuid.UUID],
 def check_eligibility(db: Session, tenant: Tenant, patient, channel: str, now: datetime, conversational: bool = False,
                       campaign_id: uuid.UUID | None = None) -> str | None:
     """Return a block reason, or None when the message may go out."""
+    flagged = patients.suppression(db, patient.id, now)
+    if flagged == "erasure" or (flagged and not conversational):  # staff may still answer a patient the clinic flagged
+        return "do_not_contact"
     if channel == "sms":
         if patient.sms_opted_out_at is not None or not patient.sms_opt_in:
             return "no_sms_consent"
@@ -117,6 +120,10 @@ def destination(tenant: Tenant, patient, channel: str) -> tuple[str | None, str]
     return to, f"[Demo · {patient.full_name}] "
 
 
+# A patient who already has a visit booked does not need these.
+ASKS_TO_BOOK = ("outreach", "reactivation", "recall", "nurture_reminder", "nurture_followup")
+
+
 def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) -> str:
     """Send one approved action. Safe to call twice. Returns a short result code.
 
@@ -134,6 +141,18 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
 
     reason = check_eligibility(db, tenant, patient, action.channel, now, conversational=action.kind == "reply",
                                campaign_id=action.campaign_id)
+    if reason is None and action.kind in ASKS_TO_BOOK and patient.next_appt_at is not None and patient.next_appt_at > now:
+        reason = "already_booked"
+    key = f"action-{action.id}-{action.channel}"
+    msg = db.scalar(select(Message).where(Message.idempotency_key == key))
+    if reason is None and msg is None:  # not handed to the provider before
+        reason = templates.send_problem(db, action, tenant.name)
+        if reason == "template_retired":  # approved by staff, then the template was taken out: pick again, staff look again
+            actions.back_to_review(db, action)
+            audit.record(db, tenant.id, "template_retired", f"{patient.full_name} - message withdrawn, a new one is on the card",
+                         status="queued", patient_id=patient.id, action_id=action.id)
+            templates.write_action(db, action.id, now)
+            return "picked_again"
     if reason:
         actions.mark_blocked(db, action, reason)
         return f"blocked:{reason}"
@@ -152,8 +171,6 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
                          status="queued", patient_id=patient.id, action_id=action.id)
             return "rescheduled"
 
-    key = f"action-{action.id}-{action.channel}"
-    msg = db.scalar(select(Message).where(Message.idempotency_key == key))
     if msg is not None and msg.status in ("sent", "delivered"):
         actions.mark_sent(db, action)
         return "noop"
@@ -215,8 +232,8 @@ HELP_TEXTS = {
 
 
 def auto_reply_enabled(tenant: Tenant) -> bool:
-    """Per clinic. Off unless an owner turned it on."""
-    return bool((tenant.settings or {}).get("sms_auto_reply", False))
+    """Per clinic. Off unless an owner turned it on, and never while patient texts may not go to the AI."""
+    return ai_agent.patient_data_allowed() and bool((tenant.settings or {}).get("sms_auto_reply", False))
 
 
 def record_inbound_sms(db: Session, to_number: str, from_number: str, body: str, provider_message_id: str) -> str:
@@ -306,7 +323,8 @@ def waiting_inbound(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID) ->
 
 
 def resolve_conversation(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, user_email: str) -> dict:
-    """Staff handled the 'needs a person' card. Close it, then let the agent answer the patient's newest unanswered text.
+    """Staff handled the 'needs a person' card. Close it. Where the agent may read patient texts, it then answers the
+    patient's newest unanswered one; without it, handing the text back would only open the same card again.
 
     The agent reads the whole recent thread, so one new draft covers all the texts that piled up. A card that was
     already closed is an error, so a double click does nothing twice.
@@ -315,7 +333,7 @@ def resolve_conversation(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUI
     if not closed:
         raise LookupError("nothing to resolve")
     pending = [m for m in waiting_inbound(db, tenant_id, patient_id) if m.status != "received"]
-    latest = pending[-1] if pending else None
+    latest = pending[-1] if pending and ai_agent.patient_data_allowed() else None
     if latest is not None:
         latest.status = "received"  # process_inbound only handles 'received'
     db.commit()  # the worker must see the card closed and the message ready before it starts
@@ -400,7 +418,7 @@ def process_inbound(db: Session, message_id: uuid.UUID, again: bool = False) -> 
         })
     if draft is not None and not draft.needs_human:
         return _reply_card(db, tenant, patient, analysis, body, draft)
-    return _escalate(db, tenant, patient, analysis, draft)
+    return _escalate(db, tenant, patient, analysis, draft, body)
 
 
 def _reply_card(db: Session, tenant: Tenant, patient, analysis, body: str, draft) -> str:
@@ -421,20 +439,21 @@ def _reply_card(db: Session, tenant: Tenant, patient, analysis, body: str, draft
     return "draft_ready"
 
 
-def _escalate(db: Session, tenant: Tenant, patient, analysis, draft) -> str:
+def _escalate(db: Session, tenant: Tenant, patient, analysis, draft, text: str) -> str:
     """A person must answer: complaints, sensitive topics, unclear messages, or an AI that could not write a reply."""
     complaint = analysis.intent == "complaint"
+    said = analysis.summary if ai_agent.patient_data_allowed() else f'Patient wrote: "{" ".join(text.split())[:160]}"'
     a = actions.create_action(
         db, patient, "reply_followup", source="reply", priority=95 if complaint else 85, channel="call",
         badge_type="recovery" if complaint else ("critical" if analysis.intent == "booking_request" else "high"),
         badge_label="Recovery" if complaint else ("Critical" if analysis.intent == "booking_request" else "High"),
-        variant="recovery" if complaint else "standard", context=analysis.summary)
+        variant="recovery" if complaint else "standard", context=said)
     if a is None:
         return "recorded"
     note = f" Suggested reply: {draft.sms}" if draft is not None and draft.sms else ""
     actions.apply_draft(
         db, a, action_text="Call or text the patient back today" if not complaint else "Personal call to resolve the concern",
-        body=analysis.summary + note, subject=None,
+        body=said + note, subject=None,
         call_script="Read the patient's reply first. Thank them, answer the question or concern, and offer a time to book.",
         sentiment=analysis.sentiment, channel="call", model="reply-classifier", fallback=False)
     audit.record(db, tenant.id, "escalation", f"{patient.full_name} - reply needs a human ({analysis.intent.replace('_', ' ')})",

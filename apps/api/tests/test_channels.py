@@ -153,9 +153,9 @@ def test_email_is_blocked_without_postal_address_and_uses_clinic_sender(db, tena
 
     p = make_patient()
     a = actions.create_action(db, p, "reactivation", channel="email", source="manual")
-    actions.apply_draft(db, a, action_text="x", body="Hello Ana", subject="Hi", call_script=None, sentiment=None,
+    actions.apply_draft(db, a, action_text="x", body=None, subject=None, call_script=None, sentiment=None,
                         channel=None, model="t", fallback=False)
-    approve(db, tenant.id, a.id, "staff@example.com")
+    approve(db, tenant.id, a.id, "staff@example.com", body="Hello Ana", subject="Hi")
     from datetime import datetime, timezone
     noon = datetime(2026, 11, 28, 17, 0, tzinfo=timezone.utc)
     assert outreach.send_action(db, a.id, noon) == "blocked:email_not_configured"  # CAN-SPAM: no postal address
@@ -164,9 +164,9 @@ def test_email_is_blocked_without_postal_address_and_uses_clinic_sender(db, tena
     tenant.settings = {"email_from_name": "Radiance", "email_from_address": "hello@clinic.example.com",
                        "email_postal_address": "123 Main St, Phoenix AZ 85001"}
     b = actions.create_action(db, make_patient(), "recall", channel="email", source="manual")
-    actions.apply_draft(db, b, action_text="x", body="Hello Bo", subject="Hi", call_script=None, sentiment=None,
+    actions.apply_draft(db, b, action_text="x", body=None, subject=None, call_script=None, sentiment=None,
                         channel=None, model="t", fallback=False)
-    approve(db, tenant.id, b.id, "staff@example.com")
+    approve(db, tenant.id, b.id, "staff@example.com", body="Hello Bo", subject="Hi")
     assert outreach.send_action(db, b.id, noon) == "sent"
     assert sent[0][:2] == ("Radiance", "hello@clinic.example.com") and "123 Main St" in sent[0][2]
 
@@ -249,7 +249,15 @@ def test_a_number_not_named_for_clinics_is_never_released(client, twilio, tenant
 
 # ---------------- auto-reply switch ----------------
 
-def test_auto_reply_is_off_by_default_and_only_the_owner_changes_it(client, tenant, db):
+def test_auto_reply_cannot_be_turned_on_while_patient_texts_stay_away_from_the_ai(client, tenant):
+    assert client.get("/api/sms").json()["auto_reply_available"] is False
+    r = client.put("/api/sms/auto-reply", json={"enabled": True})
+    assert r.status_code == 409 and "never sent to an AI" in r.json()["detail"]
+    tenant.settings = {"sms_auto_reply": True}  # turned on before the rule existed: it stops working
+    assert client.get("/api/sms").json()["auto_reply"] is False
+
+
+def test_auto_reply_is_off_by_default_and_only_the_owner_changes_it(client, tenant, db, patient_ai):
     assert client.get("/api/sms").json()["auto_reply"] is False
     assert client.put("/api/sms/auto-reply", json={"enabled": True}).json() == {"auto_reply": True}
     assert client.get("/api/sms").json()["auto_reply"] is True

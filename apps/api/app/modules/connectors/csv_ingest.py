@@ -27,7 +27,7 @@ from app.modules.connectors.base import (
     SaleLineDTO,
 )
 from app.modules.connectors.xlsx_ingest import best_sheet
-from app.modules.patients import normalize_phone
+from app.modules.patients import normalize_gender, normalize_phone
 
 MAX_ROWS = 50_000
 _NORM = re.compile(r"[^a-z0-9]")
@@ -103,6 +103,7 @@ GENERIC_COLUMNS: dict[str, tuple[str, ...]] = {
     "email_opt_in": ("emailoptin", "receivemarketingemail", "marketingemail", "emailconsent",
                      "consentementemail", "consentementmail", "acceptemail", "recevoiremail", "emailautorise",
                      "optinemail"),
+    "gender": ("gender", "sex", "genre", "sexe", "civilite", "civility"),
     # one-file imports: a clients list that says when the client last came, and what they spent in total
     "last_visit": ("lastvisit", "lastvisitdate", "lastvisiton", "datelastvisit", "lastappointment",
                    "lastappointmentdate", "derniervisite", "dernierevisite", "datedederniervisite",
@@ -406,6 +407,7 @@ class GenericCsvIngestor:
             email=self.col(row, "email") or None, phone=self.col(row, "phone") or None,
             sms_opt_in=self.parse_bool(self.col(row, "sms_opt_in")),
             email_opt_in=self.parse_bool(self.col(row, "email_opt_in")),
+            gender=normalize_gender(self.col(row, "gender")),
         )
 
     # ----- entities -----

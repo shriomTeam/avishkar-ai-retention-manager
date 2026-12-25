@@ -5,7 +5,7 @@ import { T, useT } from "@/lib/i18n";
 const CARDS = [
   { href: "/", icon: "ti-sun", title: T("Today"), text: T("The daily list of patients needing action. Sticky-note view, 10-min review, one-click approvals.") },
   { href: "/at-risk", icon: "ti-activity-heartbeat", title: T("At-risk patients"), text: T("Churn prediction before patients lapse. Intervene 30–60 days early.") },
-  { href: "/dormant", icon: "ti-users", title: T("Dormant list"), text: T("Patients who already lapsed, ranked by recovery value. AI-drafted outreach for each.") },
+  { href: "/dormant", icon: "ti-users", title: T("Dormant list"), text: T("Patients who already lapsed, ranked by recovery value. A ready message for each.") },
   { href: "/reports", icon: "ti-chart-bar", title: T("Reports"), text: T("Revenue recovered, bookings generated, breakdown by treatment, provider, and action.") },
   { href: "/audit", icon: "ti-file-text", title: T("Audit log"), text: T("Every message, every approval, every outcome. A record that cannot be edited, ready for a HIPAA audit.") },
   { href: "/connections", icon: "ti-plug", title: T("Connections"), text: T("Plug into any PMS. SMS, email, WhatsApp, phone tasks. Switch channels per patient.") },

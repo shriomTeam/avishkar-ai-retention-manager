@@ -7,7 +7,7 @@ import pytest
 from openpyxl import Workbook
 from sqlalchemy import select
 
-from app.modules import actions, ai_agent
+from app.modules import actions, templates
 from app.modules.nurture import NurtureJourney, NurtureService, importer, intervals
 from app.modules.nurture import service as nurture
 from app.modules.patients import normalize_phone
@@ -133,11 +133,13 @@ def test_values():
     assert normalize_phone("(602) 555-1234") == "+16025551234"
 
 
-def test_masked_examples_for_the_ai():
+def test_the_ai_sees_column_names_and_kinds_but_no_cell():
     table, _ = importer.find_table(importer.read_file(planity_xlsx(), "x.xlsx"))
-    prof = {c["header"]: c for c in importer.column_profile(table)}
-    assert "alice@example.com" not in str(prof["E-Mail"]) and "MARTIN" not in str(prof["Nom du client"])
-    assert prof["Nom prestation"]["examples"][0].startswith("Soin du Visage")
+    prof = importer.column_profile(table)
+    assert all(set(c) == {"header", "looks_like"} for c in prof)
+    text = str(prof)
+    for value in ("alice@example.com", "MARTIN", "Bruno", "06 11 22", "Soin du Visage"):
+        assert value not in text, value
 
 
 def test_interval_rules():
@@ -216,12 +218,13 @@ def test_run_creates_one_step_per_client_and_is_idempotent(db, paris):
     assert nurture.run_nurture(db, paris, now=NOW) == []  # same day again: nothing new
 
 
-def test_french_template_draft_for_a_reminder(db, paris):
+def test_french_reminder_comes_from_an_approved_template(db, paris):
     _import(db, paris)
     ids = nurture.run_nurture(db, paris, now=NOW)
     a = next(a for a in (actions.get_action(db, i) for i in ids) if a.meta.get("due_on") == "2026-12-23")
-    assert ai_agent.analyze_action(db, a.id) == "fallback"  # AI is off in tests
-    assert "23 décembre" in a.draft_body and "Bruno" in a.draft_body
+    assert templates.write_action(db, a.id) == "ok"
+    assert a.template_id and a.draft_body.startswith("Bonjour Bruno,") and "{" not in a.draft_body
+    assert "décembre" not in a.draft_body  # the date is for staff, on the card and in the call script
     assert a.drafts["email"]["subject"]
 
 
@@ -290,7 +293,7 @@ def test_nurture_cards_stay_on_the_nurture_page_and_can_be_edited_there(db, pari
     _import(db, paris)
     ids = nurture.run_nurture(db, paris, now=NOW)
     for i in ids:
-        ai_agent.analyze_action(db, i)
+        templates.write_action(db, i)
     cards = [actions.get_action(db, i) for i in ids]
     assert cards and all(a.status == "awaiting_approval" for a in cards)
     c = _client(db, paris)
@@ -470,7 +473,7 @@ def test_a_call_can_be_logged_with_a_note_and_no_answer_keeps_it_open(db, paris)
     _import(db, paris, consent=False)
     ids = nurture.run_nurture(db, paris, now=NOW)
     for i in ids:
-        ai_agent.analyze_action(db, i)
+        templates.write_action(db, i)
     call = actions.get_action(db, ids[0])
     assert call.kind == "nurture_call" and call.call_script  # the front desk gets a script
     mark_called(db, paris.id, call.id, "owner@example.com", "no_answer", note="Call back after 6pm")

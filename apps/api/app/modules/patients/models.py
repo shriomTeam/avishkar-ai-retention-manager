@@ -30,6 +30,7 @@ class Patient(Base):
     sms_opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     email_opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # unsubscribed: no sync may undo it
     source_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    gender: Mapped[str | None] = mapped_column(String(1))  # f | m, only when the clinic's file says so. Never sent to the AI
 
     # Derived by sync (recompute_stats)
     visit_count: Mapped[int] = mapped_column(Integer, default=0)
@@ -52,6 +53,22 @@ class Patient(Base):
     @property
     def full_name(self) -> str:
         return f"{self.first_name} {self.last_name}".strip() or "Unknown patient"
+
+
+class Suppression(Base):
+    """Do not contact this patient, whatever their consent says: a flag set by the clinic, or data marked for erasure.
+    Opt-outs from a channel stay on the patient (sms_opted_out_at, email_opted_out_at)."""
+
+    __tablename__ = "suppressions"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    patient_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.patients.id"), index=True)
+    reason: Mapped[str] = mapped_column(String(16))  # clinic_flag | erasure
+    until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # None: until someone lifts it
+    created_by: Mapped[str] = mapped_column(String(320), default="")
+    created_at: Mapped[datetime] = created_col()
+    lifted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class Appointment(Base):

@@ -33,6 +33,7 @@ FIELDS: list[dict] = [
     {"key": "email", "label": "Email", "group": "client"},
     {"key": "phone", "label": "Phone", "group": "client"},
     {"key": "client_id", "label": "Client ID", "group": "client"},
+    {"key": "gender", "label": "Gender", "group": "client"},
     {"key": "service", "label": "Service", "group": "visit", "required": True},
     {"key": "category", "label": "Service category", "group": "visit"},
     {"key": "visit_date", "label": "Visit date", "group": "visit", "required": True},
@@ -58,6 +59,7 @@ ALIASES: dict[str, tuple[str, ...]] = {
     "email": ("email", "emailaddress", "adresseemail", "adressemail", "mail", "courriel", "emailclient", "emailduclient"),
     "phone": ("telephone", "tel", "mobile", "portable", "phone", "phonenumber", "mobilenumber", "mobilephone",
               "numerodetelephone", "numero", "cell", "cellphone", "telephoneportable", "gsm"),
+    "gender": ("genre", "gender", "sexe", "sex", "civilite", "civility"),
     "service": ("nomprestation", "prestation", "nomdelaprestation", "service", "servicename", "soin", "nomdusoin",
                 "treatment", "treatmentname", "procedure", "acte", "traitement", "intitule"),
     "category": ("categorieprestation", "categorie", "category", "servicecategory", "famille", "typedeprestation",
@@ -350,25 +352,12 @@ def missing_required(mapping: dict[str, str | None]) -> list[str]:
     return missing
 
 
-def column_profile(table: Table) -> list[dict]:
-    """What the AI sees: each header, what its values look like and up to three examples.
-    Examples of personal columns (names, emails, phones, ids) are masked."""
-    personal = {table.mapping.get(k) for k in CONTACT_KEYS} - {None}
-    out = []
-    for h in table.headers:
-        vals = [v for v in table.column(h) if v]
-        kind = _value_kind(vals)
-        if h in personal or kind in ("email", "phone"):
-            examples = [_mask(v) for v in vals[:3]]
-        else:
-            examples = list(dict.fromkeys(v[:80] for v in vals))[:3]
-        out.append({"header": h, "looks_like": kind or "text", "filled": f"{len(vals)}/{len(table.rows)}",
-                    "examples": examples})
-    return out
-
-
-def _mask(v: str) -> str:
-    return re.sub(r"[A-Za-z0-9]", "x", v[:3]) + "…" if v else ""
+def column_profile(table: Table) -> list[dict] | None:
+    """What the AI sees: each header and what its values look like (email, phone, date or text). Never a value: a
+    column we do not recognise may hold names or notes. None when the "header" row looks like a client's row."""
+    if any(_EMAIL.match(h) or _DATEISH.match(h) or _PHONE.match(h) for h in table.headers):
+        return None
+    return [{"header": h, "looks_like": _value_kind([v for v in table.column(h) if v]) or "text"} for h in table.headers]
 
 
 # ---------------------------------------------------------------------------

@@ -6,9 +6,10 @@ import { useMe } from "@/components/me";
 import { useToast } from "@/components/toast";
 import { Crumb, Empty, ErrorState, Loading, Metric, Modal } from "@/components/ui";
 import { ClientFileModal } from "@/components/client-file-upload";
+import { HowMade, type Made } from "@/components/how-made";
 import { locale, T, useT } from "@/lib/i18n";
 
-type Step = { step: string; name: string; at: string; action_id: string | null; status: string; channel: string | null; draft: string | null; subject: string | null; script?: string | null; outcome?: string | null; attempts?: number; note?: string | null };
+type Step = { step: string; name: string; at: string; action_id: string | null; status: string; channel: string | null; draft: string | null; subject: string | null; script?: string | null; outcome?: string | null; attempts?: number; note?: string | null; made?: Made | null };
 type Row = {
   id: string; patient_id: string; name: string; contact: { sms: boolean; email: boolean; phone: boolean };
   family: string; service: string; last_visit: string; interval_days: number; due_on: string; days_until_due: number;
@@ -33,7 +34,7 @@ const STAGE_BADGE: Record<string, string> = { thanks: "growth", due_soon: "watch
 // The default step names, so they show translated; names the clinic types show as typed.
 const DEFAULT_STEP_NAMES = [T("Thank-you"), T("Reminder"), T("Follow-up"), T("Call")];
 const STATUS_LABEL: Record<string, string> = {
-  pending_ai: T("Writing draft"), awaiting_approval: T("To approve"), approved: T("Approved"), sent: T("Sent"),
+  pending_ai: T("Preparing"), awaiting_approval: T("To approve"), approved: T("Approved"), sent: T("Sent"),
   replied: T("Replied"), done: T("Done"), skipped: T("Skipped"), blocked: T("Not sent"), failed: T("Failed"), withdrawn: T("Withdrawn"), unknown: T("Unknown"),
 };
 const FILTERS = ["today", "action", "thanks", "due_soon", "due", "overdue", "waiting", "rebooked", "lapsed", "paused", "all"] as const;
@@ -188,6 +189,15 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
     catch (e) { toast(e instanceof Error ? e.message : t("Something went wrong"), true); }
     finally { setBusy(null); }
   };
+  const another = async (id: string, actionId: string) => {
+    setBusy(id);
+    try {
+      const x = await post<{ rewrite: string }>(`/actions/${actionId}/rewrite`);
+      toast(x.rewrite === "ok" ? t("Another message is on the card") : x.rewrite === "no_other" ? t("No other approved message fits this patient") : t("No approved message fits yet. Write your own, or skip."));
+      setEditing(null); await reload();
+    } catch (e) { toast(e instanceof Error ? e.message : t("Something went wrong"), true); }
+    finally { setBusy(null); }
+  };
   const due = (r: Row) => r.days_until_due > 0 ? tn(r.days_until_due, "in {n} day", "in {n} days")
     : r.days_until_due === 0 ? t("today") : tn(-r.days_until_due, "{n} day late", "{n} days late");
 
@@ -247,8 +257,9 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
                         onClick={() => act(r.id, `/actions/${pending.action_id}/channel`, ch === "sms" ? t("Will be sent as a text") : t("Will be sent as an email"), { channel: ch })}>
                         {ch === "sms" ? t("Text") : t("Email")}</button>;
                     })}
-                    <button type="button" className="chip" disabled={busy === r.id}
-                      onClick={() => act(r.id, `/actions/${pending.action_id}/rewrite`, t("New version written"))}>{t("Rewrite with AI")}</button>
+                    {pending.draft && <button type="button" className="chip" disabled={busy === r.id}
+                      title={t("Pick another approved message for this patient")}
+                      onClick={() => void another(r.id, pending.action_id!)}>{t("Another message")}</button>}
                   </div>
                 )}
                 {pending.subject && !isCall && <div className="nurture__subject">{mt(pending.subject)}</div>}
@@ -257,11 +268,12 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
                     onChange={(e) => setEditing({ id: r.id, text: e.target.value })} aria-label={t("Edit message")} />
                 ) : (
                   <>
-                    <div className={`nurture__clamp${open.has(r.id) ? " nurture__clamp--open" : ""}`}>{text ? (isCall ? mt(text) : <>&ldquo;{mt(text)}&rdquo;</>) : t("Draft is being written...")}</div>
+                    <div className={`nurture__clamp${open.has(r.id) ? " nurture__clamp--open" : ""}`}>{text ? (isCall ? mt(text) : <>&ldquo;{mt(text)}&rdquo;</>) : pending.status === "pending_ai" ? t("Preparing the message…") : <span className="note__none">{t("No approved message fits yet. Write your own, or skip.")} <Link href="/templates">{t("Set up messages")}</Link></span>}</div>
                     {text && text.length > 140 && (  // about four lines on a card
                       <button type="button" className="nurture__more" aria-expanded={open.has(r.id)} onClick={() => toggleOpen(r.id)}>
                         {open.has(r.id) ? t("Show less") : t("Show more")}</button>
                     )}
+                    {text && !isCall && <HowMade made={pending.made} />}
                   </>
                 )}
                 {isCall && (pending.attempts ?? 0) > 0 && <div className="nurture__callnote">{tn(pending.attempts ?? 0, "Called once, no answer", "Called {n} times, no answer")}</div>}
@@ -272,16 +284,16 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
               {pending && pending.action_id && (isCall
                 ? <button className="note__btn note__btn--primary" disabled={busy === r.id || pending.status !== "awaiting_approval"}
                     onClick={() => setLogging({ row: r, actionId: pending.action_id!, note: pending.note ?? "" })}>{t("Log the call")}</button>
-                : <button className="note__btn note__btn--primary" disabled={busy === r.id || !pending.draft || (!!edit && !edit.text.trim())}
+                : <button className="note__btn note__btn--primary" disabled={busy === r.id || (edit ? !edit.text.trim() : !pending.draft)}
                     onClick={() => act(r.id, `/actions/${pending.action_id}/approve`, t("Approved. It will be sent within the sending rules."),
                       edit ? { body: edit.text } : undefined)}>{t("Approve & send")}</button>)}
               {pending && pending.action_id && (
                 <button className="note__btn note__btn--secondary" disabled={busy === r.id}
                   onClick={() => act(r.id, `/actions/${pending.action_id}/skip`, t("Skipped"))}>{t("Skip")}</button>
               )}
-              {pending && pending.action_id && !isCall && pending.draft && (
+              {pending && pending.action_id && !isCall && pending.status === "awaiting_approval" && (
                 <button className="note__btn note__btn--secondary" disabled={busy === r.id}
-                  onClick={() => setEditing(edit ? null : { id: r.id, text: pending.draft ?? "" })}>{edit ? t("Cancel") : t("Edit")}</button>
+                  onClick={() => setEditing(edit ? null : { id: r.id, text: pending.draft ?? "" })}>{edit ? t("Cancel") : pending.draft ? t("Edit") : t("Write your own")}</button>
               )}
               {!pending && r.prepare_step && (
                 <button className="note__btn note__btn--primary" disabled={busy === r.id} onClick={() => prepare(r)}
@@ -357,7 +369,7 @@ function Services({ owner, onChange }: { owner: boolean; onChange: () => void })
   return (
     <>
       <div className="nurture__bar">
-        <div className="sub" style={{ margin: 0 }}>{t("How many days until a client should come back after each service. Services in the same group share one reminder. Add-ons never get a reminder of their own.")}</div>
+        <div className="sub" style={{ margin: 0 }}>{t("How many days until a client should come back after each service. Services in the same group share one reminder. Add-ons never get a reminder of their own.")} {t("When the AI suggests the days, it gets the service names and categories only, never anything about a client.")}</div>
         {owner && <button className="table__btn table__btn--ghost" disabled={busy} onClick={again}><i className="ti ti-sparkles" /> {busy ? t("Asking the AI…") : t("Ask the AI again")}</button>}
       </div>
       <div className="table-wrap">
@@ -470,9 +482,9 @@ function WorkflowEditor({ owner, value, onSaved }: { owner: boolean; value: Work
                 </select>
               </div>
               <p className="nurture__steptext" style={{ marginTop: 6 }}>{hint(s)}</p>
-              <textarea className="input bv-textarea nurture__instructions" rows={2} maxLength={400} disabled={!owner} value={s.instructions}
-                placeholder={s.action === "call" ? t("Optional: what the front desk should cover on the call") : t("Optional: what this message should say, for example \"mention the aftercare cream\"")}
-                onChange={(e) => set(s.key, { instructions: e.target.value })} aria-label={t("Instructions for the AI")} />
+              {s.action === "call" && <textarea className="input bv-textarea nurture__instructions" rows={2} maxLength={400} disabled={!owner} value={s.instructions}
+                placeholder={t("Optional: what the front desk should cover on the call")}
+                onChange={(e) => set(s.key, { instructions: e.target.value })} aria-label={t("Notes for the call")} />}
             </div>
           </section>
         ))}

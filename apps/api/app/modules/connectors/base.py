@@ -36,6 +36,7 @@ class GuestDTO:
     sms_opt_in: bool
     email_opt_in: bool
     updated_at: datetime | None = None
+    gender: str | None = None  # f | m, None when the source does not say
 
 
 @dataclass

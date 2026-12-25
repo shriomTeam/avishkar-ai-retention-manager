@@ -9,13 +9,14 @@ from sqlalchemy.orm import Session
 
 from app.core.db import get_db
 from app.core.security import Principal, current_principal
-from app.modules import ai_agent, outreach, patients, reports, rules
+from app.modules import outreach, patients, reports, rules, templates
 from app.modules.actions import service
 from app.modules.actions.models import Action
 from app.modules.tenancy import get_tenant, tenant_setting
 
 router = APIRouter(tags=["actions"])
 
+NO_MESSAGE_YET = "No approved message fits this patient yet. Write your own, or call them."
 VIEWS = ("today", "contacted", "booked", "skipped")
 
 
@@ -75,7 +76,8 @@ def _card(a: Action, p) -> dict:
         label = "At check-in:" if a.channel == "in_person" else "Context:"
         preview = {"type": "context", "label": label, "text": a.draft_body or a.context}
     else:
-        preview = {"type": "message", "text": a.draft_body or "Draft is being written..."}
+        waiting = "Preparing the message..." if a.status == "pending_ai" else NO_MESSAGE_YET
+        preview = {"type": "message", "text": a.draft_body or waiting}
     return {
         "id": str(a.id), "patient": {"id": str(a.patient_id), "name": p.full_name if p else "Patient"},
         "context": a.context, "variant": a.variant, "badge": {"label": a.badge_label, "type": a.badge_type},
@@ -99,16 +101,17 @@ def _card(a: Action, p) -> dict:
 
 
 def _previews(a: Action) -> list[dict]:
-    """The AI draft for each ticked channel, so staff see exactly what goes out."""
+    """The finished message for each ticked channel, so staff see exactly what goes out."""
     out = []
     for ch in service.selected_channels(a) if a.channel in service.SWITCHABLE else []:
         d = (a.drafts or {}).get(ch) or {}
         if ch == a.channel:  # the main channel may hold staff edits
             d = {"body": a.draft_body, "subject": a.draft_subject, "summary": a.draft_body, "script": a.call_script}
         if ch == "sms":
-            out.append({"channel": ch, "label": "Text", "text": d.get("body") or ""})
+            out.append({"channel": ch, "label": "Text", "text": d.get("body") or "", "made": service.how_made(a, ch)})
         elif ch == "email":
-            out.append({"channel": ch, "label": "Email", "subject": d.get("subject"), "text": d.get("body") or ""})
+            out.append({"channel": ch, "label": "Email", "subject": d.get("subject"), "text": d.get("body") or "",
+                        "made": service.how_made(a, ch)})
         else:
             out.append({"channel": ch, "label": "Call", "text": d.get("summary") or a.context, "script": d.get("script")})
     return out
@@ -223,8 +226,13 @@ def _set(db: Session, p: Principal, action_id: uuid.UUID, channels: list[str]) -
         if str(exc) != "no draft":
             raise HTTPException(404, "Action not found") from None
         a = _handle(service.get_action_for_tenant, db, p.tenant_id, action_id)
-        ai_agent.rewrite_action(db, a)  # older card without stored drafts: write all three now
-        a = _handle(service.set_channels, db, p.tenant_id, action_id, channels, p.email)
+        templates.fill_missing(db, a)  # an older card, or a channel that had no template then: look again now
+        try:
+            a = service.set_channels(db, p.tenant_id, action_id, channels, p.email)
+        except LookupError:
+            raise HTTPException(409, "No approved message for this channel yet") from None
+        except service.ActionError as again:
+            raise HTTPException(409, str(again)) from None
     except service.ActionError as exc:
         raise HTTPException(409, str(exc)) from None
     return _card(a, patients.get_patient(db, p.tenant_id, a.patient_id))
@@ -233,7 +241,7 @@ def _set(db: Session, p: Principal, action_id: uuid.UUID, channels: list[str]) -
 @router.post("/actions/{action_id}/channels")
 def change_channels(action_id: uuid.UUID, body: ChannelsBody, p: Principal = Depends(current_principal),
                     db: Session = Depends(get_db)):
-    """Staff ticked any mix of Text, Email and Call. Instant: the AI already wrote each version."""
+    """Staff ticked any mix of Text, Email and Call. Instant: each version is already on the card."""
     return _set(db, p, action_id, body.channels)
 
 
@@ -246,11 +254,11 @@ def change_channel(action_id: uuid.UUID, body: ChannelBody, p: Principal = Depen
 
 @router.post("/actions/{action_id}/rewrite")
 def rewrite(action_id: uuid.UUID, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
-    """A fresh AI version of all three drafts. The card keeps its channel."""
+    """Another approved message for this patient, on every channel. No AI: the next one that fits is picked."""
     a = _handle(service.get_action_for_tenant, db, p.tenant_id, action_id)
     if a.status != "awaiting_approval":
         raise HTTPException(409, f"Action is {a.status}, not awaiting approval")
-    result = ai_agent.rewrite_action(db, a)
+    result = templates.another_version(db, a)
     return {**_card(a, patients.get_patient(db, p.tenant_id, a.patient_id)), "rewrite": result}
 
 
@@ -262,7 +270,7 @@ def bulk_send(body: BulkSendBody, p: Principal = Depends(current_principal), db:
         if problem:
             raise HTTPException(409, problem)
     result = _handle(service.bulk_send, db, p.tenant_id, body.channel, p.email, ids=body.ids,
-                     write_draft=lambda a: ai_agent.rewrite_action(db, a))
+                     write_draft=lambda a: templates.fill_missing(db, a))
     db.commit()  # approvals and outbox rows first; then hand off to the senders
     service.dispatch_outbox(db)
     return result

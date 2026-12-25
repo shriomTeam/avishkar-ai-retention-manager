@@ -6,10 +6,9 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.security import Principal, current_principal, require_owner
-from app.modules import ai_agent, audit
+from app.modules import audit, templates
 from app.modules.brand import service
 from app.modules.tenancy import get_tenant, tenant_setting
 
@@ -22,9 +21,7 @@ FIELD_NAMES = {"tones": "tone", "formality": "formality", "emoji": "emojis", "gr
 
 
 def _out(db: Session, tenant_id) -> dict:
-    s = get_settings()
-    return {**service.voice_record(db, tenant_id), "tones": list(service.TONES), "max_tones": service.MAX_TONES,
-            "ai_enabled": bool(s.ai_enabled and s.gcp_project)}
+    return {**service.voice_record(db, tenant_id), "tones": list(service.TONES), "max_tones": service.MAX_TONES,}
 
 
 @router.get("")
@@ -51,5 +48,5 @@ class PreviewBody(BaseModel):
 def preview(body: PreviewBody, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
     """Sample messages for a made-up patient, in the voice on screen (saved or not). Nothing is stored or sent."""
     t = get_tenant(db, p.tenant_id)
-    return ai_agent.preview_voice(body.voice, t.name, tenant_setting(t, "booking_url") or None,
-                                  tenant_setting(t, "review_url") or None, body.scenario)
+    return templates.preview_voice(body.voice, t.name, tenant_setting(t, "booking_url") or None,
+                                   tenant_setting(t, "review_url") or None, body.scenario)

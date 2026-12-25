@@ -11,6 +11,8 @@ from app.modules.ai_agent import ReplyAnalysis, ReplyDraft
 from app.modules.ai_agent import service as ai_service
 from app.modules.outreach import service as out_service
 
+pytestmark = pytest.mark.usefixtures("patient_ai")  # what happens when it is off: test_no_patient_data_to_ai.py
+
 NOON = datetime(2026, 11, 28, 17, 0, tzinfo=timezone.utc)  # 10:00 in Phoenix
 
 

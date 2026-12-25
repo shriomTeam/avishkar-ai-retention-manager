@@ -92,6 +92,7 @@ def test_visits_under_other_column_names_are_not_saved_as_a_bare_client_list(db,
             f"Marie Dupont,marie@example.com,Soin visage hydratant,{day(20)}\n").encode()
     r = _upload(db, tenant, data)
     assert r["read_by"] == "matching" and r["stats"]["appointments"] == 1 and r["nurture"]["journeys"] == 1
+    assert r["ai_helped"] is False  # the AI is off in tests
     assert _by_email(db, tenant, "marie@example.com").visit_count == 1
 
 
@@ -112,3 +113,22 @@ def test_planity_names_lose_their_title_and_the_category_names_the_treatment(db,
     assert visit.service_category == "Soin Minceur Corps DEEP COLLAGEN BOOSTER"
     families = set(db.scalars(select(NurtureJourney.family).where(NurtureJourney.tenant_id == tenant.id)))
     assert families == {"Soin Minceur Corps DEEP COLLAGEN BOOSTER"}  # never "Ventre" (belly) as the treatment
+
+
+def test_gender_is_read_from_the_file_and_never_guessed(db, tenant):
+    """Also for clients we know already, and without touching their consent."""
+    _upload(db, tenant, consent=False)
+    marie = _by_email(db, tenant, "marie@example.com")
+    assert marie.gender is None and marie.sms_opt_in is False
+    with_gender = PLANITY.decode().replace("Venu\n", "Venu;Genre\n").replace("Oui\n", "Oui;Femme\n", 1).encode()
+    _upload(db, tenant, with_gender, consent=False)
+    db.expire_all()
+    assert _by_email(db, tenant, "marie@example.com").gender == "f" and _by_email(db, tenant, "paul@example.com").gender is None
+    assert _by_email(db, tenant, "marie@example.com").sms_opt_in is False
+    _upload(db, tenant, consent=False)  # an export without the column does not wipe it
+    db.expire_all()
+    assert _by_email(db, tenant, "marie@example.com").gender == "f"
+    # a file whose columns have to be matched
+    other = ("Nom complet,Courriel,Prestation,Date de passage,Sexe\n" f"Jean Petit,jean@example.com,Soin visage,{day(20)},H\n").encode()
+    assert _upload(db, tenant, other)["read_by"] == "matching" and _by_email(db, tenant, "jean@example.com").gender == "m"
+    assert [patients.normalize_gender(x) for x in ("Mme", "MONSIEUR", "Mr.", "autre", "", None)] == ["f", "m", "m", None, None, None]

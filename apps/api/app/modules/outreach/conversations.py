@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core.db import get_db
 from app.core.security import Principal, current_principal
-from app.modules import patients
+from app.modules import ai_agent, patients
 from app.modules.actions import Action
 from app.modules.outreach.models import Message
 from app.modules.outreach.service import (
@@ -89,7 +89,8 @@ def list_conversations(filter: str = Query("all", pattern="^(all|needs_reply)$")
         pat, pend = people.get(m.patient_id), pending.get(m.patient_id)
         act = actions_by_id.get(m.action_id) if m.action_id else None
         state, label = _state(m, pend, bool(act and act.kind == "reply" and act.approved_by == AUTO_REPLY_BY))
-        if filter == "needs_reply" and state not in ("draft", "human", "patient"):
+        # A patient's text with no open card is dealt with (STOP, "thanks", resolved by staff), once it has been processed.
+        if filter == "needs_reply" and state not in ("draft", "human") and not (state == "patient" and m.status == "received"):
             continue
         out.append({"patient_id": str(m.patient_id), "name": pat.full_name if pat else "Patient", "channel": m.channel,
                     "direction": m.direction, "preview": _text(m)[:140], "at": m.created_at.isoformat(),
@@ -109,7 +110,7 @@ def get_conversation(patient_id: uuid.UUID, p: Principal = Depends(current_princ
     return {
         "patient": {"id": str(pat.id), "name": pat.full_name, "phone": pat.phone, "email": pat.email, "sms_opt_in": pat.sms_opt_in,
                     "sms_opted_out": pat.sms_opted_out_at is not None},
-        "auto_reply": auto_reply_enabled(tenant),
+        "auto_reply": auto_reply_enabled(tenant), "auto_reply_available": ai_agent.patient_data_allowed(),
         "waiting": len(waiting_inbound(db, p.tenant_id, patient_id)),  # patient texts nobody has answered yet
         "messages": [{"id": str(m.id), "direction": m.direction, "channel": m.channel, "subject": m.subject, "text": _text(m),
                       "at": m.created_at.isoformat(), "status": m.status, "error": m.error,

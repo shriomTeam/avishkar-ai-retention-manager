@@ -8,10 +8,12 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.events import emit
+from app.core.message_rules import has_unfilled_slot, medicine_named
 from app.core.tasks import enqueue
 from app.modules import audit
 from app.modules.actions.models import OPEN_STATUSES, Action, Outbox, TodayState
 from app.modules.patients import Patient
+from app.modules.tenancy import get_tenant
 
 log = logging.getLogger(__name__)
 
@@ -110,11 +112,47 @@ def channel_options(p: Patient | None) -> list[dict]:
             {"key": "call", "label": "Call", "available": call_reason is None, "reason": call_reason}]
 
 
+# Cards our system starts. Their texts and emails must come from an approved template, or be typed by staff.
+# The others (answers to a patient, campaigns, staff texts) are written by a person or handled on their own path.
+TEMPLATE_SOURCES = ("rules", "manual", "nurture")
+TEMPLATE_POOL = "template-pool"  # Action.ai_model of a card that was filled from the template pool
+NO_MESSAGE = "No approved message for this patient yet. Write your own text, or call them."
+MESSAGE_LIMIT = 1000
+
+
+def needs_template(action: Action) -> bool:
+    return action.source in TEMPLATE_SOURCES and action.channel in MESSAGE_CHANNELS
+
+
+def has_draft(action: Action, channel: str) -> bool:
+    """Is there a text for this channel that may go out? A text or email of ours counts only with its template."""
+    if action.edited and channel == action.channel and action.draft_body:
+        return True  # what staff typed
+    d = (action.drafts or {}).get(channel)
+    if not d:
+        return False
+    return channel not in MESSAGE_CHANNELS or action.source not in TEMPLATE_SOURCES or bool(d.get("template_id"))
+
+
+def how_made(action: Action, channel: str) -> dict | None:
+    """Where the text on a card comes from: the criteria that matched, who wrote the wording, and the details our code put
+    in. None for texts that are not from a template. Never the template itself: clinics do not see the pool."""
+    if channel == action.channel and action.edited:
+        return {"edited": True}
+    return ((action.drafts or {}).get(channel) or {}).get("made")
+
+
+def _set_template(action: Action, draft: dict | None) -> None:
+    ref = (draft or {}).get("template_id")
+    action.template_id, action.template_level = (uuid.UUID(ref), draft.get("level")) if ref else (None, None)
+
+
 def use_draft(action: Action, channel: str) -> bool:
     """Show the stored draft for `channel` on the card. False when that draft was never written."""
     d = (action.drafts or {}).get(channel)
     if not d:
         return False
+    _set_template(action, d)
     if channel == "sms":
         action.draft_body, action.draft_subject, action.call_script = d.get("body"), None, None
     elif channel == "email":
@@ -135,10 +173,9 @@ def selected_channels(a: Action) -> list[str]:
 
 def set_channels(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, channels: list[str],
                  user_email: str) -> Action:
-    """Staff ticked one or more of Text / Email / Call on a card. Uses the AI drafts already written.
+    """Staff ticked one or more of Text / Email / Call on a card. Uses the drafts already on it.
 
-    Raises LookupError("no draft") when there is no stored draft yet (older cards); the caller then asks the
-    AI to write one and calls again.
+    Raises LookupError("no draft") when one is missing; the caller then looks for a template and calls again.
     """
     a = _load(db, tenant_id, action_id, lock=True)
     if a.status != "awaiting_approval":
@@ -151,7 +188,7 @@ def set_channels(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, channe
     for c in wanted:
         if not options[c]["available"]:
             raise ActionError(options[c]["reason"])
-    if not all((a.drafts or {}).get(c) for c in wanted):
+    if not all(has_draft(a, c) for c in wanted):
         raise LookupError("no draft")
     primary = next((c for c in wanted if c in MESSAGE_CHANNELS), "call")
     if wanted == selected_channels(a) and primary == a.channel:
@@ -230,7 +267,8 @@ def bulk_preview(db: Session, tenant_id: uuid.UUID, ids: list[uuid.UUID] | None 
     for a in rows:
         if a.channel not in SWITCHABLE:
             continue
-        ok = [o["key"] for o in channel_options(pats.get(a.patient_id)) if o["available"] and o["key"] in MESSAGE_CHANNELS]
+        ok = [o["key"] for o in channel_options(pats.get(a.patient_id)) if o["available"] and o["key"] in MESSAGE_CHANNELS
+              and (a.ai_model != TEMPLATE_POOL or has_draft(a, o["key"]))]
         for k in ok:
             out[k] += 1
         out["both"] += 1 if ok else 0
@@ -241,7 +279,7 @@ def bulk_send(db: Session, tenant_id: uuid.UUID, channel: str, user_email: str, 
               ids: list[uuid.UUID] | None = None, write_draft=None) -> dict:
     """Send every waiting card (or the ticked ones) as text, email, or both. `both` sends each patient every
     message channel they allow. Patients without consent are skipped and stay on the list.
-    `write_draft(action)` writes the missing drafts of an older card."""
+    `write_draft(action)` looks for the drafts a card misses. With `both`, a channel that still has none is left out."""
     if channel not in ("sms", "email", "both"):
         raise ActionError("Bulk send is for text, email or both")
     sent, messages, skipped = 0, 0, {}
@@ -261,13 +299,12 @@ def bulk_send(db: Session, tenant_id: uuid.UUID, channel: str, user_email: str, 
                     if not o["available"]:
                         raise ActionError(o["reason"])
                     wanted = [channel]
-                try:
-                    set_channels(db, tenant_id, a.id, wanted, user_email)
-                except LookupError:
-                    if write_draft is None:
-                        raise ActionError("No draft yet") from None
+                if write_draft is not None and not all(has_draft(a, c) for c in wanted):
                     write_draft(a)
-                    set_channels(db, tenant_id, a.id, wanted, user_email)
+                wanted = [c for c in wanted if has_draft(a, c)]
+                if not wanted:
+                    raise ActionError("No approved message yet")
+                set_channels(db, tenant_id, a.id, wanted, user_email)
                 messages += len(send_card(db, tenant_id, a.id, user_email)["sent"])
             sent += 1
         except ActionError as exc:
@@ -279,10 +316,12 @@ def bulk_send(db: Session, tenant_id: uuid.UUID, channel: str, user_email: str, 
             "skipped": [{"reason": r, "count": n} for r, n in sorted(skipped.items(), key=lambda x: -x[1])]}
 
 
-def request_analysis(action_ids: list[uuid.UUID]) -> None:
-    """Ask the AI worker to draft each action. Call after the transaction has committed."""
+def request_analysis(action_ids: list[uuid.UUID], *, again: bool = False) -> None:
+    """Ask the worker to prepare each card's message. Call after the transaction has committed. `again`: the card was
+    prepared before. Cloud Tasks refuses a task name it has seen, so it gets a new one."""
     for aid in action_ids:
-        enqueue(get_settings().queue_ai, "/internal/ai/analyze", {"action_id": str(aid)}, task_id=f"ai-{aid}")
+        name = f"ai-{aid}-{uuid.uuid4().hex[:6]}" if again else f"ai-{aid}"
+        enqueue(get_settings().queue_ai, "/internal/ai/analyze", {"action_id": str(aid)}, task_id=name)
 
 
 def apply_draft(db: Session, action: Action, *, action_text: str, body: str | None, subject: str | None,
@@ -295,8 +334,11 @@ def apply_draft(db: Session, action: Action, *, action_text: str, body: str | No
     action.sentiment, action.ai_model, action.ai_fallback = sentiment, model, fallback
     if channel in ("sms", "email", "call"):
         action.channel = channel
+    _set_template(action, (drafts or {}).get(action.channel) if action.channel in MESSAGE_CHANNELS else None)
     action.status = "awaiting_approval"
-    audit.record(db, action.tenant_id, "ai_draft", "AI draft ready for review", status="queued", patient_id=action.patient_id,
+    from_pool = model == TEMPLATE_POOL
+    what = "Draft ready for review" if not from_pool else "Message ready for review" if body else "No approved message fits yet"
+    audit.record(db, action.tenant_id, "ai_draft", what, status="queued", patient_id=action.patient_id,
                  action_id=action.id, meta={"model": model, "fallback": fallback})
 
 
@@ -324,13 +366,15 @@ def approve(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email:
         raise ActionError("This task is completed with 'mark as done', not sent")
     patient = db.get(Patient, a.patient_id)
     if body is not None and body.strip() != (a.draft_body or "").strip():
-        if not body.strip() or len(body) > 1000:
-            raise ActionError("Message must be 1 to 1000 characters")
+        if not body.strip() or len(body) > MESSAGE_LIMIT:
+            raise ActionError(f"Message must be 1 to {MESSAGE_LIMIT} characters")
         a.draft_body, a.edited = body.strip(), True
         audit.record(db, tenant_id, "edit", f"{patient.full_name} - message edited before sending",
                      actor_type="user", actor_id=user_email, patient_id=patient.id, action_id=a.id)
-    if subject is not None and a.channel == "email":
-        a.draft_subject = subject.strip()[:200]
+    if subject is not None and a.channel == "email" and subject.strip()[:200] != (a.draft_subject or ""):
+        a.draft_subject, a.edited = subject.strip()[:200], True
+    if needs_template(a):
+        _check_text(db, a)
     if not a.draft_body:
         raise ActionError("There is no message to send")
     a.status, a.approved_by, a.approved_at = "approved", user_email, datetime.now(timezone.utc)
@@ -345,6 +389,24 @@ def approve(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email:
                  status="sent", actor_type="user", actor_id=user_email, patient_id=patient.id, action_id=a.id)
     db.flush()
     return a
+
+
+def _check_text(db: Session, a: Action) -> None:
+    """A message we start: from an approved template or typed by staff, with nothing in it that may not go out."""
+    if a.template_id is None and not a.edited:
+        raise ActionError(NO_MESSAGE)
+    text = f"{a.draft_subject or ''}\n{a.draft_body or ''}"
+    medicine = medicine_named(text, ignore=get_tenant(db, a.tenant_id).name)
+    if medicine:
+        raise ActionError(f"Take out \"{medicine}\": a message may not name a prescription medicine")
+    if has_unfilled_slot(text):
+        raise ActionError("Replace the text in curly braces before sending")
+
+
+def back_to_review(db: Session, a: Action) -> None:
+    """An approved message that did not go out and needs a new text: staff will see and approve it again."""
+    a.status, a.approved_by, a.approved_at, a.edited = "pending_ai", None, None, False
+    db.flush()
 
 
 def skip(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email: str, reason: str | None = None) -> Action:
@@ -431,7 +493,7 @@ def resolve_followup(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, u
     now = datetime.now(timezone.utc)
     for a in rows:
         a.status, a.call_outcome, a.completed_at = "done", "resolved", now
-        audit.record(db, tenant_id, "escalation_resolved", f"{_name(db, a)} - marked resolved, the agent can answer again",
+        audit.record(db, tenant_id, "escalation_resolved", f"{_name(db, a)} - marked resolved",
                      status="done", actor_type="user", actor_id=user_email, patient_id=a.patient_id, action_id=a.id)
     return len(rows)
 
@@ -581,6 +643,16 @@ def open_today_cards(db: Session, tenant_id: uuid.UUID) -> list[Action]:
 
 def withdraw(db: Session, a: Action) -> None:
     a.status, a.completed_at = "withdrawn", datetime.now(timezone.utc)
+
+
+def withdraw_open(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID) -> int:
+    """This patient must not be contacted: take back every card we started, sent ones aside."""
+    rows = db.scalars(select(Action).where(
+        Action.tenant_id == tenant_id, Action.patient_id == patient_id, Action.source.in_((*TEMPLATE_SOURCES, "campaign")),
+        Action.status.in_(("pending_ai", "awaiting_approval", "approved"))).with_for_update()).all()
+    for a in rows:
+        withdraw(db, a)
+    return len(rows)
 
 
 def contacted_since(db: Session, tenant_id: uuid.UUID, since: datetime) -> set[uuid.UUID]:

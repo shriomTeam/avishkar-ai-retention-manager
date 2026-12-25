@@ -65,12 +65,13 @@ def create_app() -> FastAPI:
     from app.modules.reports.router import router as reports_router
     from app.modules.rules.router import router as rules_router
     from app.modules.sync.router import router as sync_router
+    from app.modules.templates.router import router as templates_router
     from app.modules.tenancy.router import router as tenancy_router
     from app.modules.translation.router import router as translation_router
     from app.modules.webhooks.router import router as webhooks_router
 
     guard = [Depends(check_origin)]
-    for r in (admin_router, tenancy_router, audit_router, brand_router, campaigns_router, connectors_router, outreach_router, sync_router, actions_router, rules_router, reports_router, translation_router, nurture_router):
+    for r in (admin_router, tenancy_router, audit_router, brand_router, campaigns_router, connectors_router, outreach_router, sync_router, actions_router, rules_router, reports_router, translation_router, nurture_router, templates_router):
         app.include_router(r, prefix="/api", dependencies=guard)
     app.include_router(unsubscribe_router, prefix="/api")  # public: the patient has no session; the token is the proof
     app.include_router(webhooks_router)  # public, signature checked

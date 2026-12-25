@@ -42,8 +42,8 @@ function Area({ icon, title, lead, children }: { icon: string; title: string; le
 }
 
 const VENDORS: { name: string; role: string; data: string }[] = [
-  { name: "Google Cloud", role: T("Hosting, database, background tasks and the AI (Gemini on Vertex AI). US region (South Carolina)."),
-    data: T("All data stored in Avishkar. The AI gets only first name and visit facts, and the text of a patient's reply.") },
+  { name: "Google Cloud", role: T("Hosting, database, background tasks, and the AI that helps write templates and read import files (Gemini on Vertex AI). US region (South Carolina)."),
+    data: T("All data stored in Avishkar. The AI gets no patient data.") },
   { name: "Twilio", role: T("Sends and receives text messages."), data: T("The patient's mobile number and the text of each message.") },
   { name: "SendGrid (part of Twilio)", role: T("Sends emails."), data: T("The patient's email address and the text of each email.") },
   { name: "Your booking system", role: T("Where patient and visit data comes from. Avishkar only reads it."),
@@ -147,7 +147,7 @@ export default function SecurityPage() {
             {t("No dates of birth, diagnoses, medical history, clinical notes, photos or payment card details.")}
           </Point>
           <Point icon="ti-sparkles" title={t("What the AI sees")}>
-            {t("Only the first name and visit facts (treatment, number of visits, days since the last one). Never the phone number, email, last name or date of birth. When a patient texts back, the AI also reads that reply.")}
+            {t("No patient data. It drafts reusable message templates for a category, such as skin care six months after a visit. It also reads the column names of a file you import and the names of your services. Patient names, contact details, visits and texts are never sent to it.")}
           </Point>
           <Point icon="ti-eye-off" title={t("System logs hide contact details")}>
             {t("Our application logs mask phone numbers and email addresses.")}

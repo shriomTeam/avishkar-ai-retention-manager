@@ -30,7 +30,7 @@ export default function DormantPage() {
   const rows = [...(data?.rows ?? [])].sort((a, b) => (sortAsc ? a.ltv - b.ltv : b.ltv - a.ltv));
 
   const start = async (id: string) => {
-    try { await post("/actions/manual", { patient_id: id, kind: "reactivation" }); toast(t("Outreach started. The AI is writing the draft.")); router.push("/"); }
+    try { await post("/actions/manual", { patient_id: id, kind: "reactivation" }); toast(t("Outreach started. The message is being prepared.")); router.push("/"); }
     catch (e) { toast(e instanceof Error ? e.message : t("Could not start outreach"), true); }
   };
 

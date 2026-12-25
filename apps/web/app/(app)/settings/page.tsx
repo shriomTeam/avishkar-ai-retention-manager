@@ -84,7 +84,7 @@ export default function SettingsPage() {
                 <option value="fr">Français</option>
               </select>
               <span className="table__sub" style={{ textTransform: "none", letterSpacing: 0, display: "block", marginTop: 4 }}>
-                {t("The language of texts, emails and AI drafts sent to patients. It does not change the language of this screen: use EN | FR at the top for that.")}
+                {t("The language of texts and emails sent to patients. It does not change the language of this screen: use EN | FR at the top for that.")}
               </span>
             </label>
 
@@ -123,7 +123,7 @@ export default function SettingsPage() {
           <div className="card">
             <div className="card__title">{t("Messaging and compliance")}</div>
             {input(t("SMS sender number"), "sms_from_number", { placeholder: "+16025550100" }, t("The Twilio number for this clinic, with country code. Replies to this number come back to this clinic."))}
-            {input(t("Booking link"), "booking_url", { placeholder: "https://…", type: "url" }, t("Optional. The AI may include it in messages. Must start with https://"))}
+            {input(t("Booking link"), "booking_url", { placeholder: "https://…", type: "url" }, t("Optional. Some messages include it. Must start with https://"))}
             {input(t("Review link"), "review_url", { placeholder: "https://g.page/r/…", type: "url" }, t("Optional. Your Google review link. When it is set, loyal patients get a review request a few days after a visit. Must start with https://"))}
             {input(t("HIPAA BAA signed on"), "hipaa_baa_signed_on", { type: "date" }, t("Shown on the Connections page."))}
           </div>

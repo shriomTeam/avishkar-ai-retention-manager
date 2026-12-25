@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     # "us" keeps AI processing of patient text inside the United States. "global" gives no say over where it runs.
     gemini_location: str = "us"
     ai_enabled: bool = True
+    # Never on by default. True would let the AI read what patients write (reply drafts, auto-reply) and the messages
+    # on screen (display translation). Outreach never uses it: those messages come from approved templates.
+    ai_patient_data_allowed: bool = False
 
     # Queues
     queue_backend: Literal["local", "cloudtasks"] = "local"

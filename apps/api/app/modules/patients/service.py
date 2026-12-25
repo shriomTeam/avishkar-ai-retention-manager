@@ -1,8 +1,9 @@
 import re
 import statistics
+import unicodedata
 import uuid
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -18,6 +19,7 @@ from app.modules.patients.models import (
     PatientPackage,
     Sale,
     StaffMember,
+    Suppression,
 )
 
 REVENUE_STATUSES = ("closed", "refunded")
@@ -67,6 +69,16 @@ def normalize_phone(raw: str | None) -> str | None:
     if len(digits) == 10 and digits.startswith("0"):  # US numbers never start with 0
         return f"+33{digits[1:]}"
     return normalize_us_phone(s)
+
+
+_GENDER = {"f": {"f", "femme", "female", "woman", "feminin", "fille", "mme", "mlle", "mrs", "ms", "miss", "madame", "mademoiselle"},
+           "m": {"m", "h", "homme", "male", "man", "masculin", "mr", "monsieur"}}
+
+
+def normalize_gender(raw: str | None) -> str | None:
+    """"Femme" -> "f", "Mr" -> "m". None for anything else: it is never guessed."""
+    text = unicodedata.normalize("NFKD", raw or "").encode("ascii", "ignore").decode().lower().strip(" .")
+    return next((g for g, words in _GENDER.items() if text in words), None)
 
 
 # ---------- writes used by sync ----------
@@ -417,3 +429,110 @@ def mark_email_opted_out(db: Session, patient_id: uuid.UUID) -> None:
 def mark_email_opted_in(db: Session, patient_id: uuid.UUID) -> None:
     """The patient chose to get email again (not a sync or an import)."""
     db.execute(update(Patient).where(Patient.id == patient_id).values(email_opt_in=True, email_opted_out_at=None))
+
+
+# ---------- for choosing a message ----------
+
+@dataclass
+class VisitFacts:
+    """What one patient's visits say, for choosing a message or counting a group. No name, no contact detail."""
+
+    services: list[tuple[str, str | None, str | None]]  # (service, category, practitioner), newest first
+    last_visit_at: datetime | None
+    visit_count: int
+    provider: str | None
+    spent: Decimal
+    gender: str | None
+    missed_last: bool = False  # the last appointment was a no-show
+    starts: list[datetime] = field(default_factory=list)
+
+
+RECENT_VISITS = 20
+
+
+def visit_facts(db: Session, tenant_id: uuid.UUID, now: datetime, patient_id: uuid.UUID | None = None) -> dict[uuid.UUID, VisitFacts]:
+    """One patient, or every patient of the clinic who has visited before `now`."""
+    who = [Patient.tenant_id == tenant_id, Patient.id == patient_id if patient_id else Patient.last_visit_at < now]
+    out = {p.id: VisitFacts([], p.last_visit_at, p.visit_count, p.primary_provider, p.ltv or Decimal(0), p.gender)
+           for p in db.scalars(select(Patient).where(*who))}
+    if not out:
+        return out
+    seen: set[uuid.UUID] = set()
+    for pid, service, category, provider, start, status in db.execute(
+            select(Appointment.patient_id, Appointment.service_name, Appointment.service_category, Appointment.provider_name,
+                   Appointment.start_at, Appointment.status)
+            .join(Patient, Patient.id == Appointment.patient_id)
+            .where(*who, Appointment.status.in_(("closed", "no_show")), Appointment.start_at <= now)
+            .order_by(Appointment.start_at.desc(), Appointment.external_id)):
+        v = out[pid]
+        if pid not in seen:
+            seen.add(pid)
+            v.missed_last = status == "no_show"
+        if status == "closed" and len(v.services) < RECENT_VISITS:
+            v.services.append((service, category, provider))
+            v.starts.append(start)
+    return out
+
+
+def services_sold(db: Session, tenant_id: uuid.UUID) -> list[tuple[str, str | None]]:
+    """(service, category) as this clinic writes them, most visits first, then the rest of its price list."""
+    visits = db.execute(select(Appointment.service_name, Appointment.service_category)
+                        .where(Appointment.tenant_id == tenant_id, Appointment.status == "closed", Appointment.service_name != "")
+                        .group_by(Appointment.service_name, Appointment.service_category)
+                        .order_by(func.count().desc(), Appointment.service_name)).all()
+    catalog = db.execute(select(CatalogService.name, CatalogService.category)
+                         .where(CatalogService.tenant_id == tenant_id, CatalogService.active.is_(True), CatalogService.name != "")
+                         .order_by(CatalogService.name)).all()
+    return [tuple(r) for r in (*visits, *catalog)]
+
+
+def practitioners(db: Session, tenant_id: uuid.UUID) -> list[str]:
+    """Who did the visits, as written in the clinic's records, most visits first."""
+    return list(db.scalars(select(Appointment.provider_name)
+                           .where(Appointment.tenant_id == tenant_id, Appointment.status == "closed", Appointment.provider_name.is_not(None),
+                                  Appointment.provider_name != "")
+                           .group_by(Appointment.provider_name).order_by(func.count().desc(), Appointment.provider_name)))
+
+
+def genders_known(db: Session, tenant_id: uuid.UUID) -> bool:
+    return db.scalar(select(Patient.id).where(Patient.tenant_id == tenant_id, Patient.gender.is_not(None)).limit(1)) is not None
+
+
+# ---------- do not contact ----------
+
+SUPPRESSION_REASONS = ("clinic_flag", "erasure")
+
+
+def _suppressed_now(now: datetime | None = None):
+    now = now or datetime.now(timezone.utc)
+    return (Suppression.lifted_at.is_(None), or_(Suppression.until.is_(None), Suppression.until > now))
+
+
+def suppression(db: Session, patient_id: uuid.UUID, now: datetime | None = None) -> str | None:
+    """Why this patient may not be contacted ("erasure" wins over "clinic_flag"), or None."""
+    reasons = set(db.scalars(select(Suppression.reason).where(Suppression.patient_id == patient_id, *_suppressed_now(now))))
+    return next((r for r in ("erasure", "clinic_flag") if r in reasons), None)
+
+
+def suppressed_patients(db: Session, tenant_id: uuid.UUID, now: datetime | None = None) -> set[uuid.UUID]:
+    return set(db.scalars(select(Suppression.patient_id).where(Suppression.tenant_id == tenant_id, *_suppressed_now(now))))
+
+
+def suppress(db: Session, patient: Patient, reason: str, by: str, until: datetime | None = None) -> Suppression:
+    if reason not in SUPPRESSION_REASONS:
+        raise ValueError("Unknown reason")
+    row = Suppression(tenant_id=patient.tenant_id, patient_id=patient.id, reason=reason, until=until, created_by=by)
+    db.add(row)
+    db.flush()
+    return row
+
+
+def lift_suppression(db: Session, patient: Patient) -> int:
+    """Take the clinic's own flag off. A mark for erasure stays: only the erasure itself ends it."""
+    now = datetime.now(timezone.utc)
+    rows = db.scalars(select(Suppression).where(Suppression.patient_id == patient.id, Suppression.reason == "clinic_flag",
+                                                Suppression.lifted_at.is_(None))).all()
+    for r in rows:
+        r.lifted_at = now
+    db.flush()
+    return len(rows)

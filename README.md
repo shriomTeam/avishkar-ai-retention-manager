@@ -1,6 +1,6 @@
 # Avishkar AI Retention Manager
 
-A web application for medical spas. It reads patient data from the spa's booking system (PMS), finds patients who are at risk or dormant, writes a message or call script with AI (Gemini), and lets staff approve it. After approval, the system sends the SMS or email and tracks the result.
+A web application for medical spas. It reads patient data from the spa's booking system (PMS), finds patients who are at risk or dormant, picks a message template that the clinic has approved, fills in the patient's details with its own code, and lets staff approve it. No patient data is sent to an AI (see "Message templates"). After approval, the system sends the SMS or email and tracks the result.
 
 The design comes from `inputs/avishkar-full-demo.html` (UI) and `inputs/retention-manager-mvp-straight.html` (architecture).
 
@@ -8,9 +8,9 @@ The design comes from `inputs/avishkar-full-demo.html` (UI) and `inputs/retentio
 
 ```
 Zenoti (or mock) ──► sync job ──► patients DB ──► rules job ──► actions (pending_ai)
-                                                                    │ Cloud Tasks (AI queue)
+                                                                    │ Cloud Tasks (card queue)
                                                                     ▼
-                                              worker: Gemini writes the draft ──► awaiting_approval
+                                              worker: picks and fills a template ──► awaiting_approval
                                                                     │
                        staff approve / edit / skip in the web UI ◄──┘
                                     │ one transaction: approval + outbox row
@@ -41,7 +41,8 @@ Each folder in `apps/api/app/modules/` is one module. It owns its tables, its lo
 | `patients` | Canonical tables: patients, appointments, packages, sales, staff, services, inventory |
 | `sync` | Ingestion layer: runs API poll, webhook and CSV pipes through one normalizer into `patients` |
 | `rules` | Risk score, at-risk and dormant lists, creates actions |
-| `ai_agent` | Gemini: drafts, sentiment, reply classification |
+| `ai_agent` | Gemini: template drafts for a category, import columns, service intervals. Never patient data |
+| `templates` | Each clinic's own messages: criteria, approval, selection, filling the slots |
 | `actions` | Approve, edit, skip, call tasks, transactional outbox |
 | `outreach` | Consent checks, SMS and email sending, replies, delivery status |
 | `webhooks` | Twilio and SendGrid callbacks (signature checked) |
@@ -88,7 +89,7 @@ curl -s -X POST http://localhost:9000/mock/webhooks/fire -H 'content-type: appli
 
 ## Run it on your computer
 
-You need Docker and `gcloud auth application-default login` (for Gemini).
+You need Docker and `gcloud auth application-default login` (for Gemini; not needed with `AI_ENABLED=false`).
 
 ```bash
 docker compose up -d db mock-zenoti
@@ -112,7 +113,7 @@ docker compose run --rm -e APP_MODE=job -e JOB=sync api python -m app.entrypoint
 docker compose run --rm -e APP_MODE=job -e JOB=rules api python -m app.entrypoint
 ```
 
-Gemini drafts appear in the Today page after about 30 seconds.
+The cards have no message until templates are approved: sign in as `owner@radiance.test`, open **Message templates** (http://localhost:3000/templates), press **Add starter messages** and approve them under **Waiting for approval**. Waiting cards fill in as you approve.
 
 To fill At-risk, Dormant and Reports with test data, run the local-only demo job after a sync. It writes eight weeks of past outreach (sent messages, replies, skips) right before real bookings in the mock data, so the normal attribution code fills Reports. Then it runs the rules job and adds two weeks of risk snapshots. Running it again replaces the demo rows. Nothing is sent.
 
@@ -120,9 +121,9 @@ To fill At-risk, Dormant and Reports with test data, run the local-only demo job
 docker compose run --rm -e APP_MODE=job -e JOB=demo api python -m app.entrypoint
 ```
 
-No Gemini credentials? Start the worker with `AI_ENABLED=false docker compose up -d worker` and drafts use templates. SMS and email are mock providers: they write to the log and database, and send nothing.
+No Gemini credentials? Start the API and worker with `AI_ENABLED=false docker compose up -d api worker`: everything works except **Draft with AI** on a criteria page. SMS and email are mock providers: they write to the log and database, and send nothing.
 
-Run the tests (72 unit, integration and migration tests):
+Run the tests (unit, integration and migration):
 
 ```bash
 docker compose run --rm --build test
@@ -147,6 +148,44 @@ You (the Avishkar team) create clinics here. Clinic staff cannot open it.
 
 One email belongs to one clinic. Removing an email from `PLATFORM_ADMIN_EMAILS` ends that admin's access on the next request.
 
+## Message templates (`/templates`)
+
+Every text and email a clinic sends comes from its own approved messages, or is typed by its own staff. Each clinic has its
+own criteria, messages and AI requests (`tenant_id` on all three tables); nothing is shared between clinics and there is no
+page for them in the admin panel. Account owners write, approve and archive; staff can look. Every change is in the audit log.
+Messages are in the clinic's language.
+
+- **No patient data goes to an AI.** `ai_agent.draft_templates` takes one closed type (`TemplateSpec`: purpose, channel,
+  language, category or treatment, time since the visit, number of visits, missed the last appointment, slots). There is no free text in it, an
+  unknown field raises, and each request is stored and shown on the page. `tests/test_no_patient_data_to_ai.py` runs the
+  app with a fake AI and fails if a name, phone, email, note or clinic name reaches it.
+  `AI_PATIENT_DATA_ALLOWED` is off: while it is, the AI writes no replies, auto-replies or on-screen translations.
+- **Criteria first, then messages.** Criteria (`template_criteria`) say why we write and which patients it is for: any mix
+  of treatment, time since the visit, number of visits, total spent, who saw them, when they usually come, gender and a missed
+  last appointment. The page counts the patients who fit. Each criteria has its own page, with messages per channel and language, written by hand or drafted
+  with AI.
+- **The clinic's own services, categories and staff** come from its visits and price list (`service.own_names`), so every clinic
+  has its own choices. A segment key holds an id for such a name (`segments.own_id`). The AI is never told the name, nor
+  gender, amounts or visit times: it gets our fixed kind of treatment (`segments.TREATMENTS`) instead.
+- **Every AI step is shown.** The request is prepared and shown first (`/criteria/{id}/generate`), then sent once
+  (`/jobs/{id}/run`). The page shows what the AI was told, the fixed rules it gets, every version it wrote, and which ones
+  our checks dropped and why. Patient cards say how their message was made: the criteria that matched, where the
+  wording comes from and the details our code put in.
+- **A new clinic** has no messages, so its cards stay empty until the owner adds the starters and approves them.
+- **Limits.** 6 live versions of one message, and 50 AI requests a day for one clinic.
+- **Approval.** Starters, AI drafts and texts written by hand wait under **Waiting for approval** and on their criteria's
+  page. Only an approved message is used. An edit makes a new version to approve; the old one stays in use until then.
+  "Stop using" takes a message off every card that is not sent.
+- **Choice.** Of the messages whose criteria the patient meets (`segments.fits`) and whose slots we can all fill, the most
+  specific wins (`segments.rank`): the clinic's own service first, then its own category, our kind of treatment, our category,
+  and then the other conditions; "any patient" is the fallback. A win-back text is not repeated to a patient
+  for 18 months.
+- **Slots** (`{first_name}`, `{treatment_name}`...) are filled by our own code. Injectables, medical and unknown treatments are
+  never named: they read "treatment". `{service_name}` is the clinic's own name for a service, for messages written by hand.
+- **No template fits:** the card says so. Staff write their own text or call.
+- **Before sending**, the worker checks again: consent, a new booking, "do not contact", an approved template, no empty
+  slot, no medicine name.
+
 ## Channels: SMS and email sending
 
 Only **sending** is set up. Replies, STOP handling and delivery status webhooks are built in code but not turned on yet.
@@ -165,7 +204,7 @@ software has no API (Planity, Fresha, a spreadsheet): the owner uploads an expor
    are saved once; then patients are labelled at once (dormant, at risk; no cards are created) and Nurture learns the
    services and rebuilds every client's cycle. Known column names are read first (French and English, any sheet of an
    .xlsx). When they find no visit date in an "any other file" upload, Nurture's column matching (by name and values,
-   the AI's when it is on, which sees masked examples only) looks at the file before anything is saved, so a visits
+   the AI's when it is on, which sees the column names only, never a cell) looks at the file before anything is saved, so a visits
    file is never saved as a bare client list. Dates can be ISO, day first or month first (a date such as 12/25 or 25/12
    anywhere in the file, last-visit columns included, settles the order); "Venu: Oui / Non" becomes attended or
    no-show, and a blank "Venu" on a past appointment is not counted as a visit; +33 and 06… phone numbers are kept.
@@ -176,13 +215,13 @@ software has no API (Planity, Fresha, a spreadsheet): the owner uploads an expor
    backup; staff can change any of them.
 3. **Workflow.** A list of steps the owner edits on the Workflow tab. Each step has a name, a time (days after the
    visit, before the due date or after it), a type (a text or email, or a call task for the front desk), optional
-   instructions for the AI, and on/off; at most 10 steps. The default: a thank-you 1 day after every visit, a reminder
+   notes for a call, and on/off; at most 10 steps. The default: a thank-you 1 day after every visit, a reminder
    7 days before the due date, a follow-up 7 days after it, a call task 21 days after it. A booking stops the steps
    tied to the due date; a new visit starts a new cycle. A client leaves the cycle when they count as dormant, with the
    same rule as the rest of the app: Settings → "Dormant after" days without a visit, or 1.5 × the treatment's
    interval if longer, but never before the last step. "At most N new cards a day" (default 30) spreads the work after
    a big import. Saving refuses two due-date steps on the same day.
-4. **Steps are cards.** Each step is an action with an AI draft (templates when the AI is off) in the clinic language,
+4. **Steps are cards.** Each step is an action with a message from an approved template in the clinic language,
    edited and approved on the Nurture cards (the same sticky notes as Today, but they stay on the Nurture page and never
    appear in Today) and sent with the usual consent, quiet-hour and 7-day checks. Never two
    messages within 3 days. Clients without consent for texts or emails get the first call step instead of messages
@@ -213,7 +252,7 @@ Health, alerts and the team dashboard are a separate service in `apps/monitor` (
 
 ## Things you must know
 
-**Verified here:** sync from a mock Zenoti, rules, Gemini drafts on Vertex AI with ADC, approve, send (mock), audit, replies and STOP, attribution, the UI on desktop and mobile widths, 81 tests, Terraform `validate`.
+**Verified here:** sync from a mock Zenoti, rules, template review and selection, approve, send (mock), audit, replies and STOP, attribution, the UI on desktop and mobile widths, the test suite, Terraform `validate`.
 
 **Not verified:** anything in the real cloud (no `plan` or `apply` was run), real Zenoti, real Twilio and SendGrid, real Google sign-in.
 

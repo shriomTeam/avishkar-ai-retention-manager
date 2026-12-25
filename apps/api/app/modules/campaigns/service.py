@@ -81,13 +81,16 @@ def classify(db: Session, tenant: Tenant, rows: list[Patient], now: datetime,
     skipped = actions.skipped_patients(db, tenant.id)
     recent = actions.contacted_since(db, tenant.id, now - timedelta(days=actions.RETRY_AFTER_DAYS))
     recent |= outreach.messaged_recently(db, tenant, ids, now)
+    flagged = patients.suppressed_patients(db, tenant.id, now)
     out: dict[uuid.UUID, str | None] = {}
     for p in rows:
         if channel == "sms":
             opted_out, consent, bad_address = p.sms_opted_out_at is not None, p.sms_opt_in, not p.phone
         else:
             opted_out, consent, bad_address = p.email_opted_out_at is not None, p.email_opt_in, not outreach.is_valid_email(p.email)
-        if opted_out:
+        if p.id in flagged:
+            out[p.id] = "do_not_contact"
+        elif opted_out:
             out[p.id] = "unsubscribed"
         elif not consent:
             out[p.id] = "no_consent"
