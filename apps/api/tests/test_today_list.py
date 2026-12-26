@@ -327,7 +327,7 @@ def test_today_endpoint_lists_cards_with_score_and_reason_and_fills_on_first_ope
     from fastapi.testclient import TestClient
 
     from app.core.db import get_db
-    from app.core.security import Principal, current_principal, require_owner
+    from app.core.security import Principal, current_principal
     from app.main import create_app
     from app.modules.tenancy import list_users
 
@@ -339,7 +339,6 @@ def test_today_endpoint_lists_cards_with_score_and_reason_and_fills_on_first_ope
     app = create_app()
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[current_principal] = lambda: principal
-    app.dependency_overrides[require_owner] = lambda: principal
     c = TestClient(app)
 
     r = c.get("/api/today").json()  # first open on a new day fills the list
@@ -374,7 +373,7 @@ def client(db, tenant):
     from fastapi.testclient import TestClient
 
     from app.core.db import get_db
-    from app.core.security import Principal, current_principal, require_owner
+    from app.core.security import Principal, current_principal
     from app.main import create_app
     from app.modules.tenancy import list_users
 
@@ -383,7 +382,6 @@ def client(db, tenant):
     app = create_app()
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[current_principal] = lambda: principal
-    app.dependency_overrides[require_owner] = lambda: principal
     return TestClient(app)
 
 

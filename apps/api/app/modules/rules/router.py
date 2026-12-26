@@ -4,8 +4,9 @@ from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from app.core import permissions as perm
 from app.core.db import get_db
-from app.core.security import Principal, current_principal
+from app.core.security import Principal, require
 from app.modules import actions, patients, reports
 from app.modules.rules.service import run_rules
 from app.modules.tenancy import get_tenant, tenant_setting
@@ -24,7 +25,7 @@ def _delta(now: int, before: int | None, lower_is_better: bool = True) -> dict |
 
 
 @router.get("/at-risk")
-def at_risk(level: str | None = None, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+def at_risk(level: str | None = None, p: Principal = Depends(require(perm.PATIENTS_VIEW)), db: Session = Depends(get_db)):
     if level and level not in LEVELS:
         raise HTTPException(400, "Unknown level")
     now = datetime.now(timezone.utc)
@@ -51,7 +52,7 @@ def at_risk(level: str | None = None, p: Principal = Depends(current_principal),
 
 
 @router.get("/dormant")
-def dormant(bucket: str | None = None, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+def dormant(bucket: str | None = None, p: Principal = Depends(require(perm.PATIENTS_VIEW)), db: Session = Depends(get_db)):
     if bucket and bucket not in BUCKETS:
         raise HTTPException(400, "Unknown bucket")
     now = datetime.now(timezone.utc)
@@ -86,7 +87,7 @@ def dormant(bucket: str | None = None, p: Principal = Depends(current_principal)
 
 
 @router.post("/rules/run")
-def run_now(p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+def run_now(p: Principal = Depends(require(perm.MESSAGES_SEND)), db: Session = Depends(get_db)):
     """The 'Run rules' button: score this clinic's patients again and create new actions."""
     new_ids = run_rules(db, get_tenant(db, p.tenant_id))
     db.commit()

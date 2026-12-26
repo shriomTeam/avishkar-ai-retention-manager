@@ -1,5 +1,6 @@
 "use client";
 import { useMemo, useState } from "react";
+import { useCan } from "@/components/me";
 import { post, useApi, money } from "@/lib/api";
 import { useToast } from "@/components/toast";
 import { Chips, Crumb, Empty, ErrorState, Loading, MenuChip, Metric, pillClass } from "@/components/ui";
@@ -13,6 +14,7 @@ type Data = {
 type Level = "all" | "critical" | "high" | "watch";
 
 export default function AtRiskPage() {
+  const can = useCan();
   const { t, ts } = useT();
   const [level, setLevel] = useState<Level>("all");
   const [treatment, setTreatment] = useState<string | null>(null);
@@ -72,7 +74,7 @@ export default function AtRiskPage() {
                   <td style={{ color: "var(--av-text-muted)", fontSize: 13 }}>{ts(p.signal)}</td>
                   <td>{ts(p.predicted)}</td>
                   <td>{money(p.ltv)}</td>
-                  <td><button className="table__btn" disabled={p.in_outreach} onClick={() => add(p.patient_id)}>{p.in_outreach ? t("In Today") : t("Add to Today")}</button></td>
+                  <td>{can("messages.send") && <button className="table__btn" disabled={p.in_outreach} onClick={() => add(p.patient_id)}>{p.in_outreach ? t("In Today") : t("Add to Today")}</button>}</td>
                 </tr>
               ))}
             </tbody>

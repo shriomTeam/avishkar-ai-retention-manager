@@ -20,3 +20,7 @@ alert_emails = ["vishnu.arredhula@avishkar.app"]
 
 # Custom domain for the web app. The API accepts browser calls from these origins as well as the Cloud Run address.
 extra_allowed_origins = ["https://retention.avishkar.app"]
+
+# Two-step sign-in. Needs the Google provider in Identity Platform and the IDENTITY_API_KEY secret (infra/README.md).
+# If sign-in fails for everyone, set this back to false and merge.
+mfa_required = true

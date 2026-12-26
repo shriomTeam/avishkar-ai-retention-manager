@@ -26,6 +26,7 @@ jobs:
       TF_VAR_twilio_auth_token: ${{ secrets.TWILIO_AUTH_TOKEN }}
       TF_VAR_sendgrid_api_key: ${{ secrets.SENDGRID_API_KEY }}
       TF_VAR_sendgrid_webhook_public_key: ${{ secrets.SENDGRID_WEBHOOK_PUBLIC_KEY }}
+      TF_VAR_identity_api_key: ${{ secrets.IDENTITY_API_KEY }}
       TF_VAR_slack_webhook_url: ${{ secrets.SLACK_WEBHOOK_URL }}
     defaults:
       run:

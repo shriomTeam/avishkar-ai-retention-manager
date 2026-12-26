@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { SessionGuard } from "@/components/session-guard";
 import { post, useApi } from "@/lib/api";
 
 /** The frame of every platform admin page: who is signed in, and nothing shows before that is known. */
@@ -12,6 +13,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
   const signOut = async () => { await post("/admin/auth/logout"); router.push("/admin/login"); };
   return (
     <>
+      <SessionGuard prefix="/admin" />
       <div className="topbar" style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 8, padding: "12px 16px" }}>
         <Link href="/admin" className="brand" style={{ padding: 0, color: "inherit", textDecoration: "none" }}><div className="brand__mark">∞</div><div className="brand__name">avishkar · platform admin</div></Link>
         <button className="conn__btn" onClick={signOut}>{me.email} · Sign out</button>

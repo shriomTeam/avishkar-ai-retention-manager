@@ -1,14 +1,14 @@
 """What staff did with each suggested message: sent as written, changed or swapped
 
 Revision ID: d6b2c8f4e1a7
-Revises: c3f7a1e9b4d6
+Revises: e2b8d5f1a3c9
 """
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "d6b2c8f4e1a7"
-down_revision = "c3f7a1e9b4d6"
+down_revision = "e2b8d5f1a3c9"
 branch_labels = None
 depends_on = None
 

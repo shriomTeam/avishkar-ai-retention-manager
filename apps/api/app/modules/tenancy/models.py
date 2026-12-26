@@ -24,6 +24,19 @@ class Tenant(Base):
     created_at: Mapped[datetime] = created_col()
 
 
+class Role(Base):
+    """A role an owner made for their clinic. `permissions`: names from app.core.permissions.GRANTABLE."""
+
+    __tablename__ = "roles"
+    __table_args__ = (UniqueConstraint("tenant_id", "name"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.tenants.id"), index=True)
+    name: Mapped[str] = mapped_column(String(60))
+    permissions: Mapped[list] = mapped_column(JSONB, default=list)
+    created_at: Mapped[datetime] = created_col()
+
+
 class User(Base):
     __tablename__ = "users"
     __table_args__ = (UniqueConstraint("email"),)
@@ -32,5 +45,6 @@ class User(Base):
     tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.tenants.id"), index=True)
     email: Mapped[str] = mapped_column(String(320))
     name: Mapped[str] = mapped_column(String(200), default="")
-    role: Mapped[str] = mapped_column(String(16), default="staff")  # owner | staff
+    role: Mapped[str] = mapped_column(String(16), default="staff")  # owner | staff (front desk) | custom
+    custom_role_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.roles.id"))
     created_at: Mapped[datetime] = created_col()

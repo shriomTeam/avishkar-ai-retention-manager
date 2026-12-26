@@ -35,7 +35,7 @@ Each folder in `apps/api/app/modules/` is one module. It owns its tables, its lo
 
 | Module | Job |
 |---|---|
-| `tenancy` | Clinics, users, roles (owner, staff), Google sign-in, team and settings |
+| `tenancy` | Clinics, users, roles and permissions, Google sign-in, team and settings |
 | `audit` | Append-only audit log, CSV and PDF export |
 | `connectors` | Platform registry (all roadmap platforms), the three pipe contracts, Zenoti pipes. Connections page |
 | `patients` | Canonical tables: patients, appointments, packages, sales, staff, services, inventory |
@@ -131,7 +131,16 @@ docker compose run --rm --build test
 
 ## What a clinic owner can do in the app
 
-- **Team:** add staff by Google email, change roles, remove people (they lose access at once). A clinic always keeps at least one owner.
+- **Team:** add people by Google email, change roles, remove people (they lose access at once). A clinic always keeps at least one owner.
+  **Owner** can do everything. **Front desk** can see patients, approve, send and reply to one patient at a time, mark
+  "do not contact", and read reports and the activity log. It cannot send in bulk or download the log. An owner can also
+  make **their own roles** by ticking permissions (`app/core/permissions.py`). Only owners manage the team and roles, so
+  a custom role can never give itself more rights. Every API route has a permission; `tests/test_permissions.py` fails
+  if a new route has none.
+- **Two-step sign-in:** with `MFA_REQUIRED=true`, a Google sign-in also needs a code from an authenticator app
+  (clinic, platform admin and monitor). Set-up steps: [infra/README.md](infra/README.md).
+- **Sign-in sessions:** you are signed out after 15 minutes with no input (`SESSION_IDLE_MINUTES`), and after 12 hours in
+  any case. Pages that refresh by themselves do not count as input. Log out ends the session on the server.
 - **Settings:** clinic name, time zone, SMS number, booking link, BAA date, and the four rule limits (dormant days, new actions a day, patients in Today, messages for each patient in 7 days).
   **Dormant after (days)** also decides who reaches Today: a patient whose last visit is more recent than that is never on the list, whatever they score. Changing it takes effect on the next page load.
 - **Connections:** connect Zenoti, see sync status (running, last sync, errors, counts), press **Sync now**.

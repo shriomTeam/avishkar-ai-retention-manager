@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.core.db import get_db
-from app.core.security import Principal, current_principal, encrypt_secret, require_owner
+from app.core.security import Principal, current_principal, encrypt_secret
 from app.main import create_app
 from app.modules import connectors, patients, sync
 from app.modules.connectors import (
@@ -108,7 +108,6 @@ def client(db, tenant):
     app = create_app()
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[current_principal] = lambda: principal
-    app.dependency_overrides[require_owner] = lambda: principal
     return TestClient(app)
 
 

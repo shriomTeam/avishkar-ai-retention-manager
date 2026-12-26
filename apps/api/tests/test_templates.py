@@ -9,13 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.core.db import get_db
-from app.core.security import (
-    ADMIN_COOKIE_NAME,
-    Principal,
-    create_admin_token,
-    current_principal,
-    require_owner,
-)
+from app.core.security import ADMIN_COOKIE_NAME, Principal, create_admin_token, current_principal
 from app.main import create_app
 from app.modules import actions, brand, nurture, outreach, patients, rules, templates
 from app.modules.ai_agent import TemplateDraft, TemplateSpec
@@ -688,9 +682,8 @@ def client(db, tenant):
     app = create_app()
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[current_principal] = lambda: principal
-    app.dependency_overrides[require_owner] = lambda: principal
     c = TestClient(app)
-    c.cookies.set(ADMIN_COOKIE_NAME, create_admin_token("admin@example.com"))
+    c.cookies.set(ADMIN_COOKIE_NAME, create_admin_token(db, "admin@example.com"))
     return c
 
 

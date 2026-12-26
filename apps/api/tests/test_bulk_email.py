@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.core.db import get_db
-from app.core.security import Principal, current_principal, require_owner
+from app.core.security import Principal, current_principal
 from app.main import create_app
 from app.modules import actions, outreach, patients
 from app.modules.campaigns import service as csvc
@@ -453,6 +453,4 @@ def client_for(db, tenant, role="owner", signed_in=True):
     app.dependency_overrides[get_db] = lambda: db
     if signed_in:
         app.dependency_overrides[current_principal] = lambda: principal
-        if role == "owner":
-            app.dependency_overrides[require_owner] = lambda: principal
     return TestClient(app)

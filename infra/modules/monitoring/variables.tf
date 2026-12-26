@@ -100,3 +100,13 @@ variable "slack_webhook_url" {
 variable "scheduler_service_account_email" {
   type = string
 }
+
+variable "mfa_required" {
+  type    = bool
+  default = false
+}
+
+variable "identity_secret_id" {
+  description = "Secret that holds the Identity Toolkit API key."
+  type        = string
+}

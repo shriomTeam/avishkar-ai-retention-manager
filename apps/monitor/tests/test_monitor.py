@@ -307,3 +307,18 @@ def test_emails_added_on_the_dashboard_get_the_alerts(client, db, monkeypatch):
     assert client.post("/api/recipients/remove", json={"email": "fixed@example.com"}).status_code == 404
     assert client.post("/api/recipients/remove", json={"email": "new@example.com"}).status_code == 200
     assert [p["email"] for p in client.get("/api/alerts").json()["recipients"]] == ["fixed@example.com"]
+
+
+def test_two_step_sign_in_gives_a_session_only_after_the_code(client, monkeypatch):
+    from monitor import auth, mfa
+    from monitor.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "mfa_required", True)
+    monkeypatch.setattr(get_settings(), "identity_api_key", "k")
+    monkeypatch.setattr(auth, "google_email", lambda credential: "team@example.com")
+    monkeypatch.setattr(mfa, "_call", lambda path, body: {"mfaPendingCredential": "p", "mfaInfo": [{"mfaEnrollmentId": "f"}]})
+    client.cookies.clear()
+    step = client.post("/api/auth/google", json={"credential": "x"}).json()["mfa"]
+    assert step["step"] == "code" and client.get("/api/me").status_code == 401
+    assert client.post("/api/auth/mfa", json={"ticket": step["ticket"], "code": "123456"}).status_code == 200
+    assert client.get("/api/me").status_code == 200

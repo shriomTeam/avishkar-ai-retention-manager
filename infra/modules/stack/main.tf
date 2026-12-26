@@ -23,6 +23,7 @@ locals {
     "cloudtasks.googleapis.com",
     "cloudscheduler.googleapis.com",
     "secretmanager.googleapis.com",
+    "identitytoolkit.googleapis.com", # two-step sign-in
     "sqladmin.googleapis.com",
     "artifactregistry.googleapis.com",
     "iam.googleapis.com",
@@ -65,6 +66,7 @@ locals {
     TWILIO_AUTH_TOKEN           = local.secret_ids["twilio-auth-token"]
     SENDGRID_API_KEY            = local.secret_ids["sendgrid-api-key"]
     SENDGRID_WEBHOOK_PUBLIC_KEY = local.secret_ids["sendgrid-webhook-public-key"]
+    IDENTITY_API_KEY            = local.secret_ids["identity-api-key"]
   }
   secret_env_job = {
     DATABASE_URL = local.secret_ids["database-url"]
@@ -124,6 +126,7 @@ module "secrets" {
     "twilio-auth-token"           = var.twilio_auth_token
     "sendgrid-api-key"            = var.sendgrid_api_key
     "sendgrid-webhook-public-key" = var.sendgrid_webhook_public_key
+    "identity-api-key"            = var.identity_api_key
   }
   project_id   = var.project_id
   prefix       = local.prefix
@@ -204,6 +207,7 @@ module "api" {
     AUTH_MODE             = "google"
     GOOGLE_CLIENT_ID      = var.google_client_id
     PLATFORM_ADMIN_EMAILS = join(",", var.platform_admin_emails)
+    MFA_REQUIRED          = tostring(var.mfa_required)
     COOKIE_SECURE         = "true"
     ALLOWED_ORIGIN        = local.allowed_origin
   })
@@ -325,6 +329,8 @@ module "monitoring" {
   queue_names   = values(module.cloud_tasks.queue_names)
 
   google_client_id                = var.google_client_id
+  mfa_required                    = var.mfa_required
+  identity_secret_id              = local.secret_ids["identity-api-key"]
   allowed_emails                  = length(var.monitor_allowed_emails) > 0 ? var.monitor_allowed_emails : var.platform_admin_emails
   alert_emails                    = var.alert_emails
   slack_webhook_url               = var.slack_webhook_url

@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { api, ago, useApi } from "@/lib/api";
 import { useToast } from "@/components/toast";
-import { useMe } from "@/components/me";
+import { useCan, useMe } from "@/components/me";
 import { ErrorState, Loading, SectionHead } from "@/components/ui";
 import { T, locale, tr, useT } from "@/lib/i18n";
 
@@ -49,7 +49,7 @@ export default function BrandVoicePage() {
   const { t, tx } = useT();
   const { data, error, reload } = useApi<Record_>("/brand-voice");
   const me = useMe();
-  const isOwner = me?.user.role === "owner";
+  const isOwner = useCan()("templates.manage");
   const clinic = me?.tenant.name ?? t("your clinic");
   const toast = useToast();
   const [v, setV] = useState<Voice | null>(null);
@@ -239,7 +239,7 @@ export default function BrandVoicePage() {
           <button type="button" className="cta-btn" disabled={busy || !dirty} onClick={save}>{busy ? t("Saving…") : t("Save voice")}</button>
         </div>
       )}
-      {!isOwner && <p className="bv-hint bv-hint--block" style={{ marginTop: 16 }}>{t("Only owners can change the brand voice.")}</p>}
+      {!isOwner && <p className="bv-hint bv-hint--block" style={{ marginTop: 16 }}>{t("Your role cannot change the brand voice.")}</p>}
     </div>
   );
 }
