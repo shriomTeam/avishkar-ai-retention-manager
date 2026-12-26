@@ -56,6 +56,7 @@ const EXACT: Record<string, string> = {
   "no consent": "pas de consentement", "opted out": "désabonné", "quiet hours": "heures calmes", "7 day limit": "limite de 7 jours",
   "no contact": "pas de contact", "no phone": "pas de téléphone", "no email": "pas d'e-mail", "no sms consent": "pas de consentement aux SMS",
   "no email consent": "pas de consentement aux e-mails", "no mobile": "pas de mobile", "already booked": "rendez-vous déjà pris", "do not contact": "ne pas contacter",
+  "Type the patient's name exactly to delete their data": "Saisissez exactement le nom du patient pour supprimer ses données",
   "no approved template": "pas de modèle approuvé", "template retired": "modèle retiré", "empty slot": "détail manquant", "medicine name": "nom de médicament",
   "too long": "trop long", "frequency limit": "limite de messages atteinte", "no phone number": "pas de numéro de téléphone", "no email address": "pas d'adresse e-mail",
   // why a message template is refused

@@ -107,3 +107,17 @@ In Console > Identity Platform > Users, delete that user. The app keeps their cl
 The list of numbers and addresses that must get no messages stores a keyed hash, not the address. The key is `SECRETS_KEY`.
 Do not change `SECRETS_KEY` without a plan to rebuild the list: the old entries stop matching. The migration job needs the
 same key, so run `terraform apply` before the first deploy that includes the list.
+
+## Patient requests (download or delete)
+
+Owners do this in Settings > Patient requests, or in the "Permission" window of a patient.
+
+Delete removes the name, phone, email, gender, message texts, card texts, and stored booking-system webhooks. Visits
+and amounts stay without a name. The empty record keeps the booking-system ID, so sync and imports skip it. It
+cannot be undone.
+
+What delete does not remove:
+
+- Activity-log lines written before this feature can contain the name (the log cannot be changed).
+- Database backups hold the data for up to 7 more days. After a restore, repeat the deletions made since that backup.
+- Twilio and SendGrid keep their own records of sent messages. The booking system keeps its own copy too.

@@ -27,6 +27,8 @@ from app.modules.actions.service import (
     create_action,
     create_campaign_email,
     dispatch_outbox,
+    erase_patient,
+    export_patient,
     get_action,
     has_draft,
     hold,
@@ -69,5 +71,5 @@ __all__ = [
     "patients_waiting_for_staff", "positive_kinds_waiting", "record_staff_message", "request_analysis", "reschedule_send",
     "resolve_followup", "restore", "selected_channels", "send_card", "set_channels", "skip", "skipped_patients",
     "switch_channel", "today_state", "urgency", "use_draft", "withdraw", "withdraw_untouched_legacy",
-    "MESSAGE_LIMIT", "TEMPLATE_POOL", "TEMPLATE_SOURCES", "back_to_review", "hold", "hold_approved", "PAUSED", "has_draft", "how_made", "needs_template", "withdraw_open",
+    "MESSAGE_LIMIT", "TEMPLATE_POOL", "TEMPLATE_SOURCES", "back_to_review", "erase_patient", "export_patient", "hold", "hold_approved", "PAUSED", "has_draft", "how_made", "needs_template", "withdraw_open",
 ]

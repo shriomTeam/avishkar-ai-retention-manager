@@ -74,6 +74,8 @@ def create_action(db: Session, patient: Patient, kind: str, *, source: str = "ru
                   score: int | None = None, reason: str = "", listed_on: date | None = None,
                   meta: dict | None = None) -> Action | None:
     """Create one action. Returns None when an open or recent action of the same kind already exists."""
+    if patient.erased_at is not None:
+        return None
     cooldown = get_settings().action_cooldown_days if cooldown_days is None else cooldown_days
     if source == "rules":
         recent = db.scalar(select(func.count()).select_from(Action).where(
@@ -786,3 +788,25 @@ def campaign_counts(db: Session, tenant_id: uuid.UUID, campaign_id: uuid.UUID) -
         Outbox.run_at > datetime.now(timezone.utc)))
     out["next_send_at"] = nxt.isoformat() if nxt else None
     return out
+
+
+def erase_patient(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID) -> None:
+    """Close what is open and blank every text written about or to this patient."""
+    now = datetime.now(timezone.utc)
+    for a in db.scalars(select(Action).where(Action.tenant_id == tenant_id, Action.patient_id == patient_id)
+                        .with_for_update()):
+        if a.status in ("pending_ai", "awaiting_approval", "approved"):
+            a.status, a.block_reason, a.completed_at = "blocked", "erased", now
+        elif a.status == "sent":
+            a.status, a.completed_at = "done", now
+        a.draft_body = a.draft_subject = a.call_script = a.sentiment = None
+        a.context = a.reason = a.action_text = ""
+        a.drafts, a.meta = {}, {}
+    db.flush()
+
+
+def export_patient(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID) -> list[dict]:
+    return [{"kind": a.kind, "status": a.status, "created_at": a.created_at, "context": a.context,
+             "text": a.draft_body, "subject": a.draft_subject, "call_note": (a.meta or {}).get("call_note")}
+            for a in db.scalars(select(Action).where(Action.tenant_id == tenant_id, Action.patient_id == patient_id)
+                                .order_by(Action.created_at))]

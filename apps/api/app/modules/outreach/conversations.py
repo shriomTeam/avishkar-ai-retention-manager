@@ -89,6 +89,8 @@ def list_conversations(filter: str = Query("all", pattern="^(all|needs_reply)$")
     out = []
     for m in latest:
         pat, pend = people.get(m.patient_id), pending.get(m.patient_id)
+        if pat is not None and pat.erased_at is not None:
+            continue
         act = actions_by_id.get(m.action_id) if m.action_id else None
         state, label = _state(m, pend, bool(act and act.kind == "reply" and act.approved_by == AUTO_REPLY_BY))
         # A patient's text with no open card is dealt with (STOP, "thanks", resolved by staff), once it has been processed.
@@ -103,7 +105,7 @@ def list_conversations(filter: str = Query("all", pattern="^(all|needs_reply)$")
 @router.get("/{patient_id}")
 def get_conversation(patient_id: uuid.UUID, p: Principal = Depends(require(perm.PATIENTS_VIEW)), db: Session = Depends(get_db)):
     pat = patients.get_patients(db, p.tenant_id, [patient_id]).get(patient_id)
-    if pat is None:
+    if pat is None or pat.erased_at is not None:
         raise HTTPException(404, "Patient not found")
     msgs = list(reversed(db.scalars(select(Message).where(Message.tenant_id == p.tenant_id, Message.patient_id == patient_id)
                                     .order_by(Message.created_at.desc()).limit(200)).all()))

@@ -53,7 +53,7 @@ def _outreach_context(f: Features) -> str:
 
 def segment_counts(db: Session, tenant: Tenant) -> dict[str, int]:
     """How many patients carry each label (dormant, at risk, active, new), as the last scoring left them."""
-    rows = db.execute(select(Patient.segment, func.count()).where(Patient.tenant_id == tenant.id).group_by(Patient.segment)).all()
+    rows = db.execute(select(Patient.segment, func.count()).where(Patient.tenant_id == tenant.id, Patient.erased_at.is_(None)).group_by(Patient.segment)).all()
     return {segment: n for segment, n in rows}
 
 

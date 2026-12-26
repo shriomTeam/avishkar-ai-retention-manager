@@ -527,3 +527,17 @@ def send_test_sms(tenant: Tenant, to: str) -> str:
     provider = get_sms_provider()
     provider.send(to, f"Test message from {tenant.name}, sent with Avishkar. If you can read this, SMS sending works.", tenant.sms_from_number)
     return provider.name
+
+
+def erase_messages(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID) -> None:
+    """The rows stay (delivery receipts and counts point at them). What was said does not."""
+    for m in db.scalars(select(Message).where(Message.tenant_id == tenant_id, Message.patient_id == patient_id)):
+        m.body, m.subject, m.error = "", None, None
+    db.flush()
+
+
+def export_messages(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID) -> list[dict]:
+    return [{"at": m.created_at, "channel": m.channel, "direction": m.direction, "subject": m.subject, "text": m.body,
+             "status": m.status}
+            for m in db.scalars(select(Message).where(Message.tenant_id == tenant_id, Message.patient_id == patient_id)
+                                .order_by(Message.created_at))]

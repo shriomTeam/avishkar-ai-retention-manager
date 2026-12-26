@@ -228,3 +228,15 @@ def ingest_csv(db: Session, tenant_id: uuid.UUID, provider: str, entity: str, da
 
 
 __all__ = ["WebhookAuthError", "detect_csv", "ingest_csv", "ingest_webhook", "replay_failed_webhooks", "sync_connection"]
+
+
+def scrub_stored_events(db: Session, tenant_id: uuid.UUID, identifiers: list[str]) -> None:
+    """Empty the raw webhook payloads that can hold a deleted patient's details. Applied events are never replayed,
+    so all of them are emptied. A failed one is kept for replay unless it mentions this patient."""
+    wanted = [i.lower() for i in identifiers if i and len(i) >= 4]
+    for row in db.scalars(select(IngestEvent).where(IngestEvent.tenant_id == tenant_id, IngestEvent.pipe == "webhook")):
+        if row.status != "failed":
+            row.payload = {}
+        elif any(i in json.dumps(row.payload).lower() for i in wanted):
+            row.payload, row.status = {}, "ignored"  # nothing left to replay
+    db.flush()

@@ -7,6 +7,8 @@ from app.modules.outreach.service import (
     StaffTextError,
     auto_reply_enabled,
     check_eligibility,
+    erase_messages,
+    export_messages,
     is_valid_email,
     messaged_recently,
     process_inbound,
@@ -24,6 +26,7 @@ from app.modules.outreach.service import (
 from app.modules.outreach.status import email_setup_problem, email_summary, sms_summary
 
 __all__ = [
+    "erase_messages", "export_messages",
     "Message", "auto_reply_enabled", "check_eligibility", "get_email_provider", "is_valid_email", "messaged_recently",
     "quiet_hours_delay", "sms_footer", "unsubscribe", "email_setup_problem", "email_summary", "process_inbound",
     "record_email_unsubscribe", "record_inbound_sms", "resolve_conversation", "send_action", "send_staff_text", "StaffTextError", "send_test_email", "send_test_sms", "sms_summary",

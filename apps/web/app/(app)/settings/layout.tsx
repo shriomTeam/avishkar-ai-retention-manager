@@ -15,6 +15,7 @@ const SETTINGS_TABS = [
   { href: "/settings/audit", icon: "ti-file-text", text: T("Audit log") },
   { href: "/settings/sending", icon: "ti-send", text: T("How sending works") },
   { href: "/settings/security", icon: "ti-lock", text: T("Security & privacy") },
+  { href: "/settings/privacy", icon: "ti-user-x", text: T("Patient requests") },
 ];
 
 export default function SettingsLayout({ children }: { children: React.ReactNode }) {
@@ -48,7 +49,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
           : t("Your role cannot change these settings. You can read them here.")}
       </div>
       <nav ref={bar} className={`tabs${more.left ? " tabs--more-left" : ""}${more.right ? " tabs--more-right" : ""}`} aria-label={t("Settings sections")}>
-        {SETTINGS_TABS.filter((x) => x.href !== "/settings/audit" || can("audit.view")).map((x) => (
+        {SETTINGS_TABS.filter((x) => (x.href !== "/settings/audit" || can("audit.view")) && (x.href !== "/settings/privacy" || can("patients.data"))).map((x) => (
           <Link key={x.href} href={x.href} className={`tabs__item${x === active ? " tabs__item--active" : ""}`}
             aria-current={x === active ? "page" : undefined}>
             <i className={`ti ${x.icon}`} aria-hidden="true" /> {t(x.text)}
