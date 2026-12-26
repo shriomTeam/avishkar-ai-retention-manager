@@ -1,4 +1,5 @@
 "use client";
+import { useMedicineGuard } from "@/components/medicine";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useCan } from "@/components/me";
@@ -147,6 +148,7 @@ function Draft({ d, patientId, waiting, autoReply, agent, onDone }: { d: Pending
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const toast = useToast();
+  const { guard, dialog } = useMedicineGuard();
   const run = async (fn: () => Promise<unknown>, ok: string) => {
     setBusy(true); setErr(null);
     try { await fn(); toast(ok); onDone(); } catch (x) { setErr(x instanceof ApiError || x instanceof Error ? x.message : t("Could not do that")); }
@@ -178,9 +180,10 @@ function Draft({ d, patientId, waiting, autoReply, agent, onDone }: { d: Pending
       <div className="draft__title"><i className="ti ti-sparkles" /> {t("AI draft reply · waiting for your approval")}</div>
       <textarea className="note__edit" value={text} maxLength={1000} onChange={(e) => setText(e.target.value)} aria-label={t("Draft reply")} />
       {err && <div className="form-error" role="alert">{err}</div>}
+      {dialog}
       <div className="draft__actions">
         <button className="table__btn" disabled={busy || !text.trim()}
-          onClick={() => run(() => post(`/actions/${d.id}/approve`, text !== d.draft ? { body: text } : {}), t("Reply approved. It goes out now."))}>{t("Approve & send")}</button>
+          onClick={() => run(() => guard((confirm_medicine) => post(`/actions/${d.id}/approve`, { ...(text !== d.draft ? { body: text } : {}), confirm_medicine })), t("Reply approved. It goes out now."))}>{t("Approve & send")}</button>
         <button className="table__btn table__btn--ghost" disabled={busy}
           onClick={() => run(() => post(`/actions/${d.id}/skip`), t("Draft skipped."))}>{t("Skip")}</button>
       </div>
@@ -195,10 +198,11 @@ function Composer({ patientId, name, blocked, humanNeeded, onSent }: { patientId
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const toast = useToast();
+  const { guard, dialog } = useMedicineGuard();
   const send = async () => {
     if (busy || !text.trim()) return;
     setBusy(true); setErr(null);
-    try { await post(`/conversations/${patientId}/send`, { text: text.trim() }); setText(""); toast(t("Text sent.")); onSent(); }
+    try { await guard((confirm_medicine) => post(`/conversations/${patientId}/send`, { text: text.trim(), confirm_medicine })); setText(""); toast(t("Text sent.")); onSent(); }
     catch (x) { setErr(x instanceof ApiError || x instanceof Error ? x.message : t("Could not send the text")); }
     setBusy(false);
   };
@@ -214,6 +218,7 @@ function Composer({ patientId, name, blocked, humanNeeded, onSent }: { patientId
       </div>
       {err && <div className="form-error" role="alert">{err}</div>}
       <div className="draft__help">{t("Goes out now as a text. Sending your own text closes any open reply card for this patient. Texts go out only between 9:00 and 21:00 clinic time.")}</div>
+      {dialog}
     </form>
   );
 }

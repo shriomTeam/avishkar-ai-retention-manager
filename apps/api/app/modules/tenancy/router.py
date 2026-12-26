@@ -140,7 +140,8 @@ def me(p: Principal = Depends(current_principal), db: Session = Depends(get_db))
                  "permissions": sorted(p.permissions)},
         "tenant": {"id": str(t.id), "name": t.name, "location": t.location, "timezone": t.timezone,
                    "demo": service.demo_mode(t),  # the app shows a banner while demo mode is on
-                   "quiet_hours_off": service.quiet_hours_off(t)},  # and while quiet hours are off
+                   "quiet_hours_off": service.quiet_hours_off(t),
+                   "sending_paused": service.sending_paused(t)},  # and while quiet hours are off
     }
 
 

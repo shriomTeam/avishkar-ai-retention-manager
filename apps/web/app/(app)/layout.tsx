@@ -1,4 +1,5 @@
 "use client";
+import { PauseButton } from "@/components/pause";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -109,6 +110,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                 email: me.tenant.demo.email ?? t("nobody (no demo email, emails are blocked)"),
               })}
               {" "}<Link href="/settings">{t("Change in Settings")}</Link>
+            </div>
+          )}
+          {me.tenant.sending_paused && (
+            <div className="demo-banner" role="status">
+              <strong>{t("All messages are paused.")}</strong> {t("Nothing is sent to patients.")}
+              {can("settings.manage") && <>{" "}<PauseButton paused /></>}
             </div>
           )}
           {me.tenant.quiet_hours_off && (

@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.events import emit, reported
+from app.core.message_rules import MedicineNamed, medicine_named
 from app.core.tasks import enqueue
 from app.modules import actions, ai_agent, audit, brand, patients, templates
 from app.modules.outreach import email_config
@@ -21,6 +22,7 @@ from app.modules.tenancy import (
     get_tenant,
     get_tenant_by_sms_number,
     quiet_hours_off,
+    sending_paused,
     tenant_lang,
     tenant_setting,
 )
@@ -142,6 +144,9 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
         return "noop"  # already sent, blocked or cancelled: a duplicate task is harmless
     tenant = get_tenant(db, action.tenant_id)
     patient = patients.get_patient(db, action.tenant_id, action.patient_id)
+    if sending_paused(tenant):  # approved in the same moment as the pause
+        actions.hold(db, action)
+        return "paused"
 
     reason = check_eligibility(db, tenant, patient, action.channel, now, conversational=action.kind == "reply",
                                campaign_id=action.campaign_id)
@@ -356,7 +361,8 @@ class StaffTextError(Exception):
     """A staff text could not be sent. The message says why, in words a clinic person can read."""
 
 
-def send_staff_text(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, text: str, user_email: str) -> Message:
+def send_staff_text(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, text: str, user_email: str,
+                    confirm_medicine: bool = False) -> Message:
     """Send a text that a staff member typed. It goes out now, through the same consent, quiet-hours and demo-mode rules."""
     text = (text or "").strip()
     if not text or len(text) > 1000:
@@ -364,6 +370,8 @@ def send_staff_text(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, te
     tenant = get_tenant(db, tenant_id)
     patient = patients.get_patient(db, tenant_id, patient_id)
     now = datetime.now(timezone.utc)
+    if sending_paused(tenant):
+        raise StaffTextError(actions.PAUSED)
     reason = check_eligibility(db, tenant, patient, "sms", now, conversational=True)
     if reason:
         raise StaffTextError(f"This patient cannot get a text ({reason.replace('_', ' ')}).")
@@ -372,6 +380,9 @@ def send_staff_text(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, te
         raise StaffTextError("Demo mode is on but there is no demo phone number. Add one in Settings.")
     if not label and not quiet_hours_off(tenant) and _quiet_until(tenant, now):
         raise StaffTextError(f"Quiet hours: the clinic cannot text patients between {QUIET_END}:00 and {QUIET_START}:00. Try again later.")
+    medicine = medicine_named(text, ignore=tenant.name)
+    if medicine and not confirm_medicine:
+        raise MedicineNamed(medicine)
     provider = get_sms_provider()
     body = text + sms_footer(tenant)
     try:
@@ -381,6 +392,9 @@ def send_staff_text(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, te
         emit("send_failed", tenant_id=tenant.id, channel="sms", error=exc)
         raise StaffTextError("The text provider refused this message. Nothing was sent.") from exc
     action = actions.record_staff_message(db, patient, text, user_email)
+    if medicine:
+        audit.record(db, tenant.id, "medicine_confirmed", f"{patient.full_name} - sent with a medicine name ({medicine})",
+                     actor_type="user", actor_id=user_email, patient_id=patient.id, action_id=action.id)
     msg = Message(tenant_id=tenant.id, patient_id=patient.id, action_id=action.id, channel="sms", direction="out", body=body,
                   provider=provider.name, provider_message_id=pid, status="sent")
     db.add(msg)
@@ -440,7 +454,8 @@ def _reply_card(db: Session, tenant: Tenant, patient, analysis, body: str, draft
         return "recorded"
     actions.apply_draft(db, a, action_text="SMS reply to the patient", body=draft.sms, subject=None, call_script=None,
                         sentiment=analysis.sentiment, channel="sms", model=get_settings().gemini_model, fallback=False)
-    if auto_reply_enabled(tenant) and _auto_replies_today(db, patient.id, now) < AUTO_REPLIES_PER_DAY:
+    if (auto_reply_enabled(tenant) and not sending_paused(tenant)
+            and _auto_replies_today(db, patient.id, now) < AUTO_REPLIES_PER_DAY):
         actions.approve(db, tenant.id, a.id, AUTO_REPLY_BY)
         audit.record(db, tenant.id, "auto_reply", f"{patient.full_name} - AI reply sent without approval (auto-reply is on)",
                      status="sent", actor_type="system", patient_id=patient.id, action_id=a.id)

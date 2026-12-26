@@ -1,4 +1,6 @@
 "use client";
+import { useCan } from "@/components/me";
+import { PauseButton } from "@/components/pause";
 import Link from "next/link";
 import { useApi } from "@/lib/api";
 import { ErrorState, Loading, SectionHead } from "@/components/ui";
@@ -8,6 +10,7 @@ import { T, useT } from "@/lib/i18n";
 type Rules = {
   clinic: string; timezone: string;
   quiet_hours: { start: number; end: number; off: boolean };
+  paused: boolean;
   weekly_limit: number; today_size: number; retry_days: number; positive_daily_cap: number; cooldown_days: number;
   demo: { enabled: boolean; has_phone: boolean; has_email: boolean };
   auto_reply: boolean; auto_reply_available: boolean; auto_replies_per_day: number; sms_footer: string;
@@ -59,6 +62,7 @@ function Stage({ n, title, when, children }: { n: number; title: string; when: s
 export default function HowSendingWorksPage() {
   const { t, tn, tx } = useT();
   const { data: r, error, reload } = useApi<Rules>("/sending-rules");
+  const can = useCan();
   if (error) return <ErrorState message={error} onRetry={reload} />;
   if (!r) return <Loading rows={3} height={120} />;
 
@@ -124,7 +128,8 @@ export default function HowSendingWorksPage() {
   return (
     <div className="how">
       <SectionHead title={t("How sending works")} sub={tx("Every message from {clinic} passes the checks on this page, every time. If one check fails, the message is not sent and the <link>Audit log</link> says why. Nothing here can be skipped.",
-        { link: (s) => <Link href="/settings/audit">{s}</Link> }, { clinic: r.clinic })} />
+        { link: (s) => <Link href="/settings/audit">{s}</Link> }, { clinic: r.clinic })}
+        actions={can(r.paused ? "settings.manage" : "messages.send") ? <PauseButton paused={r.paused} /> : null} />
 
       <h3 className="h3">{t("Right now at {clinic}", { clinic: r.clinic })}</h3>
       <div className="how-statuses">

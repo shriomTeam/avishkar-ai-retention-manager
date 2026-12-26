@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.core import permissions as perm
 from app.core.db import get_db
+from app.core.message_rules import MedicineNamed
 from app.core.security import Principal, require
 from app.modules import actions
 from app.modules.campaigns import service
@@ -28,6 +29,7 @@ class SendBody(BaseModel):
     selection: Selection
     expected_recipients: int | None = Field(default=None, ge=0)
     channels: list[str] = Field(default_factory=lambda: ["email"])
+    confirm_medicine: bool = False
 
 
 def _fail(exc: CampaignError):
@@ -68,9 +70,12 @@ def test(body: PreviewBody, p: Principal = Depends(require(perm.MESSAGES_BULK_SE
 def send(body: SendBody, p: Principal = Depends(require(perm.MESSAGES_BULK_SEND)), db: Session = Depends(get_db)):
     try:
         campaign, created = service.create(db, get_tenant(db, p.tenant_id), p.email, body.request_id, body.template,
-                                           body.selection, body.expected_recipients, body.channels)
+                                           body.selection, body.expected_recipients, body.channels,
+                                           body.confirm_medicine)
     except CampaignError as exc:
         _fail(exc)
+    except MedicineNamed as exc:
+        raise HTTPException(428, str(exc)) from None
     db.commit()  # cards and outbox rows are saved together; then the first batch is handed to the queue
     if created:
         actions.dispatch_outbox(db)

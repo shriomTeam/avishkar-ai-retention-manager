@@ -8,12 +8,12 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.events import emit
-from app.core.message_rules import has_unfilled_slot, medicine_named
+from app.core.message_rules import MedicineNamed, has_unfilled_slot, medicine_named
 from app.core.tasks import enqueue
 from app.modules import audit
 from app.modules.actions.models import OPEN_STATUSES, Action, Outbox, TodayState
 from app.modules.patients import Patient
-from app.modules.tenancy import get_tenant
+from app.modules.tenancy import get_tenant, sending_paused
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +49,9 @@ def urgency(priority: int) -> tuple[str, str]:
     if priority >= 60:
         return "high", "High"
     return "watch", "Watch"
+
+
+PAUSED = "Messages are paused. Turn them on again to send."
 
 
 class ActionError(Exception):
@@ -229,7 +232,7 @@ def _linked_copy(db: Session, a: Action, channel: str, user_email: str, *, appro
 
 
 def send_card(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email: str,
-              body: str | None = None, subject: str | None = None) -> dict:
+              body: str | None = None, subject: str | None = None, confirm_medicine: bool = False) -> dict:
     """Send a card on every message channel ticked on it; a ticked Call becomes a call task for staff."""
     a = _load(db, tenant_id, action_id, lock=True)
     chosen = selected_channels(a)
@@ -238,7 +241,7 @@ def send_card(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_emai
         raise ActionError("Calls are completed with 'Mark as called'")
     if a.channel != messages[0]:
         use_draft(a, messages[0])
-    approve(db, tenant_id, action_id, user_email, body, subject)
+    approve(db, tenant_id, action_id, user_email, body, subject, confirm_medicine)
     for extra in messages[1:]:
         _linked_copy(db, a, extra, user_email, approved=True)
     call_task = "call" in chosen
@@ -307,7 +310,7 @@ def bulk_send(db: Session, tenant_id: uuid.UUID, channel: str, user_email: str, 
                 set_channels(db, tenant_id, a.id, wanted, user_email)
                 messages += len(send_card(db, tenant_id, a.id, user_email)["sent"])
             sent += 1
-        except ActionError as exc:
+        except (ActionError, MedicineNamed) as exc:  # bulk never answers "send anyway" for a person
             skipped[str(exc)] = skipped.get(str(exc), 0) + 1
     if sent:
         audit.record(db, tenant_id, "bulk_send", f"{messages} messages to {sent} patients approved in bulk",
@@ -357,13 +360,16 @@ def get_action_for_tenant(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUI
 
 
 def approve(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email: str,
-            body: str | None = None, subject: str | None = None) -> Action:
+            body: str | None = None, subject: str | None = None, confirm_medicine: bool = False) -> Action:
     """Approve, optionally with edits. Writes the outbox row in the same transaction."""
     a = _load(db, tenant_id, action_id, lock=True)
     if a.status != "awaiting_approval":
         raise ActionError(f"Action is {a.status}, not awaiting approval")
     if a.channel in TASK_CHANNELS:
         raise ActionError("This task is completed with 'mark as done', not sent")
+    tenant = get_tenant(db, tenant_id)
+    if sending_paused(tenant):
+        raise ActionError(PAUSED)
     patient = db.get(Patient, a.patient_id)
     if body is not None and body.strip() != (a.draft_body or "").strip():
         if not body.strip() or len(body) > MESSAGE_LIMIT:
@@ -377,6 +383,12 @@ def approve(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email:
         _check_text(db, a)
     if not a.draft_body:
         raise ActionError("There is no message to send")
+    medicine = None if needs_template(a) or a.kind != "reply" else medicine_named(a.draft_body, ignore=tenant.name)
+    if medicine:
+        if not confirm_medicine:
+            raise MedicineNamed(medicine)
+        audit.record(db, tenant_id, "medicine_confirmed", f"{patient.full_name} - sent with a medicine name ({medicine})",
+                     actor_type="user", actor_id=user_email, patient_id=patient.id, action_id=a.id)
     a.status, a.approved_by, a.approved_at = "approved", user_email, datetime.now(timezone.utc)
     a.block_reason = None  # a card that came back after an error is being tried again
     row = db.scalar(select(Outbox).where(Outbox.action_id == a.id, Outbox.kind == "send"))
@@ -407,6 +419,27 @@ def back_to_review(db: Session, a: Action) -> None:
     """An approved message that did not go out and needs a new text: staff will see and approve it again."""
     a.status, a.approved_by, a.approved_at, a.edited = "pending_ai", None, None, False
     db.flush()
+
+
+def hold(db: Session, a: Action) -> None:
+    """Messages are paused. An approved card goes back to staff with its text. A campaign message is cancelled:
+    it has no card, so the campaign is sent again."""
+    if a.campaign_id:
+        a.status, a.block_reason, a.completed_at = "blocked", "sending_paused", datetime.now(timezone.utc)
+    else:
+        a.status, a.approved_by, a.approved_at = "awaiting_approval", None, None
+    audit.record(db, a.tenant_id, "held", f"{_name(db, a)} - not sent, messages are paused", patient_id=a.patient_id,
+                 action_id=a.id)
+    db.flush()
+
+
+def hold_approved(db: Session, tenant_id: uuid.UUID) -> int:
+    """Stop every message that is approved but not sent yet."""
+    waiting = db.scalars(select(Action).where(Action.tenant_id == tenant_id, Action.status == "approved")
+                         .with_for_update()).all()
+    for a in waiting:
+        hold(db, a)
+    return len(waiting)
 
 
 def skip(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email: str, reason: str | None = None) -> Action:

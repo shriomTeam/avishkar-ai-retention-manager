@@ -120,6 +120,8 @@ const frDate = (m: RegExpMatchArray, i: number) => `${m[i + 2]}/${m[i + 1]}/${m[
 const stepFr = (name: string) => ({ "Thank-you": "Remerciement", Reminder: "Rappel", "Follow-up": "Relance", Call: "Appel" } as Record<string, string>)[name] ?? name;
 
 const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
+  [/^This message names a prescription medicine: "(.+)"$/, (m) => `Ce message nomme un médicament sur ordonnance : « ${m[1]} »`],
+  [/^Messages are paused\. Turn them on again to send\.$/, () => "Les messages sont en pause. Réactivez-les pour envoyer."],
   [/^Take out "(.+)": a message may not name a prescription medicine$/, (m) => `Retirez « ${m[1]} » : un message ne peut pas nommer un médicament sur ordonnance`],
   [/^Names a prescription medicine: (.+)$/, (m) => `Nomme un médicament sur ordonnance : ${m[1]}`],
   [/^Unknown detail: (.+)$/, (m) => `Détail inconnu : ${m[1]}`],

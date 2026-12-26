@@ -196,8 +196,23 @@ def tenant_lang(tenant: Tenant) -> str:
 
 
 def quiet_hours_off(tenant: Tenant) -> bool:
-    """Test switch (Settings, owner only). While on, texts are not held for the 9:00 to 21:00 quiet hours."""
-    return bool((tenant.settings or {}).get("quiet_hours_off"))
+    """Test switch (Settings, owner only). While on, texts are not held for the 9:00 to 21:00 quiet hours.
+    It does nothing in production, whatever was saved."""
+    return quiet_hours_switch_shown() and bool((tenant.settings or {}).get("quiet_hours_off"))
+
+
+def quiet_hours_switch_shown() -> bool:
+    return get_settings().env.lower() not in ("prod", "production")
+
+
+def sending_paused(tenant: Tenant) -> bool:
+    """"Pause all messages" is on: nothing is sent to patients, except the HELP answer carriers require."""
+    return bool((tenant.settings or {}).get("sending_paused"))
+
+
+def set_sending_paused(db: Session, tenant: Tenant, paused: bool) -> None:
+    tenant.settings = {**(tenant.settings or {}), "sending_paused": paused}
+    db.flush()
 
 
 def read_settings(tenant: Tenant) -> dict:
@@ -207,6 +222,7 @@ def read_settings(tenant: Tenant) -> dict:
     d = demo_mode(tenant)
     out.update(demo_mode=d["enabled"], demo_phone=d["phone"] or "", demo_email=d["email"] or "")
     out["quiet_hours_off"] = quiet_hours_off(tenant)
+    out["quiet_hours_switch"] = quiet_hours_switch_shown()
     out["language"] = tenant_lang(tenant)
     return out
 

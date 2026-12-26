@@ -11,7 +11,7 @@ type S = {
   name: string; location: string; timezone: string; sms_from_number: string | null; hipaa_baa_signed_on: string | null;
   dormant_days: number; today_digest_size: number; max_messages_per_patient_per_7d: number;
   booking_url: string; review_url: string; limits: Record<string, [number, number]>;
-  demo_mode: boolean; demo_phone: string; demo_email: string; quiet_hours_off: boolean; language: "en" | "fr";
+  demo_mode: boolean; demo_phone: string; demo_email: string; quiet_hours_off: boolean; quiet_hours_switch: boolean; language: "en" | "fr";
 };
 
 const RULES: { key: keyof S; label: string; help: string }[] = [
@@ -107,17 +107,19 @@ export default function SettingsPage() {
               )}
             </div>
 
-            <div className={`demo-box${f.quiet_hours_off ? " demo-box--on" : ""}`}>
-              <label className="demo-switch">
-                <input type="checkbox" role="switch" disabled={!isOwner} checked={f.quiet_hours_off}
-                  onChange={(e) => set("quiet_hours_off", e.target.checked)} aria-describedby="quiet-help" />
-                <span className="demo-switch__track" aria-hidden="true"><span className="demo-switch__thumb" /></span>
-                <span className="demo-switch__label">{t("Turn off quiet hours (test only)")}</span>
-              </label>
-              <p id="quiet-help" className="demo-box__help">
-                {tx("Normally texts wait until 9:00 in the morning if you send after 21:00. When this is on, texts go out at any hour. <b>Use it only for tests.</b> With Demo mode off, real patients can get a text at night. Turn it off before real use.", { b: (s) => <strong>{s}</strong> })}
-              </p>
-            </div>
+            {f.quiet_hours_switch && (
+              <div className={`demo-box${f.quiet_hours_off ? " demo-box--on" : ""}`}>
+                <label className="demo-switch">
+                  <input type="checkbox" role="switch" disabled={!isOwner} checked={f.quiet_hours_off}
+                    onChange={(e) => set("quiet_hours_off", e.target.checked)} aria-describedby="quiet-help" />
+                  <span className="demo-switch__track" aria-hidden="true"><span className="demo-switch__thumb" /></span>
+                  <span className="demo-switch__label">{t("Turn off quiet hours (test only)")}</span>
+                </label>
+                <p id="quiet-help" className="demo-box__help">
+                  {tx("Normally texts wait until 9:00 in the morning if you send after 21:00. When this is on, texts go out at any hour. <b>Use it only for tests.</b> With Demo mode off, real patients can get a text at night. Turn it off before real use.", { b: (s) => <strong>{s}</strong> })}
+                </p>
+              </div>
+            )}
           </div>
 
           <div className="card">

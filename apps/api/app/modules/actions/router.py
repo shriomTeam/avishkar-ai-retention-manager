@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core import permissions as perm
 from app.core.db import get_db
+from app.core.message_rules import MedicineNamed
 from app.core.security import Principal, require
 from app.modules import outreach, patients, reports, rules, templates
 from app.modules.actions import service
@@ -24,6 +25,7 @@ VIEWS = ("today", "contacted", "booked", "skipped")
 class ApproveBody(BaseModel):
     body: str | None = Field(None, max_length=1000)
     subject: str | None = Field(None, max_length=200)
+    confirm_medicine: bool = False
 
 
 class BulkBody(BaseModel):
@@ -64,6 +66,8 @@ def _handle(fn, *args, **kw):
         raise HTTPException(404, "Action not found") from None
     except service.ActionError as exc:
         raise HTTPException(409, str(exc)) from None
+    except MedicineNamed as exc:
+        raise HTTPException(428, str(exc)) from None  # 428: the screen asks "Send anyway?"
 
 
 def _day_bounds(tz: ZoneInfo, now: datetime):
@@ -281,7 +285,8 @@ def bulk_send(body: BulkSendBody, p: Principal = Depends(require(perm.MESSAGES_B
 def approve(action_id: uuid.UUID, body: ApproveBody | None = None, p: Principal = Depends(require(perm.MESSAGES_SEND)),
             db: Session = Depends(get_db)):
     body = body or ApproveBody()
-    result = _handle(service.send_card, db, p.tenant_id, action_id, p.email, body.body, body.subject)
+    result = _handle(service.send_card, db, p.tenant_id, action_id, p.email, body.body, body.subject,
+                     body.confirm_medicine)
     db.commit()  # approvals and outbox rows are one transaction; then hand off
     service.dispatch_outbox(db)
     return {"ok": True, **result}
@@ -295,7 +300,7 @@ def approve_bulk(body: BulkBody, p: Principal = Depends(require(perm.MESSAGES_BU
             with db.begin_nested():
                 service.send_card(db, p.tenant_id, aid, p.email)  # every channel ticked on the card
             ok += 1
-        except (LookupError, service.ActionError) as exc:
+        except (LookupError, service.ActionError, MedicineNamed) as exc:
             failed.append({"id": str(aid), "error": str(exc)})
     db.commit()
     service.dispatch_outbox(db)

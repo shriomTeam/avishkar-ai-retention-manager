@@ -10,7 +10,7 @@ export type Permission =
 export type Me = {
   user: { id: string; email: string; name: string; role: string; role_name: string | null; permissions: Permission[] };
   tenant: { id: string; name: string; location: string; timezone: string;
-    demo?: { enabled: boolean; phone: string | null; email: string | null }; quiet_hours_off?: boolean };
+    demo?: { enabled: boolean; phone: string | null; email: string | null }; quiet_hours_off?: boolean; sending_paused?: boolean };
 };
 export const MeCtx = createContext<Me | null>(null);
 export const useMe = () => useContext(MeCtx);
