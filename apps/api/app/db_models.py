@@ -8,10 +8,12 @@ from app.modules.campaigns.models import Campaign  # noqa: F401
 from app.modules.connectors.models import Connection  # noqa: F401
 from app.modules.nurture.models import NurtureImport, NurtureJourney, NurtureService  # noqa: F401
 from app.modules.outreach.models import Message  # noqa: F401
-from app.modules.patients.models import (  # noqa: F401
+from app.modules.patients.models import (  # noqa: F401  # noqa: F401
     Appointment,
     CatalogService,
+    ConsentEvent,
     InventoryItem,
+    OptOut,
     Patient,
     PatientPackage,
     RiskSnapshot,

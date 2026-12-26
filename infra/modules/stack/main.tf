@@ -278,8 +278,9 @@ module "migrate_job" {
   max_retries           = 0
   labels                = local.labels
   env                   = { ENV = var.env }
-  secret_env            = { DATABASE_URL = local.secret_ids["database-url"] }
-  depends_on            = [google_project_service.apis, google_secret_manager_secret_iam_member.runtime]
+  # SECRETS_KEY: a migration that fills the opt-out list must use the same key as the app.
+  secret_env = local.secret_env_job
+  depends_on = [google_project_service.apis, google_secret_manager_secret_iam_member.runtime]
 }
 
 # ---------------- Schedules ----------------

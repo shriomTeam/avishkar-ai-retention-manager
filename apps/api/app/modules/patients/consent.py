@@ -1,0 +1,99 @@
+"""Permission to message a patient: the flags on the patient, the opt-out list and the history.
+
+Every change goes through here (or through `sync_record`, which upsert_patient calls), so the three stay in step.
+"""
+
+import uuid
+from datetime import datetime, timezone
+
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.orm import Session
+
+from app.core.fingerprint import fingerprint
+from app.modules.patients.models import ConsentEvent, OptOut, Patient
+
+# channel: (where the address is, the permission flag, when the person opted out)
+FIELDS = {"sms": ("phone", "sms_opt_in", "sms_opted_out_at"), "email": ("email", "email_opt_in", "email_opted_out_at")}
+
+
+def listed(db: Session, tenant_id: uuid.UUID, channel: str, address: str | None) -> OptOut | None:
+    if not address:
+        return None
+    return db.scalar(select(OptOut).where(OptOut.tenant_id == tenant_id, OptOut.channel == channel,
+                                          OptOut.fingerprint == fingerprint(channel, address), OptOut.lifted_at.is_(None)))
+
+
+def record(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID | None, channel: str, granted: bool, source: str) -> None:
+    db.add(ConsentEvent(tenant_id=tenant_id, patient_id=patient_id, channel=channel, granted=granted, source=source[:32],
+                        actor=db.info.get("actor", "")))
+
+
+def history(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID) -> list[ConsentEvent]:
+    return list(db.scalars(select(ConsentEvent).where(
+        ConsentEvent.tenant_id == tenant_id, ConsentEvent.patient_id == patient_id).order_by(ConsentEvent.id.desc())))
+
+
+def _sharing(db: Session, tenant_id: uuid.UUID, channel: str, address: str | None) -> list[Patient]:
+    """Every patient of the clinic with this number or address."""
+    if not address:
+        return []
+    column = Patient.phone if channel == "sms" else func.lower(Patient.email)
+    value = address if channel == "sms" else address.strip().lower()
+    return list(db.scalars(select(Patient).where(Patient.tenant_id == tenant_id, column == value)))
+
+
+def opt_out(db: Session, tenant_id: uuid.UUID, channel: str, address: str | None, source: str,
+            patient: Patient | None = None) -> None:
+    """The person said stop. Safe to repeat. Works for a number nobody has yet."""
+    _, flag, out_at = FIELDS[channel]
+    now = datetime.now(timezone.utc)
+    if address:
+        db.execute(insert(OptOut).values(tenant_id=tenant_id, channel=channel, fingerprint=fingerprint(channel, address),
+                                         source=source, created_at=now)
+                   .on_conflict_do_nothing(index_elements=["tenant_id", "channel", "fingerprint"],
+                                           index_where=OptOut.lifted_at.is_(None)))
+    people = {p.id: p for p in _sharing(db, tenant_id, channel, address)}
+    if patient is not None:
+        people[patient.id] = patient
+    for p in people.values():
+        if getattr(p, out_at) is None:
+            setattr(p, flag, False)
+            setattr(p, out_at, now)
+            record(db, tenant_id, p.id, channel, False, source)
+    if not people:
+        record(db, tenant_id, None, channel, False, source)
+    db.flush()
+
+
+def lift(db: Session, tenant_id: uuid.UUID, channel: str, address: str | None) -> None:
+    entry = listed(db, tenant_id, channel, address)
+    if entry:
+        entry.lifted_at = datetime.now(timezone.utc)
+        db.flush()
+
+
+def opt_in(db: Session, patient: Patient, channel: str, source: str) -> None:
+    """The person asked for messages again. Others who share the address lose the opt-out, but gain no permission."""
+    address_field, flag, out_at = FIELDS[channel]
+    address = getattr(patient, address_field)
+    lift(db, patient.tenant_id, channel, address)
+    for p in _sharing(db, patient.tenant_id, channel, address):
+        setattr(p, out_at, None)
+    setattr(patient, out_at, None)
+    setattr(patient, flag, True)
+    record(db, patient.tenant_id, patient.id, channel, True, source)
+    db.flush()
+
+
+def sync_record(db: Session, patient: Patient, before: dict[str, bool]) -> None:
+    """After an import or a sync wrote a patient: apply the opt-out list, then note what changed."""
+    for channel, (address_field, flag, out_at) in FIELDS.items():
+        entry = listed(db, patient.tenant_id, channel, getattr(patient, address_field))
+        if entry and getattr(patient, out_at) is None:
+            setattr(patient, flag, False)
+            setattr(patient, out_at, entry.created_at)
+            record(db, patient.tenant_id, patient.id, channel, False, "opt_out_list")
+        elif bool(getattr(patient, flag)) != before[channel]:
+            record(db, patient.tenant_id, patient.id, channel, not before[channel], patient.source)
+    db.flush()

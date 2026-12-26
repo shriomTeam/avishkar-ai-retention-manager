@@ -1,4 +1,5 @@
 "use client";
+import { useMedicineGuard } from "@/components/medicine";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, money, post } from "@/lib/api";
 import { useToast } from "@/components/toast";
@@ -22,6 +23,7 @@ const PAGE = 100;
 export function CampaignWizard({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const { t, tn, ts } = useT();
   const toast = useToast();
+  const { guard: askMedicine, dialog: medicineDialog } = useMedicineGuard();
   const [step, setStep] = useState<Step>("who");
   // How the campaign goes out: by email, by text message, or both. At least one stays ticked.
   const [useEmail, setUseEmail] = useState(true);
@@ -129,7 +131,7 @@ export function CampaignWizard({ onClose, onDone }: { onClose: () => void; onDon
     if (sending.current || !prev) return;
     sending.current = true; setBusy(true); setSendErr(null);
     try {
-      const s = await post<Status>("/bulk-email/send", { request_id: requestId.current, template, selection, expected_recipients: prev.recipients, channels });
+      const s = await askMedicine((confirm_medicine) => post<Status>("/bulk-email/send", { request_id: requestId.current, template, selection, expected_recipients: prev.recipients, channels, confirm_medicine }));
       setStatus(s); setStep("progress"); onDone();
     } catch (e) {
       setSendErr(e instanceof Error ? e.message : t("Could not send"));
@@ -328,6 +330,7 @@ export function CampaignWizard({ onClose, onDone }: { onClose: () => void; onDon
             <div className="modal__actions"><button className="conn__btn conn__btn--primary" onClick={onClose}>{t("Close")}</button></div>
           </>
         )}
+        {medicineDialog}
       </div>
     </div>
   );

@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.events import emit, reported
+from app.core.message_rules import MedicineNamed, medicine_named
 from app.core.tasks import enqueue
 from app.modules import actions, ai_agent, audit, brand, patients, templates
 from app.modules.outreach import email_config
@@ -21,6 +22,7 @@ from app.modules.tenancy import (
     get_tenant,
     get_tenant_by_sms_number,
     quiet_hours_off,
+    sending_paused,
     tenant_lang,
     tenant_setting,
 )
@@ -84,10 +86,14 @@ def check_eligibility(db: Session, tenant: Tenant, patient, channel: str, now: d
     if channel == "sms":
         if patient.sms_opted_out_at is not None or not patient.sms_opt_in:
             return "no_sms_consent"
+        if patients.opted_out(db, tenant.id, "sms", patient.phone):
+            return "no_sms_consent"
         if not patient.phone:
             return "no_phone_number"
     elif channel == "email":
         if patient.email_opted_out_at is not None or not patient.email_opt_in:
+            return "no_email_consent"
+        if patients.opted_out(db, tenant.id, "email", patient.email):
             return "no_email_consent"
         if email_config.live() and not email_config.email_settings(tenant)["postal_address"]:
             return "email_not_configured"  # CAN-SPAM: every marketing email needs the clinic's postal address
@@ -138,6 +144,9 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
         return "noop"  # already sent, blocked or cancelled: a duplicate task is harmless
     tenant = get_tenant(db, action.tenant_id)
     patient = patients.get_patient(db, action.tenant_id, action.patient_id)
+    if sending_paused(tenant):  # approved in the same moment as the pause
+        actions.hold(db, action)
+        return "paused"
 
     reason = check_eligibility(db, tenant, patient, action.channel, now, conversational=action.kind == "reply",
                                campaign_id=action.campaign_id)
@@ -251,6 +260,11 @@ def record_inbound_sms(db: Session, to_number: str, from_number: str, body: str,
                                                Message.direction == "out").order_by(Message.created_at.desc()).limit(1))
         patient = patients.get_patient(db, tenant.id, last.patient_id) if last else patient
     if patient is None:
+        intent = ai_agent.keyword_intent(body)
+        if intent == "opt_out":
+            patients.opt_out(db, tenant.id, "sms", from_number, "reply")  # covers a record imported later
+        elif intent == "opt_in":
+            patients.lift_opt_out(db, tenant.id, "sms", from_number)
         return "unknown_patient"
     msg = Message(tenant_id=tenant.id, patient_id=patient.id, channel="sms", direction="in", body=body[:2000],
                   provider="twilio", provider_message_id=provider_message_id, status="received")
@@ -347,7 +361,8 @@ class StaffTextError(Exception):
     """A staff text could not be sent. The message says why, in words a clinic person can read."""
 
 
-def send_staff_text(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, text: str, user_email: str) -> Message:
+def send_staff_text(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, text: str, user_email: str,
+                    confirm_medicine: bool = False) -> Message:
     """Send a text that a staff member typed. It goes out now, through the same consent, quiet-hours and demo-mode rules."""
     text = (text or "").strip()
     if not text or len(text) > 1000:
@@ -355,6 +370,8 @@ def send_staff_text(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, te
     tenant = get_tenant(db, tenant_id)
     patient = patients.get_patient(db, tenant_id, patient_id)
     now = datetime.now(timezone.utc)
+    if sending_paused(tenant):
+        raise StaffTextError(actions.PAUSED)
     reason = check_eligibility(db, tenant, patient, "sms", now, conversational=True)
     if reason:
         raise StaffTextError(f"This patient cannot get a text ({reason.replace('_', ' ')}).")
@@ -363,6 +380,9 @@ def send_staff_text(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, te
         raise StaffTextError("Demo mode is on but there is no demo phone number. Add one in Settings.")
     if not label and not quiet_hours_off(tenant) and _quiet_until(tenant, now):
         raise StaffTextError(f"Quiet hours: the clinic cannot text patients between {QUIET_END}:00 and {QUIET_START}:00. Try again later.")
+    medicine = medicine_named(text, ignore=tenant.name)
+    if medicine and not confirm_medicine:
+        raise MedicineNamed(medicine)
     provider = get_sms_provider()
     body = text + sms_footer(tenant)
     try:
@@ -372,6 +392,9 @@ def send_staff_text(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, te
         emit("send_failed", tenant_id=tenant.id, channel="sms", error=exc)
         raise StaffTextError("The text provider refused this message. Nothing was sent.") from exc
     action = actions.record_staff_message(db, patient, text, user_email)
+    if medicine:
+        audit.record(db, tenant.id, "medicine_confirmed", f"{patient.full_name} - sent with a medicine name ({medicine})",
+                     actor_type="user", actor_id=user_email, patient_id=patient.id, action_id=action.id)
     msg = Message(tenant_id=tenant.id, patient_id=patient.id, action_id=action.id, channel="sms", direction="out", body=body,
                   provider=provider.name, provider_message_id=pid, status="sent")
     db.add(msg)
@@ -431,7 +454,8 @@ def _reply_card(db: Session, tenant: Tenant, patient, analysis, body: str, draft
         return "recorded"
     actions.apply_draft(db, a, action_text="SMS reply to the patient", body=draft.sms, subject=None, call_script=None,
                         sentiment=analysis.sentiment, channel="sms", model=get_settings().gemini_model, fallback=False)
-    if auto_reply_enabled(tenant) and _auto_replies_today(db, patient.id, now) < AUTO_REPLIES_PER_DAY:
+    if (auto_reply_enabled(tenant) and not sending_paused(tenant)
+            and _auto_replies_today(db, patient.id, now) < AUTO_REPLIES_PER_DAY):
         actions.approve(db, tenant.id, a.id, AUTO_REPLY_BY)
         audit.record(db, tenant.id, "auto_reply", f"{patient.full_name} - AI reply sent without approval (auto-reply is on)",
                      status="sent", actor_type="system", patient_id=patient.id, action_id=a.id)
@@ -481,7 +505,7 @@ def update_delivery(db: Session, provider_message_id: str, status: str, error: s
 def record_email_unsubscribe(db: Session, provider_message_id: str) -> None:
     msg = db.scalar(select(Message).where(Message.provider_message_id == provider_message_id.split(".")[0]))
     if msg:
-        patients.mark_email_opted_out(db, msg.patient_id)
+        patients.mark_email_opted_out(db, msg.patient_id, source="provider")
         audit.record(db, msg.tenant_id, "reply_received", "Patient unsubscribed from email", status="replied",
                      actor_type="patient", patient_id=msg.patient_id)
 

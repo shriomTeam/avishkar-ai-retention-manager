@@ -34,5 +34,12 @@ def medicine_named(text: str, ignore: str = "") -> str | None:
     return m.group(1) if m else None
 
 
+class MedicineNamed(Exception):
+    """A text a person wrote names a prescription medicine. They are asked, and may send it anyway."""
+
+    def __init__(self, medicine: str):
+        super().__init__(f'This message names a prescription medicine: "{medicine}"')
+
+
 def has_unfilled_slot(text: str) -> bool:
     return bool(_SLOT.search(text or ""))

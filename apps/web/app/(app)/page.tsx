@@ -1,8 +1,10 @@
 "use client";
+import { useMedicineGuard } from "@/components/medicine";
 import Link from "next/link";
 import { useCan } from "@/components/me";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { post, useApi, money } from "@/lib/api";
+import { PermissionLink } from "@/components/permission";
 import { useToast } from "@/components/toast";
 import { Chips, Crumb, Empty, ErrorState, Loading, Modal } from "@/components/ui";
 import { HowMade, type Made } from "@/components/how-made";
@@ -230,6 +232,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
   const [busy, setBusy] = useState(false);
   const [writing, setWriting] = useState<string | null>(null);  // shown while the card changes
   const toast = useToast();
+  const { guard, dialog } = useMedicineGuard();
   useEffect(() => { setText(own); setEditing(false); }, [own, c.channel]);
 
   const can = useCan();
@@ -256,7 +259,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
     ? (needsReason && c.channel === "call" ? setAsking("call")
       : act(() => post(`/actions/${c.id}/called`, { outcome: c.channel === "in_person" ? "flagged" : "reached" }),
           c.channel === "in_person" ? t("Flagged for the next visit") : t("Marked as called")))
-    : act(() => post(`/actions/${c.id}/approve`, editing ? { body: text } : {}),
+    : act(() => guard((confirm_medicine) => post(`/actions/${c.id}/approve`, { ...(editing ? { body: text } : {}), confirm_medicine })),
         t("{what} approved. Sending now.", { what: messages.map((m) => NAMES[m][0].toUpperCase() + NAMES[m].slice(1)).join(t(" and ")) }) +
         (withCall ? ` ${t("Call task added.")}` : ""));
 
@@ -294,6 +297,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
         )}
         <div className="note__identity">
           <div className="note__name">{c.patient.name}</div>
+          <PermissionLink patientId={c.patient.id} />
           <div className="note__context">{show(c.context)}</div>
         </div>
         <span className={`note__badge badge--${c.badge.type}`}>{ts(c.badge.label)}</span>
@@ -340,6 +344,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
         <div className="note__reach-why">{c.channels.filter((o) => !o.available).map((o) => `${ts(o.label)}: ${ts(o.reason)}`).join(" · ")}</div>
       )}
 
+      {dialog}
       {writing ? (
         <div className="note__preview note__preview--plain note__writing" aria-live="polite">{writing}</div>
       ) : editing ? (
