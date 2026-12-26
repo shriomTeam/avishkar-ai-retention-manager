@@ -93,7 +93,7 @@ def create_action(db: Session, patient: Patient, kind: str, *, source: str = "ru
             db.flush()
     except IntegrityError:
         return None  # an open action of this kind already exists
-    audit.record(db, patient.tenant_id, "action_created", f"{patient.full_name} - {KIND_LABELS.get(kind, kind)} suggested",
+    audit.record(db, patient.tenant_id, "action_created", f"{audit.PATIENT} - {KIND_LABELS.get(kind, kind)} suggested",
                  status="queued", patient_id=patient.id, action_id=a.id, meta={"source": source})
     return a
 
@@ -199,7 +199,7 @@ def set_channels(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, channe
     use_draft(a, primary)
     a.channels, a.edited = wanted, False
     a.action_text = f"{KIND_LABELS.get(a.kind, a.kind)} by {' + '.join(CHANNEL_NAMES[c] for c in wanted)}"
-    audit.record(db, tenant_id, "channel_changed", f"{patient.full_name} - {' + '.join(CHANNEL_NAMES[c] for c in wanted)}",
+    audit.record(db, tenant_id, "channel_changed", f"{audit.PATIENT} - {' + '.join(CHANNEL_NAMES[c] for c in wanted)}",
                  actor_type="user", actor_id=user_email, patient_id=patient.id, action_id=a.id)
     db.flush()
     return a
@@ -375,7 +375,7 @@ def approve(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email:
         if not body.strip() or len(body) > MESSAGE_LIMIT:
             raise ActionError(f"Message must be 1 to {MESSAGE_LIMIT} characters")
         a.draft_body, a.edited = body.strip(), True
-        audit.record(db, tenant_id, "edit", f"{patient.full_name} - message edited before sending",
+        audit.record(db, tenant_id, "edit", f"{audit.PATIENT} - message edited before sending",
                      actor_type="user", actor_id=user_email, patient_id=patient.id, action_id=a.id)
     if subject is not None and a.channel == "email" and subject.strip()[:200] != (a.draft_subject or ""):
         a.draft_subject, a.edited = subject.strip()[:200], True
@@ -387,7 +387,7 @@ def approve(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email:
     if medicine:
         if not confirm_medicine:
             raise MedicineNamed(medicine)
-        audit.record(db, tenant_id, "medicine_confirmed", f"{patient.full_name} - sent with a medicine name ({medicine})",
+        audit.record(db, tenant_id, "medicine_confirmed", f"{audit.PATIENT} - sent with a medicine name ({medicine})",
                      actor_type="user", actor_id=user_email, patient_id=patient.id, action_id=a.id)
     a.status, a.approved_by, a.approved_at = "approved", user_email, datetime.now(timezone.utc)
     a.block_reason = None  # a card that came back after an error is being tried again
@@ -397,7 +397,7 @@ def approve(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email:
     else:  # one outbox row per action: send it again
         row.status, row.run_at, row.dispatched_at, row.last_error = "pending", None, None, None
         row.attempts += 1
-    audit.record(db, tenant_id, "approval", f"{patient.full_name} - {a.channel.upper()} approved",
+    audit.record(db, tenant_id, "approval", f"{audit.PATIENT} - {a.channel.upper()} approved",
                  status="sent", actor_type="user", actor_id=user_email, patient_id=patient.id, action_id=a.id)
     db.flush()
     return a
@@ -428,7 +428,7 @@ def hold(db: Session, a: Action) -> None:
         a.status, a.block_reason, a.completed_at = "blocked", "sending_paused", datetime.now(timezone.utc)
     else:
         a.status, a.approved_by, a.approved_at = "awaiting_approval", None, None
-    audit.record(db, a.tenant_id, "held", f"{_name(db, a)} - not sent, messages are paused", patient_id=a.patient_id,
+    audit.record(db, a.tenant_id, "held", f"{audit.PATIENT} - not sent, messages are paused", patient_id=a.patient_id,
                  action_id=a.id)
     db.flush()
 
@@ -458,7 +458,7 @@ def _skip(db: Session, a: Action, user_email: str, reason: str | None) -> None:
     a.status, a.skipped_by, a.completed_at = "skipped", user_email, datetime.now(timezone.utc)
     a.skip_reason = reason
     why = f" ({reason.replace('_', ' ')})" if reason else ""
-    audit.record(db, a.tenant_id, "skip", f"{_name(db, a)} - action skipped{why}", actor_type="user", actor_id=user_email,
+    audit.record(db, a.tenant_id, "skip", f"{audit.PATIENT} - action skipped{why}", actor_type="user", actor_id=user_email,
                  patient_id=a.patient_id, action_id=a.id)
 
 
@@ -472,7 +472,7 @@ def restore(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email:
                                                Action.status == "skipped", Action.skip_reason.is_not(None),
                                                Action.restored_at.is_(None))):
         old.restored_at = now
-    audit.record(db, tenant_id, "restore", f"{_name(db, a)} - taken off the skipped list", actor_type="user",
+    audit.record(db, tenant_id, "restore", f"{audit.PATIENT} - taken off the skipped list", actor_type="user",
                  actor_id=user_email, patient_id=a.patient_id, action_id=a.id)
 
 
@@ -492,13 +492,13 @@ def mark_called(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_em
         a.meta = {**(a.meta or {}), "call_note": note}
     if a.kind == "nurture_call" and outcome == "no_answer":  # the call card stays open to try again
         a.attempts, a.attempted_at, a.call_outcome = (a.attempts or 0) + 1, now, outcome
-        audit.record(db, tenant_id, "call_attempt", f"{_name(db, a)} - called, no answer (try {a.attempts})",
+        audit.record(db, tenant_id, "call_attempt", f"{audit.PATIENT} - called, no answer (try {a.attempts})",
                      status="done", actor_type="user", actor_id=user_email, patient_id=a.patient_id, action_id=a.id)
         return a
     if a.kind == "outreach":
         if outcome == "no_answer":  # no one was reached: the patient stays on Today and the card shows the attempt
             a.attempts, a.attempted_at, a.call_outcome = (a.attempts or 0) + 1, now, outcome
-            audit.record(db, tenant_id, "call_attempt", f"{_name(db, a)} - called, no answer (try {a.attempts})",
+            audit.record(db, tenant_id, "call_attempt", f"{audit.PATIENT} - called, no answer (try {a.attempts})",
                          status="done", actor_type="user", actor_id=user_email, patient_id=a.patient_id, action_id=a.id)
             return a
         if outcome in ("wrong_number", "not_interested"):  # leaves Today and does not come back by itself
@@ -512,7 +512,7 @@ def mark_called(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_em
     if outcome == "booked":
         a.booked_at = now
     what = "flagged for the next visit" if a.channel == "in_person" else f"call completed ({outcome.replace('_', ' ')})"
-    audit.record(db, tenant_id, "call_done", f"{_name(db, a)} - {what}",
+    audit.record(db, tenant_id, "call_done", f"{audit.PATIENT} - {what}",
                  status="sent", actor_type="user", actor_id=user_email, patient_id=a.patient_id, action_id=a.id)
     return a
 
@@ -526,7 +526,7 @@ def resolve_followup(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, u
     now = datetime.now(timezone.utc)
     for a in rows:
         a.status, a.call_outcome, a.completed_at = "done", "resolved", now
-        audit.record(db, tenant_id, "escalation_resolved", f"{_name(db, a)} - marked resolved",
+        audit.record(db, tenant_id, "escalation_resolved", f"{audit.PATIENT} - marked resolved",
                      status="done", actor_type="user", actor_id=user_email, patient_id=a.patient_id, action_id=a.id)
     return len(rows)
 
@@ -545,11 +545,6 @@ def record_staff_message(db: Session, patient: Patient, body: str, user_email: s
     resolve_followup(db, patient.tenant_id, patient.id, user_email)
     db.flush()
     return a
-
-
-def _name(db: Session, a: Action) -> str:
-    p = db.get(Patient, a.patient_id)
-    return p.full_name if p else "Patient"
 
 
 # ---------- outbox dispatcher ----------
@@ -612,14 +607,14 @@ def _keep_on_today(db: Session, action: Action, reason: str) -> bool:
 def mark_blocked(db: Session, action: Action, reason: str) -> None:
     if not _keep_on_today(db, action, reason):
         action.status, action.block_reason, action.completed_at = "blocked", reason, datetime.now(timezone.utc)
-    audit.record(db, action.tenant_id, "blocked", f"{_name(db, action)} - not sent ({reason.replace('_', ' ')})",
+    audit.record(db, action.tenant_id, "blocked", f"{audit.PATIENT} - not sent ({reason.replace('_', ' ')})",
                  status="escalated", patient_id=action.patient_id, action_id=action.id, meta={"reason": reason})
 
 
 def mark_failed(db: Session, action: Action, reason: str) -> None:
     if not _keep_on_today(db, action, reason):
         action.status, action.block_reason, action.completed_at = "failed", reason[:64], datetime.now(timezone.utc)
-    audit.record(db, action.tenant_id, "send_failed", f"{_name(db, action)} - send failed", status="escalated",
+    audit.record(db, action.tenant_id, "send_failed", f"{audit.PATIENT} - send failed", status="escalated",
                  patient_id=action.patient_id, action_id=action.id, meta={"reason": reason[:200]})
 
 

@@ -158,7 +158,7 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
         reason = templates.send_problem(db, action, tenant.name)
         if reason == "template_retired":  # approved by staff, then the template was taken out: pick again, staff look again
             actions.back_to_review(db, action)
-            audit.record(db, tenant.id, "template_retired", f"{patient.full_name} - message withdrawn, a new one is on the card",
+            audit.record(db, tenant.id, "template_retired", f"{audit.PATIENT} - message withdrawn, a new one is on the card",
                          status="queued", patient_id=patient.id, action_id=action.id)
             templates.write_action(db, action.id, now)
             return "picked_again"
@@ -176,7 +176,7 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
         later = _quiet_until(tenant, now)
         if later:
             actions.reschedule_send(db, action, later)
-            audit.record(db, tenant.id, "rescheduled", f"{patient.full_name} - SMS held for quiet hours",
+            audit.record(db, tenant.id, "rescheduled", f"{audit.PATIENT} - SMS held for quiet hours",
                          status="queued", patient_id=patient.id, action_id=action.id)
             return "rescheduled"
 
@@ -224,7 +224,7 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
     msg.status, msg.provider_message_id, msg.updated_at = "sent", pid, now
     actions.mark_sent(db, action)
     audit.record(db, tenant.id, "message_sent",
-                 f"{patient.full_name} - {action.channel.upper()} sent" + (" to the demo contact (demo mode)" if demo_label else ""),
+                 f"{audit.PATIENT} - {action.channel.upper()} sent" + (" to the demo contact (demo mode)" if demo_label else ""),
                  status="sent", actor_type="system", patient_id=patient.id, action_id=action.id,
                  meta={"provider": provider.name})
     return "sent"
@@ -275,13 +275,13 @@ def record_inbound_sms(db: Session, to_number: str, from_number: str, body: str,
     if command == "opt_out":
         patients.mark_sms_opted_out(db, patient.id)
         msg.status = "processed"
-        audit.record(db, tenant.id, "reply_received", f"{patient.full_name} - opted out of SMS", status="replied",
+        audit.record(db, tenant.id, "reply_received", f"{audit.PATIENT} - opted out of SMS", status="replied",
                      actor_type="patient", patient_id=patient.id)
         return "opted_out"
     if command == "opt_in":
         patients.mark_sms_opted_in(db, patient.id)
         msg.status = "processed"
-        audit.record(db, tenant.id, "reply_received", f"{patient.full_name} - opted back in to SMS", status="replied",
+        audit.record(db, tenant.id, "reply_received", f"{audit.PATIENT} - opted back in to SMS", status="replied",
                      actor_type="patient", patient_id=patient.id)
         return "opted_in"
     if command == "help":
@@ -309,7 +309,7 @@ def _send_help(db: Session, tenant: Tenant, patient) -> None:
         pid, status, name = None, "failed", "twilio"
     db.add(Message(tenant_id=tenant.id, patient_id=patient.id, channel="sms", direction="out", body=text, provider=name,
                    provider_message_id=pid, status=status))
-    audit.record(db, tenant.id, "reply_received", f"{patient.full_name} - asked for help, help text sent", status="replied",
+    audit.record(db, tenant.id, "reply_received", f"{audit.PATIENT} - asked for help, help text sent", status="replied",
                  actor_type="system", patient_id=patient.id)
 
 
@@ -393,13 +393,13 @@ def send_staff_text(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, te
         raise StaffTextError("The text provider refused this message. Nothing was sent.") from exc
     action = actions.record_staff_message(db, patient, text, user_email)
     if medicine:
-        audit.record(db, tenant.id, "medicine_confirmed", f"{patient.full_name} - sent with a medicine name ({medicine})",
+        audit.record(db, tenant.id, "medicine_confirmed", f"{audit.PATIENT} - sent with a medicine name ({medicine})",
                      actor_type="user", actor_id=user_email, patient_id=patient.id, action_id=action.id)
     msg = Message(tenant_id=tenant.id, patient_id=patient.id, action_id=action.id, channel="sms", direction="out", body=body,
                   provider=provider.name, provider_message_id=pid, status="sent")
     db.add(msg)
     audit.record(db, tenant.id, "message_sent",
-                 f"{patient.full_name} - SMS typed and sent by staff" + (" to the demo contact (demo mode)" if label else ""),
+                 f"{audit.PATIENT} - SMS typed and sent by staff" + (" to the demo contact (demo mode)" if label else ""),
                  status="sent", actor_type="user", actor_id=user_email, patient_id=patient.id, action_id=action.id,
                  meta={"provider": provider.name})
     db.commit()
@@ -425,7 +425,7 @@ def process_inbound(db: Session, message_id: uuid.UUID, again: bool = False) -> 
     analysis = ai_agent.classify_reply(body)
     if not again:
         actions.mark_replied(db, tenant.id, patient.id)
-        audit.record(db, tenant.id, "reply_received", f"{patient.full_name} - reply received ({analysis.intent.replace('_', ' ')})",
+        audit.record(db, tenant.id, "reply_received", f"{audit.PATIENT} - reply received ({analysis.intent.replace('_', ' ')})",
                      status="replied", actor_type="patient", patient_id=patient.id, meta={"sentiment": analysis.sentiment})
 
     if analysis.intent == "other":
@@ -450,14 +450,14 @@ def _reply_card(db: Session, tenant: Tenant, patient, analysis, body: str, draft
     a = actions.create_action(db, patient, "reply", source="reply", priority=90, channel="sms",
                               context=f'Patient wrote: "{body[:160]}"')
     if a is None:
-        audit.record(db, tenant.id, "reply_pending", f"{patient.full_name} - a reply is already waiting", patient_id=patient.id)
+        audit.record(db, tenant.id, "reply_pending", f"{audit.PATIENT} - a reply is already waiting", patient_id=patient.id)
         return "recorded"
     actions.apply_draft(db, a, action_text="SMS reply to the patient", body=draft.sms, subject=None, call_script=None,
                         sentiment=analysis.sentiment, channel="sms", model=get_settings().gemini_model, fallback=False)
     if (auto_reply_enabled(tenant) and not sending_paused(tenant)
             and _auto_replies_today(db, patient.id, now) < AUTO_REPLIES_PER_DAY):
         actions.approve(db, tenant.id, a.id, AUTO_REPLY_BY)
-        audit.record(db, tenant.id, "auto_reply", f"{patient.full_name} - AI reply sent without approval (auto-reply is on)",
+        audit.record(db, tenant.id, "auto_reply", f"{audit.PATIENT} - AI reply sent without approval (auto-reply is on)",
                      status="sent", actor_type="system", patient_id=patient.id, action_id=a.id)
         return "auto_replied"
     return "draft_ready"
@@ -480,7 +480,7 @@ def _escalate(db: Session, tenant: Tenant, patient, analysis, draft, text: str) 
         body=said + note, subject=None,
         call_script="Read the patient's reply first. Thank them, answer the question or concern, and offer a time to book.",
         sentiment=analysis.sentiment, channel="call", model="reply-classifier", fallback=False)
-    audit.record(db, tenant.id, "escalation", f"{patient.full_name} - reply needs a human ({analysis.intent.replace('_', ' ')})",
+    audit.record(db, tenant.id, "escalation", f"{audit.PATIENT} - reply needs a human ({analysis.intent.replace('_', ' ')})",
                  status="escalated", patient_id=patient.id, action_id=a.id)
     return "escalated"
 
