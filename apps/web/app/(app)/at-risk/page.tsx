@@ -5,6 +5,7 @@ import { post, useApi, money } from "@/lib/api";
 import { useToast } from "@/components/toast";
 import { Chips, Crumb, Empty, ErrorState, Loading, MenuChip, Metric, pillClass } from "@/components/ui";
 import { useT } from "@/lib/i18n";
+import { PermissionLink } from "@/components/permission";
 
 type Delta = { text: string; bad: boolean } | null;
 type Data = {
@@ -69,7 +70,7 @@ export default function AtRiskPage() {
             <tbody>
               {rows.map((p) => (
                 <tr key={p.patient_id}>
-                  <td><div className="table__name">{p.name}</div><div className="table__sub">{ts(p.sub)}</div></td>
+                  <td><div className="table__name">{p.name}</div><div className="table__sub">{ts(p.sub)}</div><PermissionLink patientId={p.patient_id} /></td>
                   <td><span className={pillClass(p.level)}>{p.score} · {ts(p.level[0].toUpperCase() + p.level.slice(1))}</span></td>
                   <td style={{ color: "var(--av-text-muted)", fontSize: 13 }}>{ts(p.signal)}</td>
                   <td>{ts(p.predicted)}</td>

@@ -1,9 +1,15 @@
 """Patients module: patient profiles, appointments and packages (the retention data foundation)."""
 
+from app.modules.patients.consent import history as consent_history
+from app.modules.patients.consent import lift as lift_opt_out
+from app.modules.patients.consent import listed as opted_out
+from app.modules.patients.consent import opt_out
 from app.modules.patients.models import (
     Appointment,
     CatalogService,
+    ConsentEvent,
     InventoryItem,
+    OptOut,
     Patient,
     PatientPackage,
     RiskSnapshot,
@@ -64,5 +70,5 @@ __all__ = [
     "upsert_package", "upsert_patient", "CatalogService", "InventoryItem", "Sale", "StaffMember",
     "deactivate_record", "find_appointment_by_external", "upsert_inventory", "upsert_sale", "upsert_service",
     "upsert_staff", "Suppression", "lift_suppression", "suppress", "suppressed_patients",
-    "suppression",
+    "suppression", "consent_history", "opted_out", "opt_out", "lift_opt_out", "ConsentEvent", "OptOut",
 ]

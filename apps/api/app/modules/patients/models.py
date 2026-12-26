@@ -2,7 +2,18 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, UniqueConstraint
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -185,3 +196,39 @@ class InventoryItem(Base):
     category: Mapped[str | None] = mapped_column(String(120))
     quantity: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
     as_of: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class OptOut(Base):
+    """"Never message this number or address again", per clinic. It belongs to the address, not to one patient
+    record, so it covers everyone who shares it and any record added later. Only the person can lift it."""
+
+    __tablename__ = "opt_outs"
+    __table_args__ = (
+        Index("uq_opt_outs_active", "tenant_id", "channel", "fingerprint", unique=True,
+              postgresql_where=text("lifted_at IS NULL")),
+        {"schema": "retention"},
+    )
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    channel: Mapped[str] = mapped_column(String(8))  # sms | email
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    source: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = created_col()
+    lifted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ConsentEvent(Base):
+    """Permission history: each time permission was given or taken back. The database refuses changes to it."""
+
+    __tablename__ = "consent_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
+    # No foreign key: the history stays if the patient record is deleted. Empty for a STOP from an unknown number.
+    patient_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
+    channel: Mapped[str] = mapped_column(String(8))
+    granted: Mapped[bool] = mapped_column(Boolean)
+    source: Mapped[str] = mapped_column(String(32))  # zenoti, csv, reply, link, provider, staff, staff_confirmed, existing
+    actor: Mapped[str] = mapped_column(String(320), default="")  # the signed-in person, when there was one
+    created_at: Mapped[datetime] = created_col()

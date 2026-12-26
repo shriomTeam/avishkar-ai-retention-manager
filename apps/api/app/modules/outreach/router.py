@@ -329,3 +329,38 @@ def lift_suppression(patient_id: uuid.UUID, p: Principal = Depends(require(perm.
         audit.record(db, p.tenant_id, "do_not_contact", f"{patient.full_name} - may be contacted again", actor_type="user",
                      actor_id=p.email, patient_id=patient.id)
     return {"reason": patients.suppression(db, patient.id)}
+
+
+class OptOutBody(BaseModel):
+    channel: Literal["sms", "email"]
+
+
+@router.get("/patients/{patient_id}/consent")
+def consent(patient_id: uuid.UUID, p: Principal = Depends(require(perm.PATIENTS_VIEW)), db: Session = Depends(get_db)):
+    """What this patient allows, and how that came to be."""
+    patient = _patient(db, p, patient_id)
+
+    def state(channel: str, address: str | None, allowed: bool, out_at) -> dict:
+        stopped = out_at or getattr(patients.opted_out(db, p.tenant_id, channel, address), "created_at", None)
+        return {"address": bool(address), "allowed": allowed and not stopped, "opted_out_at": stopped}
+
+    return {
+        "name": patient.full_name,
+        "sms": state("sms", patient.phone, patient.sms_opt_in, patient.sms_opted_out_at),
+        "email": state("email", patient.email, patient.email_opt_in, patient.email_opted_out_at),
+        "do_not_contact": patients.suppression(db, patient.id),
+        "history": [{"at": e.created_at, "channel": e.channel, "granted": e.granted, "source": e.source, "by": e.actor}
+                    for e in patients.consent_history(db, p.tenant_id, patient.id)],
+    }
+
+
+@router.post("/patients/{patient_id}/opt-out")
+def opt_out_patient(patient_id: uuid.UUID, body: OptOutBody, p: Principal = Depends(require(perm.DNC_SET)),
+                    db: Session = Depends(get_db)):
+    """The patient told the clinic to stop. Staff can record it; only the patient can undo it."""
+    patient = _patient(db, p, patient_id)
+    mark = patients.mark_sms_opted_out if body.channel == "sms" else patients.mark_email_opted_out
+    mark(db, patient.id, source="staff")
+    audit.record(db, p.tenant_id, "unsubscribed", f"{p.email} recorded that {patient.full_name} wants no more {body.channel}",
+                 actor_type="user", actor_id=str(p.user_id), patient_id=patient.id)
+    return {"ok": True}

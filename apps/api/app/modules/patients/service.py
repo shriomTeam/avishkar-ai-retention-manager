@@ -11,6 +11,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.db import Base
+from app.modules.patients import consent
 from app.modules.patients.models import (
     Appointment,
     CatalogService,
@@ -89,6 +90,7 @@ def upsert_patient(db: Session, tenant_id: uuid.UUID, source: str, external_id: 
     if p is None:
         p = Patient(tenant_id=tenant_id, source=source, external_id=external_id)
         db.add(p)
+    before = {c: bool(getattr(p, flag)) for c, (_, flag, _) in consent.FIELDS.items()}
     for k, v in fields.items():
         # A patient who texted STOP stays opted out even if the PMS flag is stale.
         if k == "sms_opt_in" and p.sms_opted_out_at is not None:
@@ -98,6 +100,7 @@ def upsert_patient(db: Session, tenant_id: uuid.UUID, source: str, external_id: 
             v = False
         setattr(p, k, v)
     db.flush()
+    consent.sync_record(db, p, before)
     return p
 
 
@@ -114,9 +117,12 @@ def grant_consent(db: Session, tenant_id: uuid.UUID, patient_ids: set[uuid.UUID]
         return 0
     for p in db.scalars(select(Patient).where(Patient.tenant_id == tenant_id, Patient.id.in_(patient_ids))):
         for f in fields:
-            out = p.sms_opted_out_at if f == "sms_opt_in" else p.email_opted_out_at
-            if out is None and not getattr(p, f):
+            channel = "sms" if f == "sms_opt_in" else "email"
+            address_field, _, out_at = consent.FIELDS[channel]
+            if (getattr(p, out_at) is None and not getattr(p, f)
+                    and not consent.listed(db, tenant_id, channel, getattr(p, address_field))):
                 setattr(p, f, True)
+                consent.record(db, tenant_id, p.id, channel, True, "staff_confirmed")
                 changed += 1
     db.flush()
     return changed
@@ -197,14 +203,13 @@ def deactivate_record(db: Session, entity: str, tenant_id: uuid.UUID, source: st
     return res.rowcount > 0
 
 
-def mark_sms_opted_out(db: Session, patient_id: uuid.UUID) -> None:
-    db.execute(update(Patient).where(Patient.id == patient_id).values(
-        sms_opt_in=False, sms_opted_out_at=datetime.now(timezone.utc)))
+def mark_sms_opted_out(db: Session, patient_id: uuid.UUID, source: str = "reply") -> None:
+    p = db.get(Patient, patient_id)
+    consent.opt_out(db, p.tenant_id, "sms", p.phone, source, p)
 
 
-def mark_sms_opted_in(db: Session, patient_id: uuid.UUID) -> None:
-    db.execute(update(Patient).where(Patient.id == patient_id).values(
-        sms_opt_in=True, sms_opted_out_at=None))
+def mark_sms_opted_in(db: Session, patient_id: uuid.UUID, source: str = "reply") -> None:
+    consent.opt_in(db, db.get(Patient, patient_id), "sms", source)
 
 
 def _sales_by_patient(db: Session, tenant_id: uuid.UUID, patient_ids=None) -> dict[uuid.UUID, list[Sale]]:
@@ -421,14 +426,14 @@ def find_patient_by_external(db: Session, tenant_id: uuid.UUID, source: str, ext
         Patient.tenant_id == tenant_id, Patient.source == source, Patient.external_id == external_id))
 
 
-def mark_email_opted_out(db: Session, patient_id: uuid.UUID) -> None:
-    db.execute(update(Patient).where(Patient.id == patient_id).values(
-        email_opt_in=False, email_opted_out_at=datetime.now(timezone.utc)))
+def mark_email_opted_out(db: Session, patient_id: uuid.UUID, source: str = "link") -> None:
+    p = db.get(Patient, patient_id)
+    consent.opt_out(db, p.tenant_id, "email", p.email, source, p)
 
 
-def mark_email_opted_in(db: Session, patient_id: uuid.UUID) -> None:
+def mark_email_opted_in(db: Session, patient_id: uuid.UUID, source: str = "link") -> None:
     """The patient chose to get email again (not a sync or an import)."""
-    db.execute(update(Patient).where(Patient.id == patient_id).values(email_opt_in=True, email_opted_out_at=None))
+    consent.opt_in(db, db.get(Patient, patient_id), "email", source)
 
 
 # ---------- for choosing a message ----------
