@@ -1,6 +1,6 @@
 """Actions module: recommended steps, human approval and the transactional outbox."""
 
-from app.modules.actions.models import OPEN_STATUSES, Action, Outbox, TodayState
+from app.modules.actions.models import OPEN_STATUSES, Action, MessageFeedback, Outbox, TodayState
 from app.modules.actions.service import (
     MESSAGE_LIMIT,
     NURTURE_KINDS,
@@ -26,6 +26,7 @@ from app.modules.actions.service import (
     create_action,
     create_campaign_email,
     dispatch_outbox,
+    feedback_counts,
     get_action,
     has_draft,
     how_made,
@@ -38,6 +39,7 @@ from app.modules.actions.service import (
     patients_in_outreach,
     patients_waiting_for_staff,
     positive_kinds_waiting,
+    record_feedback,
     record_staff_message,
     request_analysis,
     reschedule_send,
@@ -67,4 +69,5 @@ __all__ = [
     "resolve_followup", "restore", "selected_channels", "send_card", "set_channels", "skip", "skipped_patients",
     "switch_channel", "today_state", "urgency", "use_draft", "withdraw", "withdraw_untouched_legacy",
     "MESSAGE_LIMIT", "TEMPLATE_POOL", "TEMPLATE_SOURCES", "back_to_review", "has_draft", "how_made", "needs_template", "withdraw_open",
+    "MessageFeedback", "feedback_counts", "record_feedback",
 ]

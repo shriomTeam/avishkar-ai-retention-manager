@@ -3,7 +3,7 @@
 Sending side: find the criteria the patient meets, take the most specific ones with a usable template, pick one, fill
 its slots here, and put the finished text on the card for staff to review.
 Pool side: every clinic has its own criteria and messages. Drafts (from the AI, written by hand or the starters) are checked,
-approved by the clinic's owner, then used or retired. Every function here takes the clinic: nothing crosses between them.
+approved by a platform admin, then used or retired. Every function here takes the clinic: nothing crosses between them.
 """
 
 import hashlib
@@ -250,8 +250,12 @@ def another_version(db: Session, action, now: datetime | None = None) -> str:
     """Staff asked for a different message. "ok", "no_other" (nothing else fits) or "no_template"."""
     current = {uuid.UUID(d["template_id"]) for d in (action.drafts or {}).values() if d.get("template_id")}
     before = action.template_id
+    shown = {ch: action.drafts[ch]["template_id"] for ch in actions.selected_channels(action) if ((action.drafts or {}).get(ch) or {}).get("template_id")}
     result = _write(db, action, exclude=current, now=now)
     action.edited = False
+    for ch, ref in shown.items():
+        if ((action.drafts or {}).get(ch) or {}).get("template_id") != ref:
+            actions.record_feedback(db, action, "swapped", uuid.UUID(ref))
     return "no_other" if result == "ok" and before is not None and action.template_id == before else result
 
 
@@ -661,7 +665,7 @@ def check_criteria(*, purpose: str, treatment: str | None = None, category: str 
         raise TemplateError("Choose one service, one category or one kind of treatment")
     for name, known in (("service", own and own.services), ("group", own and own.groups), ("staff", own and own.staff)):
         if more.get(name) and more[name] not in (known or {}):
-            raise TemplateError("This is not in your clinic's records any more. Reload the page")
+            raise TemplateError("This is not in the clinic's records any more. Reload the page")
     level, key = segments.segment(treatment, None if treatment else category, lapse_window, visit_tier, injector, **more)
     _segment(level, key)
     return level, key
@@ -795,6 +799,22 @@ def in_review(db: Session, tenant_id: uuid.UUID, language: str) -> list[MessageT
     m = MessageTemplate
     return list(db.scalars(select(m).where(m.tenant_id == tenant_id, m.language == language, m.status == "in_review")
                            .order_by(m.purpose, m.channel, m.level, m.segment_key, m.variant).limit(500)))
+
+
+def staff_changes(db: Session, tenant_id: uuid.UUID, language: str, c: TemplateCriteria | None = None, limit: int = 50) -> list:
+    """What the clinic's people changed before sending, newest first: (feedback, the template they started from)."""
+    f, m = actions.MessageFeedback, MessageTemplate
+    q = select(f, m).join(m, m.id == f.template_id).where(f.tenant_id == tenant_id, m.tenant_id == tenant_id, m.language == language, f.decision == "edited")
+    if c is not None:
+        q = q.where(m.purpose == c.purpose, m.segment_key == c.segment_key)
+    return list(db.execute(q.order_by(f.created_at.desc(), f.id).limit(limit)).all())
+
+
+def totals(db: Session, tenant: Tenant) -> dict:
+    """For the list of clinics: messages in use, messages to approve, and cards that found none."""
+    n = dict(db.execute(select(MessageTemplate.status, func.count()).where(
+        MessageTemplate.tenant_id == tenant.id, MessageTemplate.language == tenant_lang(tenant)).group_by(MessageTemplate.status)).all())
+    return {"in_use": n.get("approved", 0), "in_review": n.get("in_review", 0), "waiting_cards": waiting_cards(db, tenant.id)}
 
 
 def used_counts(db: Session, ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:

@@ -1,6 +1,6 @@
 # Avishkar AI Retention Manager
 
-A web application for medical spas. It reads patient data from the spa's booking system (PMS), finds patients who are at risk or dormant, picks a message template that the clinic has approved, fills in the patient's details with its own code, and lets staff approve it. No patient data is sent to an AI (see "Message templates"). After approval, the system sends the SMS or email and tracks the result.
+A web application for medical spas. It reads patient data from the spa's booking system (PMS), finds patients who are at risk or dormant, picks a message template that was approved for the clinic, fills in the patient's details with its own code, and lets staff approve it. No patient data is sent to an AI (see "Message templates"). After approval, the system sends the SMS or email and tracks the result.
 
 The design comes from `inputs/avishkar-full-demo.html` (UI) and `inputs/retention-manager-mvp-straight.html` (architecture).
 
@@ -42,7 +42,7 @@ Each folder in `apps/api/app/modules/` is one module. It owns its tables, its lo
 | `sync` | Ingestion layer: runs API poll, webhook and CSV pipes through one normalizer into `patients` |
 | `rules` | Risk score, at-risk and dormant lists, creates actions |
 | `ai_agent` | Gemini: template drafts for a category, import columns, service intervals. Never patient data |
-| `templates` | Each clinic's own messages: criteria, approval, selection, filling the slots |
+| `templates` | Each clinic's own messages, managed in the admin panel: criteria, approval, selection, filling the slots |
 | `actions` | Approve, edit, skip, call tasks, transactional outbox |
 | `outreach` | Consent checks, SMS and email sending, replies, delivery status |
 | `webhooks` | Twilio and SendGrid callbacks (signature checked) |
@@ -113,7 +113,7 @@ docker compose run --rm -e APP_MODE=job -e JOB=sync api python -m app.entrypoint
 docker compose run --rm -e APP_MODE=job -e JOB=rules api python -m app.entrypoint
 ```
 
-The cards have no message until templates are approved: sign in as `owner@radiance.test`, open **Message templates** (http://localhost:3000/templates), press **Add starter messages** and approve them under **Waiting for approval**. Waiting cards fill in as you approve.
+The cards have no message until templates are approved: sign in to http://localhost:3000/admin as `admin@radiance.test`, open the message templates of the clinic, press **Add starter messages** and approve them under **Waiting for approval**. Waiting cards fill in as you approve.
 
 To fill At-risk, Dormant and Reports with test data, run the local-only demo job after a sync. It writes eight weeks of past outreach (sent messages, replies, skips) right before real bookings in the mock data, so the normal attribution code fills Reports. Then it runs the rules job and adds two weeks of risk snapshots. Running it again replaces the demo rows. Nothing is sent.
 
@@ -148,13 +148,20 @@ You (the Avishkar team) create clinics here. Clinic staff cannot open it.
 
 One email belongs to one clinic. Removing an email from `PLATFORM_ADMIN_EMAILS` ends that admin's access on the next request.
 
-## Message templates (`/templates`)
+## Message templates (admin, one set per clinic)
 
-Every text and email a clinic sends comes from its own approved messages, or is typed by its own staff. Each clinic has its
-own criteria, messages and AI requests (`tenant_id` on all three tables); nothing is shared between clinics and there is no
-page for them in the admin panel. Account owners write, approve and archive; staff can look. Every change is in the audit log.
-Messages are in the clinic's language.
+Every text and email a clinic sends comes from templates approved for that clinic, or is typed by its own staff. A platform
+admin manages them: open `/admin` and follow the link in the clinic's row (`/admin/clinics/{id}/templates`). Each clinic has
+its own criteria, messages and AI requests (`tenant_id` on every table); nothing is shared between clinics, and the clinic
+app has no page for them. Every change is in the clinic's audit log. Messages are in the clinic's language.
 
+- **Who approves what.** The admin approves the wording once, per template. The clinic's people then approve, change, swap or
+  skip the finished message on each patient card (Today and Nurture). Nothing is sent without that.
+- **Feedback.** Each of those decisions is kept against the template (`message_feedback`): approved as written, changed first,
+  or swapped for another, with an optional reason. The admin sees the counts on each message, and under **Feedback from the
+  clinic** the changed wording next to ours. **Use this wording** saves it as a new version to approve. Before a changed text
+  is stored there, `actions.without_details` puts the places back (`{first_name}`...) and takes out the patient's name, email
+  addresses, links and long numbers. A text marked as personal is not stored there at all. Feedback never goes to the AI.
 - **No patient data goes to an AI.** `ai_agent.draft_templates` takes one closed type (`TemplateSpec`: purpose, channel,
   language, category or treatment, time since the visit, number of visits, missed the last appointment, slots). There is no free text in it, an
   unknown field raises, and each request is stored and shown on the page. `tests/test_no_patient_data_to_ai.py` runs the
@@ -171,7 +178,7 @@ Messages are in the clinic's language.
   (`/jobs/{id}/run`). The page shows what the AI was told, the fixed rules it gets, every version it wrote, and which ones
   our checks dropped and why. Patient cards say how their message was made: the criteria that matched, where the
   wording comes from and the details our code put in.
-- **A new clinic** has no messages, so its cards stay empty until the owner adds the starters and approves them.
+- **A new clinic** has no messages, so its cards stay empty until an admin adds the starters and approves them.
 - **Limits.** 6 live versions of one message, and 50 AI requests a day for one clinic.
 - **Approval.** Starters, AI drafts and texts written by hand wait under **Waiting for approval** and on their criteria's
   page. Only an approved message is used. An edit makes a new version to approve; the old one stays in use until then.

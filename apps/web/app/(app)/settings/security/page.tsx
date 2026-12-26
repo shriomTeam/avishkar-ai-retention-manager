@@ -126,7 +126,7 @@ export default function SecurityPage() {
             {t("A sign-in lasts at most 12 hours. The session is kept in a protected cookie that page scripts cannot read.")}
           </Point>
           <Point icon="ti-building" title={t("Avishkar staff do not browse your patients")}>
-            {t("Our team uses a separate admin sign-in. It shows clinic setup and patient counts, not patient records.")}
+            {t("Our team uses a separate admin sign-in. It shows clinic setup, patient counts, the names of services and staff, and the new wording when you change a message, without the patient's name and contact details. It does not show patient records.")}
           </Point>
         </Area>
 

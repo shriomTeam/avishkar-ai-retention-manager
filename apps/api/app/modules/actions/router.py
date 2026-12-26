@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -23,6 +24,7 @@ VIEWS = ("today", "contacted", "booked", "skipped")
 class ApproveBody(BaseModel):
     body: str | None = Field(None, max_length=1000)
     subject: str | None = Field(None, max_length=200)
+    why: Literal["tone", "length", "wrong", "personal", "other"] | None = None  # why staff changed the text, for Avishkar
 
 
 class BulkBody(BaseModel):
@@ -280,7 +282,7 @@ def bulk_send(body: BulkSendBody, p: Principal = Depends(current_principal), db:
 def approve(action_id: uuid.UUID, body: ApproveBody | None = None, p: Principal = Depends(current_principal),
             db: Session = Depends(get_db)):
     body = body or ApproveBody()
-    result = _handle(service.send_card, db, p.tenant_id, action_id, p.email, body.body, body.subject)
+    result = _handle(service.send_card, db, p.tenant_id, action_id, p.email, body.body, body.subject, body.why)
     db.commit()  # approvals and outbox rows are one transaction; then hand off
     service.dispatch_outbox(db)
     return {"ok": True, **result}
