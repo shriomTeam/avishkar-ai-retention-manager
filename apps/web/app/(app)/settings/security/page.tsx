@@ -6,7 +6,7 @@ import { ErrorState, Loading, SectionHead } from "@/components/ui";
 import { locale, T, useT } from "@/lib/i18n";
 
 /*
- * Every statement on this page was checked against the code and the Terraform setup (Nov 2026).
+ * Every statement on this page was checked against the code and the Terraform setup (Dec 2026).
  * Keep it that way: when a protection changes, change this page in the same commit. Do not add a claim
  * that is not true today (for example backups or vendor BAAs) - put planned work under "What we are improving".
  */
@@ -58,10 +58,12 @@ export default function SecurityPage() {
   const me = useMe();
   const settings = useApi<Settings>("/settings");
   const team = useApi<Member[]>("/team");
+  const auth = useApi<{ two_step: boolean }>("/auth/config");
   if (settings.error) return <ErrorState message={settings.error} onRetry={settings.reload} />;
   if (!settings.data || !me) return <Loading rows={3} height={120} />;
 
   const baa = settings.data.hipaa_baa_signed_on;
+  const twoStep = auth.data?.two_step === true;
   const members = team.data ?? [];
   const owners = members.filter((m) => m.role === "owner").length;
   const clinic = me.tenant.name;
@@ -113,17 +115,22 @@ export default function SecurityPage() {
           <Point icon="ti-brand-google" title={t("Sign in with Google only")}>
             {t("There are no Avishkar passwords to steal or reuse. Google checks the person, and the email must be verified.")}
           </Point>
+          {twoStep && (
+            <Point icon="ti-device-mobile" title={t("Two-step sign-in")}>
+              {t("After Google, each person must enter a code from an authenticator app.")}
+            </Point>
+          )}
           <Point icon="ti-user-plus" title={t("Invite only")}>
             {t("Nobody can sign up. An owner must add each person first, in Team.")}
           </Point>
           <Point icon="ti-user-x" title={t("Removing someone works at once")}>
             {t("Every request checks that the person is still on your team, so a removed staff member loses access straight away.")}
           </Point>
-          <Point icon="ti-shield-half" title={t("Owners and staff")}>
-            {t("Only owners can change settings, connections, team members and how messages are sent.")}
+          <Point icon="ti-shield-half" title={t("Access by role")}>
+            {t("Each person is an owner, front desk, or has a role that an owner made with chosen permissions. Only owners can manage the team and roles.")}
           </Point>
           <Point icon="ti-clock" title={t("Sessions end by themselves")}>
-            {t("A sign-in lasts at most 12 hours. The session is kept in a protected cookie that page scripts cannot read.")}
+            {t("A person who is inactive for 15 minutes is signed out, and a sign-in lasts at most 12 hours. Signing out ends the session on the server. The cookie cannot be read by page scripts.")}
           </Point>
           <Point icon="ti-building" title={t("Avishkar staff do not browse your patients")}>
             {t("Our team uses a separate admin sign-in. It shows clinic setup and patient counts, not patient records.")}
@@ -227,8 +234,6 @@ export default function SecurityPage() {
       <div className="sec-roadmap">
         {[
           T("A record of who opened each patient's details, not only who acted on them"),
-          T("Automatic sign-out after a period of no activity, and sign-out that ends the session everywhere"),
-          T("An option for owners to require 2-step sign-in for the whole team"),
           T("A second, database-level wall between clinics, on top of today's checks"),
           T("A written schedule for how long data is kept, and how it is deleted when a clinic leaves"),
         ].map((item) => (

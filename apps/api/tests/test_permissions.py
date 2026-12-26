@@ -61,6 +61,12 @@ def test_expand_adds_what_a_permission_needs():
         perm.expand([perm.TEAM_MANAGE])
 
 
+@pytest.mark.parametrize("chosen", [perm.AUDIT_VIEW, perm.AUDIT_EXPORT])
+def test_the_activity_log_needs_patient_access(chosen):
+    """Its entries and exports name patients."""
+    assert perm.PATIENTS_VIEW in perm.expand([chosen])
+
+
 @pytest.fixture
 def client_for(db, tenant, monkeypatch):
     monkeypatch.setattr(get_settings(), "auth_mode", "dev")
