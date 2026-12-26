@@ -236,7 +236,7 @@ export function ChangeCard({ c, where, missing, onChanged }: { c: Change; where?
     <article className="note tpl">
       {where}
       {text(t("Our message"), m.subject, m.body)}
-      {c.body ? text(t("What the clinic sent"), c.subject, c.body) : <div className="note__context">{t("The new text was personal for one patient, so it is not kept.")}</div>}
+      {c.body ? text(t("What the clinic sent"), c.subject, c.body) : <div className="note__context">{c.reason === "personal" ? t("The new text was personal for one patient, so it is not kept.") : t("The clinic did not share the new text.")}</div>}
       <div className="note__context">{t("Reason: {why}", { why: c.reason ? t(WHY[c.reason] ?? c.reason) : t("not given") })} · {ago(c.at)}</div>
       {c.body && (m.status === "approved" || m.status === "in_review") && (
         <div className="note__buttons" style={{ marginTop: 12 }}>

@@ -794,8 +794,8 @@ def test_what_staff_do_with_a_message_reaches_the_admin_without_the_patients_det
     cards = [card(db, visited((200, "Facial"), first_name=n, last_name="Zimmerdale")) for n in ("Zephyrine", "Ottoline", "Isolde")]
     assert client.post(f"/api/actions/{cards[0].id}/approve").status_code == 200
     text = f"Hello OTTOLINE Zimmerdale! Dr Moreau at {tenant.name} has a facial for you. Call +1 (602) 555-0142 or a.b@c.com, 2 slots left."
-    assert client.post(f"/api/actions/{cards[1].id}/approve", json={"body": text, "why": "tone"}).status_code == 200
-    assert client.post(f"/api/actions/{cards[2].id}/approve", json={"body": "Hi Isolde, how is your knee?", "why": "personal"}).status_code == 200
+    assert client.post(f"/api/actions/{cards[1].id}/approve", json={"body": text, "why": "tone", "share": True}).status_code == 200
+    assert client.post(f"/api/actions/{cards[2].id}/approve", json={"body": "Hi Isolde, how is your knee?", "why": "personal", "share": True}).status_code == 200
     page = client.get(at(db)).json()
     personal, changed = page["changes"]
     assert changed["reason"] == "tone" and changed["template"]["id"] == str(t.id) and changed["criteria_id"]
@@ -809,6 +809,61 @@ def test_what_staff_do_with_a_message_reaches_the_admin_without_the_patients_det
     new = client.post(f"{at(db)}/{t.id}/edit", json={"body": "Hello {first_name}! {injector_name} at {clinic_name} has a {treatment_name} for you."}).json()
     assert new["status"] == "in_review" and new["version"] == 2 and t.status == "approved"
     assert client.post(f"{at(db)}/{t.id}/edit", json={"body": changed["body"]}).status_code == 409  # a hidden detail is not wording
+
+
+def feedback(db, a):
+    f = actions.MessageFeedback
+    return tuple(db.execute(select(f.decision, f.reason, f.body).where(f.action_id == a.id)).one())
+
+
+def test_a_changed_text_is_kept_only_when_staff_share_it(client, db, visited, queued):
+    only(db, add(db, 4, "skin", FACIAL))
+    a = card(db, visited((200, "Facial"), first_name="Anna", last_name="Bell"))
+    text = "Hi Anna, born 3 May 1988. How is the pregnancy, and is Tom well?"
+    assert client.post(f"/api/actions/{a.id}/approve", json={"body": text, "why": "tone"}).status_code == 200
+    assert feedback(db, a) == ("edited", "tone", None)
+    page = client.get(at(db)).json()
+    assert page["changes"][0]["reason"] == "tone" and page["changes"][0]["body"] is None and "pregnancy" not in str(page)
+
+
+@pytest.mark.parametrize("again", [{}, {"why": "tone", "share": True}, {"body": "Hi Zephyrine, and how is your knee now?", "share": True}])
+def test_a_personal_text_stays_out_when_the_card_is_approved_again(client, db, visited, queued, again):
+    only(db, add(db, 4, "skin", FACIAL))
+    a = card(db, visited((200, "Facial"), first_name="Zephyrine"))
+    client.post(f"/api/actions/{a.id}/approve", json={"body": "Hi Zephyrine, how is your knee after surgery?", "why": "personal"})
+    actions.mark_failed(db, a, "provider error")
+    assert a.status == "awaiting_approval" and a.edited  # back on Today with the text staff wrote
+    assert client.post(f"/api/actions/{a.id}/approve", json=again).status_code == 200
+    assert feedback(db, a) == ("edited", "personal", None)
+    assert "knee" not in str(client.get(at(db)).json())
+
+
+def test_a_shared_text_stays_shared_until_it_changes(client, db, visited, queued):
+    only(db, add(db, 4, "skin", FACIAL))
+    a = card(db, visited((200, "Facial"), first_name="Zephyrine"))
+    client.post(f"/api/actions/{a.id}/approve", json={"body": "Hi Zephyrine, shall we plan a visit?", "why": "length", "share": True})
+    actions.mark_failed(db, a, "provider error")
+    client.post(f"/api/actions/{a.id}/approve", json={})
+    assert feedback(db, a) == ("edited", "length", "Hi {first_name}, shall we plan a visit?")
+    actions.mark_failed(db, a, "provider error")
+    client.post(f"/api/actions/{a.id}/approve", json={"body": "Hi Zephyrine, how is your knee?"})  # a new text, and nobody shared it
+    assert feedback(db, a) == ("edited", "length", None)
+
+
+@pytest.mark.parametrize(("first", "last", "typed", "left"), [
+    ("Marie-Claire", "Dupont Martin", "Bonjour Marie, Mme Dupont, à bientôt", "Bonjour […], Mme […], à bientôt"),
+    ("Marie-Claire", "Dupont Martin", "Bonjour Marie Claire Dupont Martin !", "Bonjour {first_name} […] !"),
+    ("Zoé", "Lefèvre", "Chère Zoe Lefevre, à très bientôt", "Chère {first_name} […], à très bientôt"),
+    ("Zoe", "Lefevre", "Chère ZOÉ LEFÈVRE, à très bientôt", "Chère {first_name} […], à très bientôt"),
+    ("Yann", "Le Gall", "Yann, le soin est prêt. Mme Gall", "{first_name}, le soin est prêt. Mme […]"),
+    ("Ann", "O’Brien", "Ann O'Brien, annual visit?", "{first_name} […], annual visit?"),
+    ("Zoé", "Roy", "Zoe\u0301 Roy, royal day?", "{first_name} […], royal day?"),
+])
+def test_names_are_taken_out_with_or_without_accents_and_in_part(client, db, visited, queued, first, last, typed, left):
+    only(db, add(db, 4, "skin", FACIAL))
+    a = card(db, visited((200, "Facial"), first_name=first, last_name=last))
+    assert client.post(f"/api/actions/{a.id}/approve", json={"body": typed, "share": True}).status_code == 200
+    assert feedback(db, a) == ("edited", None, left)
 
 
 def test_a_swapped_message_counts_as_feedback_and_the_last_decision_wins(client, db, visited, queued):
@@ -830,7 +885,7 @@ def test_an_email_change_is_kept_without_the_sign_off(client, db, visited, queue
     only(db, t)
     a = card(db, visited((200, "Facial"), first_name="Zephyrine", email="z@example.com", email_opt_in=True), channel="email")
     sign_off = a.draft_body.rsplit("\n\n", 1)[1]
-    client.post(f"/api/actions/{a.id}/approve", json={"subject": "Zephyrine, a word", "body": f"Dear Zephyrine, come back soon.\n\n{sign_off}"})
+    client.post(f"/api/actions/{a.id}/approve", json={"subject": "Zephyrine, a word", "body": f"Dear Zephyrine, come back soon.\n\n{sign_off}", "share": True})
     row = db.scalars(select(actions.MessageFeedback).where(actions.MessageFeedback.action_id == a.id)).one()
     assert (row.decision, row.reason, row.subject, row.body) == ("edited", None, "{first_name}, a word", "Dear {first_name}, come back soon.")
 

@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { post, useApi, money } from "@/lib/api";
 import { useToast } from "@/components/toast";
 import { Chips, Crumb, Empty, ErrorState, Loading, Modal } from "@/components/ui";
-import { EditWhy } from "@/components/edit-why";
+import { EditWhy, NOTHING_SAID, saidBody } from "@/components/edit-why";
 import { HowMade, type Made } from "@/components/how-made";
 import { T, locale, useT } from "@/lib/i18n";
 
@@ -227,11 +227,11 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
   const [showScript, setShowScript] = useState(false);
   const own = c.ready ? c.preview.text : "";  // what the edit box starts with: empty when there is no message yet
   const [text, setText] = useState(own);
-  const [why, setWhy] = useState("");
+  const [said, setSaid] = useState(NOTHING_SAID);
   const [busy, setBusy] = useState(false);
   const [writing, setWriting] = useState<string | null>(null);  // shown while the card changes
   const toast = useToast();
-  useEffect(() => { setText(own); setEditing(false); setWhy(""); }, [own, c.channel]);
+  useEffect(() => { setText(own); setEditing(false); setSaid(NOTHING_SAID); }, [own, c.channel]);
 
   const can = useCan();
   const canSend = can("messages.send");
@@ -257,7 +257,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
     ? (needsReason && c.channel === "call" ? setAsking("call")
       : act(() => post(`/actions/${c.id}/called`, { outcome: c.channel === "in_person" ? "flagged" : "reached" }),
           c.channel === "in_person" ? t("Flagged for the next visit") : t("Marked as called")))
-    : act(() => post(`/actions/${c.id}/approve`, editing ? { body: text, why: why || null } : {}),
+    : act(() => post(`/actions/${c.id}/approve`, editing ? { body: text, ...saidBody(said) } : {}),
         t("{what} approved. Sending now.", { what: messages.map((m) => NAMES[m][0].toUpperCase() + NAMES[m].slice(1)).join(t(" and ")) }) +
         (withCall ? ` ${t("Call task added.")}` : ""));
 
@@ -347,7 +347,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
         <div className="note__preview note__preview--plain">
           <span className="note__preview-label">{t("Edit {what}:", { what: NAMES[messages[0] ?? "sms"] })}</span>
           <textarea className="note__edit" value={text} maxLength={1000} onChange={(e) => setText(e.target.value)} aria-label={t("Edit message")} />
-          {c.ready && text.trim() !== own.trim() && <EditWhy value={why} onChange={setWhy} />}
+          {c.ready && text.trim() !== own.trim() && <EditWhy value={said} onChange={setSaid} />}
         </div>
       ) : c.previews?.length ? (
         <div className="note__drafts">

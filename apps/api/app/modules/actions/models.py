@@ -93,8 +93,9 @@ class Action(Base):
 
 
 class MessageFeedback(Base):
-    """What a clinic's people did with one suggested message: sent as written, changed first, or swapped for another. A
-    changed text is kept with places such as {first_name} where the patient's details were (see service.without_details)."""
+    """What a clinic's people did with one suggested message: sent as written, changed first, or swapped for another. The
+    new wording is kept only when staff chose to share it, with places such as {first_name} where the patient's details were
+    (see service.record_feedback)."""
 
     __tablename__ = "message_feedback"
     __table_args__ = (UniqueConstraint("action_id", "template_id"),)

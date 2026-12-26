@@ -167,10 +167,12 @@ app has no page for them. Every change is in the clinic's audit log. Messages ar
 - **Who approves what.** The admin approves the wording once, per template. The clinic's people then approve, change, swap or
   skip the finished message on each patient card (Today and Nurture). Nothing is sent without that.
 - **Feedback.** Each of those decisions is kept against the template (`message_feedback`): approved as written, changed first,
-  or swapped for another, with an optional reason. The admin sees the counts on each message, and under **Feedback from the
-  clinic** the changed wording next to ours. **Use this wording** saves it as a new version to approve. Before a changed text
-  is stored there, `actions.without_details` puts the places back (`{first_name}`...) and takes out the patient's name, email
-  addresses, links and long numbers. A text marked as personal is not stored there at all. Feedback never goes to the AI.
+  or swapped for another, with an optional reason. The admin sees the counts on each message, and the reasons under
+  **Feedback from the clinic**. The changed wording is stored there only when staff tick **Share my new text with Avishkar**
+  (off by default); then **Use this wording** saves it as a new version to approve. `actions.without_details` first puts the
+  places back (`{first_name}`...) and takes out the patient's name, email addresses, links and long numbers. It cannot find a
+  misspelled name or health details, which is why sharing is a choice. A text marked as personal is never stored there, also
+  when the card is approved again after a failed send. Feedback never goes to the AI.
 - **No patient data goes to an AI.** `ai_agent.draft_templates` takes one closed type (`TemplateSpec`: purpose, channel,
   language, category or treatment, time since the visit, number of visits, missed the last appointment, slots). There is no free text in it, an
   unknown field raises, and each request is stored and shown on the page. `tests/test_no_patient_data_to_ai.py` runs the

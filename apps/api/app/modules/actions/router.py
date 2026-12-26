@@ -26,6 +26,7 @@ class ApproveBody(BaseModel):
     body: str | None = Field(None, max_length=1000)
     subject: str | None = Field(None, max_length=200)
     why: Literal["tone", "length", "wrong", "personal", "other"] | None = None  # why staff changed the text, for Avishkar
+    share: bool = False  # staff let Avishkar read the new text
 
 
 class BulkBody(BaseModel):
@@ -283,7 +284,7 @@ def bulk_send(body: BulkSendBody, p: Principal = Depends(require(perm.MESSAGES_B
 def approve(action_id: uuid.UUID, body: ApproveBody | None = None, p: Principal = Depends(require(perm.MESSAGES_SEND)),
             db: Session = Depends(get_db)):
     body = body or ApproveBody()
-    result = _handle(service.send_card, db, p.tenant_id, action_id, p.email, body.body, body.subject, body.why)
+    result = _handle(service.send_card, db, p.tenant_id, action_id, p.email, body.body, body.subject, body.why, body.share)
     db.commit()  # approvals and outbox rows are one transaction; then hand off
     service.dispatch_outbox(db)
     return {"ok": True, **result}

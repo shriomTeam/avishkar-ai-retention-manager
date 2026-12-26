@@ -115,7 +115,7 @@ export default function CriteriaPage() {
 
       {c.changes.length > 0 && <>
         <h2 className="h3" style={{ marginTop: 32 }}>{t("What the clinic changed")}</h2>
-        <p className="crit__hint" style={{ marginBottom: 12 }}>{t("The clinic changed these messages before sending them. The patient's name and contact details are taken out.")}</p>
+        <p className="crit__hint" style={{ marginBottom: 12 }}>{t("The clinic changed these messages before sending them. You see the new text only when the clinic chose to share it.")}</p>
         <div className="notes">{c.changes.map((x) => <ChangeCard key={x.id} c={x} missing={c.missing_links} onChanged={reload} />)}</div>
       </>}
 
