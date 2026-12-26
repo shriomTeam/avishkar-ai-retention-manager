@@ -143,6 +143,11 @@ Feature: Do not contact permissions
 
 Feature: Activity log
 
+  Scenario: The activity log needs patient access
+    Given I am an owner on Settings > Team, making a new role
+    When I tick only "See the activity log"
+    Then "See patients, Today, Nurture and messages" is ticked too and cannot be removed
+
   Scenario: Sign-in, sign-out and role changes are recorded
     Given I created, edited and removed a role, added a person, and signed out and in again
     When I open Settings > Audit log

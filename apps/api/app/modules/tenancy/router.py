@@ -126,7 +126,8 @@ def activity(p: Principal = Depends(current_principal), db: Session = Depends(ge
 @router.get("/auth/config")
 def auth_config():
     s = get_settings()
-    return {"mode": s.auth_mode, "google_client_id": s.google_client_id}
+    return {"mode": s.auth_mode, "google_client_id": s.google_client_id,
+            "two_step": s.auth_mode == "google" and s.mfa_required}
 
 
 @router.get("/me")
