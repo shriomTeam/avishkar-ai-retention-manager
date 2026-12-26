@@ -5,8 +5,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core import permissions as perm
 from app.core.db import get_db
-from app.core.security import Principal, current_principal, require_owner
+from app.core.security import Principal, current_principal, require
 from app.modules import actions, audit, outreach, patients, sync
 from app.modules.connectors import service
 from app.modules.connectors.http import ConnectorError
@@ -58,7 +59,7 @@ def overview(p: Principal = Depends(current_principal), db: Session = Depends(ge
     tenant = get_tenant(db, p.tenant_id)
     mine = {c.provider: c for c in service.list_connections(db, p.tenant_id)}
     pms = [_pms_card(spec, mine.get(spec.key)) for spec in service.PMS_ORDER]
-    if not p.is_owner:  # webhook URLs are secrets
+    if not p.can(perm.CONNECTIONS_MANAGE):  # webhook URLs are secrets
         for card in pms:
             card["webhook_url"] = None
 
@@ -86,7 +87,7 @@ def overview(p: Principal = Depends(current_principal), db: Session = Depends(ge
 # ---------- Zenoti ----------
 
 @router.post("/zenoti/centers")
-def zenoti_centers(body: ZenotiCenters, p: Principal = Depends(require_owner)):
+def zenoti_centers(body: ZenotiCenters, p: Principal = Depends(require(perm.CONNECTIONS_MANAGE))):
     """Check a key and list its centers, so the owner can pick one."""
     try:
         return {"centers": service.list_zenoti_centers(body.api_key.strip())}
@@ -95,7 +96,7 @@ def zenoti_centers(body: ZenotiCenters, p: Principal = Depends(require_owner)):
 
 
 @router.post("/zenoti", status_code=201)
-def connect_zenoti(body: ZenotiConnect, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def connect_zenoti(body: ZenotiConnect, p: Principal = Depends(require(perm.CONNECTIONS_MANAGE)), db: Session = Depends(get_db)):
     try:
         conn = service.connect_zenoti(db, p.tenant_id, body.api_key.strip(), body.center_id.strip())
     except (ConnectorError, ValueError) as exc:
@@ -115,7 +116,7 @@ def _owned(db: Session, p: Principal, connection_id: uuid.UUID):
 
 
 @router.post("/{connection_id}/webhook/rotate")
-def rotate_webhook(connection_id: uuid.UUID, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def rotate_webhook(connection_id: uuid.UUID, p: Principal = Depends(require(perm.CONNECTIONS_MANAGE)), db: Session = Depends(get_db)):
     conn = _owned(db, p, connection_id)
     if get_provider(conn.provider).webhook is None:
         raise HTTPException(400, "This platform has no webhook pipe")
@@ -126,7 +127,7 @@ def rotate_webhook(connection_id: uuid.UUID, p: Principal = Depends(require_owne
 
 
 @router.put("/{connection_id}/webhook")
-def webhook_settings(connection_id: uuid.UUID, body: WebhookSettings, p: Principal = Depends(require_owner),
+def webhook_settings(connection_id: uuid.UUID, body: WebhookSettings, p: Principal = Depends(require(perm.CONNECTIONS_MANAGE)),
                      db: Session = Depends(get_db)):
     conn = _owned(db, p, connection_id)
     service.set_webhook_secret(conn, (body.signing_secret or "").strip() or None,
@@ -135,7 +136,7 @@ def webhook_settings(connection_id: uuid.UUID, body: WebhookSettings, p: Princip
 
 
 @router.get("/{connection_id}/events")
-def recent_events(connection_id: uuid.UUID, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def recent_events(connection_id: uuid.UUID, p: Principal = Depends(require(perm.CONNECTIONS_MANAGE)), db: Session = Depends(get_db)):
     """Last webhook deliveries and CSV imports, for troubleshooting (no payloads)."""
     conn = _owned(db, p, connection_id)
     rows = db.scalars(select(sync.IngestEvent).where(sync.IngestEvent.connection_id == conn.id)
@@ -145,7 +146,7 @@ def recent_events(connection_id: uuid.UUID, p: Principal = Depends(require_owner
 
 
 @router.post("/{connection_id}/webhook/replay")
-def replay_webhooks(connection_id: uuid.UUID, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def replay_webhooks(connection_id: uuid.UUID, p: Principal = Depends(require(perm.CONNECTIONS_MANAGE)), db: Session = Depends(get_db)):
     conn = _owned(db, p, connection_id)
     return {"replayed": sync.replay_failed_webhooks(db, conn)}
 
@@ -154,7 +155,7 @@ def replay_webhooks(connection_id: uuid.UUID, p: Principal = Depends(require_own
 
 @router.post("/csv/{provider}")
 async def upload_csv(provider: str, entity: str = Form("auto"), file: UploadFile = File(...), consent: bool = Form(False),
-                     p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+                     p: Principal = Depends(require(perm.DATA_IMPORT)), db: Session = Depends(get_db)):
     """Import an export file: the one upload for Settings, Dormant patients and Nurture. `provider` = the platform the
     file came from (or `csv` for any other file). `consent`: the owner confirmed the clients agreed to messages."""
     from app.orchestration import (
@@ -182,7 +183,7 @@ async def upload_csv(provider: str, entity: str = Form("auto"), file: UploadFile
 
 
 @router.delete("/{connection_id}")
-def disconnect(connection_id: uuid.UUID, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def disconnect(connection_id: uuid.UUID, p: Principal = Depends(require(perm.CONNECTIONS_MANAGE)), db: Session = Depends(get_db)):
     conn = service.get_connection(db, p.tenant_id, connection_id)
     if conn is None:
         raise HTTPException(404)

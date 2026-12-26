@@ -20,3 +20,6 @@ alert_emails = ["vishnu.arredhula@avishkar.app"]
 
 # Custom domain for the web app. The API accepts browser calls from these origins as well as the Cloud Run address.
 extra_allowed_origins = ["https://retention.avishkar.app"]
+
+# Two-step sign-in. Set to true only after the steps in infra/README.md, or nobody can sign in.
+mfa_required = false

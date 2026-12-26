@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.db import get_db
-from app.core.security import Principal, current_principal, require_owner
+from app.core.security import Principal, current_principal
 from app.main import create_app
 from app.modules import patients
 from app.modules.connectors import read_csv
@@ -177,7 +177,6 @@ def client(db, tenant):
     app = create_app()
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[current_principal] = lambda: principal
-    app.dependency_overrides[require_owner] = lambda: principal
     return TestClient(app)
 
 

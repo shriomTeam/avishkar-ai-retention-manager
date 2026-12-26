@@ -1,4 +1,5 @@
 "use client";
+import { useCan } from "@/components/me";
 import { useState } from "react";
 import { useApi } from "@/lib/api";
 import { Empty, ErrorState, Loading, MenuChip, SectionHead } from "@/components/ui";
@@ -20,6 +21,7 @@ function when(iso: string) {
 }
 
 export default function AuditPage() {
+  const can = useCan();
   const { t, ts } = useT();
   const LABEL: Record<string, string> = { sent: t("Sent"), queued: t("Queued"), escalated: t("Escalated"), replied: t("Replied"), done: t("Done") };
   const [group, setGroup] = useState<Group>("all");
@@ -36,8 +38,8 @@ export default function AuditPage() {
       <SectionHead title={t("Audit log")}
         sub={t("Every message, approval and outcome, with who did it. Entries can never be edited or deleted.")}
         actions={<>
-          <a className="conn__btn" href={`/api/audit/export.csv?${q}`}><i className="ti ti-download" aria-hidden="true" /> {t("CSV")}</a>
-          <a className="conn__btn" href={`/api/audit/export.pdf?${q}`}><i className="ti ti-file-type-pdf" aria-hidden="true" /> {t("PDF report")}</a>
+          {can("audit.export") && <><a className="conn__btn" href={`/api/audit/export.csv?${q}`}><i className="ti ti-download" aria-hidden="true" /> {t("CSV")}</a>
+          <a className="conn__btn" href={`/api/audit/export.pdf?${q}`}><i className="ti ti-file-type-pdf" aria-hidden="true" /> {t("PDF report")}</a></>}
         </>} />
 
       <div className="chips">

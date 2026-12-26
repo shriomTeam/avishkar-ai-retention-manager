@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.core.db import get_db
-from app.core.security import Principal, current_principal, require_owner
+from app.core.security import Principal, current_principal
 from app.main import create_app
 from app.modules import actions, brand, nurture, outreach, patients, rules, templates
 from app.modules.ai_agent import TemplateDraft, TemplateSpec
@@ -677,7 +677,6 @@ def client(db, tenant):
     app = create_app()
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[current_principal] = lambda: principal
-    app.dependency_overrides[require_owner] = lambda: principal
     return TestClient(app)
 
 
@@ -690,7 +689,6 @@ def queued(monkeypatch):
 
 def test_staff_may_look_but_only_an_owner_changes_messages(client, db):
     t = pool.list_criteria(db, db.info["clinic"])[0]
-    client.app.dependency_overrides.pop(require_owner)
     seen = client.app.dependency_overrides[current_principal]()
     client.app.dependency_overrides[current_principal] = lambda: Principal(seen.user_id, seen.tenant_id, "staff", "staff@example.com")
     assert client.get("/api/templates").status_code == 200 and client.get(f"/api/templates/criteria/{t.id}").status_code == 200

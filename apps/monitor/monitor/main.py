@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from monitor import auth, checks, dashboard, ingest, notify, rules
+from monitor import auth, checks, dashboard, ingest, mfa, notify, rules
 from monitor.config import get_settings
 from monitor.db import Recipient, SessionLocal, init_db
 
@@ -138,6 +138,11 @@ class GoogleLogin(BaseModel):
     credential: str = Field(max_length=4096)
 
 
+class MfaCode(BaseModel):
+    ticket: str = Field(max_length=8000)
+    code: str = Field(min_length=6, max_length=10)
+
+
 class DevLogin(BaseModel):
     email: str = Field(max_length=320)
 
@@ -167,7 +172,16 @@ def auth_config():
 
 @app.post("/api/auth/google", dependencies=[own_origin])
 def login_google(body: GoogleLogin, response: Response):
-    auth.sign_in(response, auth.google_email(body.credential))
+    email = auth.check_access(auth.google_email(body.credential))
+    if get_settings().mfa_required:
+        return {"mfa": mfa.begin(body.credential, email, "monitor")}
+    auth.sign_in(response, email)
+    return {"ok": True}
+
+
+@app.post("/api/auth/mfa", dependencies=[own_origin])
+def login_mfa(body: MfaCode, response: Response):
+    auth.sign_in(response, mfa.finish(body.ticket, body.code, "monitor"))  # checks the allow list again
     return {"ok": True}
 
 

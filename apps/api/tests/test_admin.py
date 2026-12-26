@@ -24,8 +24,8 @@ def client(db):
 
 
 @pytest.fixture
-def admin(client):
-    client.cookies.set(ADMIN_COOKIE_NAME, create_admin_token("admin@example.com"))
+def admin(client, db):
+    client.cookies.set(ADMIN_COOKIE_NAME, create_admin_token(db, "admin@example.com"))
     return client
 
 
@@ -35,12 +35,12 @@ def test_no_session_is_rejected(client):
 
 def test_clinic_owner_session_cannot_open_admin(client, db, tenant):
     owner = next(u for u in tenancy.list_users(db, tenant.id) if u.role == "owner")
-    client.cookies.set(COOKIE_NAME, create_session_token(owner.id, tenant.id, "owner", owner.email))
+    client.cookies.set(COOKIE_NAME, create_session_token(db, owner.id))
     assert client.get("/api/admin/clinics").status_code == 401
 
 
-def test_email_not_on_the_list_is_rejected(client):
-    client.cookies.set(ADMIN_COOKIE_NAME, create_admin_token("someone@example.com"))
+def test_email_not_on_the_list_is_rejected(client, db):
+    client.cookies.set(ADMIN_COOKIE_NAME, create_admin_token(db, "someone@example.com"))
     assert client.get("/api/admin/clinics").status_code == 401
 
 

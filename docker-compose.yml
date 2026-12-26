@@ -4,6 +4,9 @@ x-api-env: &api-env
   DATABASE_URL: postgresql+psycopg://retention:retention@db:5432/retention
   ENV: local
   AUTH_MODE: ${AUTH_MODE:-dev}
+  SESSION_IDLE_MINUTES: ${SESSION_IDLE_MINUTES:-15}
+  MFA_REQUIRED: ${MFA_REQUIRED:-false}
+  IDENTITY_API_KEY: ${IDENTITY_API_KEY:-}
   PLATFORM_ADMIN_EMAILS: ${PLATFORM_ADMIN_EMAILS:-admin@radiance.test}
   GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
   ALLOWED_ORIGIN: http://localhost:3000
@@ -73,7 +76,11 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://retention:retention@db:5432/retention
       ENV: local
-      AUTH_MODE: dev
+      AUTH_MODE: ${MONITOR_AUTH_MODE:-dev}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      MFA_REQUIRED: ${MFA_REQUIRED:-false}
+      IDENTITY_API_KEY: ${IDENTITY_API_KEY:-}
+      GCP_PROJECT: ${GCP_PROJECT:-avishkar-market-intelligence}
       ALLOWED_EMAILS: ${MONITOR_ALLOWED_EMAILS:-owner@radiance.test}
       EVENTS_TOKEN: local-monitor-token
       API_URL: http://api:8000

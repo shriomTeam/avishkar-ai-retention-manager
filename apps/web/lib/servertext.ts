@@ -91,7 +91,18 @@ const EXACT: Record<string, string> = {
   "These criteria exist already": "Ces critères existent déjà",
   "Everyone else falls back on these messages": "Tous les autres patients reçoivent ces messages",
   "Stop using single messages instead": "Arrêtez plutôt d'utiliser certains messages",
-  "Owner role required": "Réservé au propriétaire du compte",
+  "Your role does not allow this": "Votre rôle ne le permet pas",
+  "The code is not correct": "Le code n'est pas correct",
+  "Sign in again": "Connectez-vous à nouveau",
+  "Two-step sign-in is not available": "La connexion en deux étapes n'est pas disponible",
+  "Too many attempts. Wait and try again": "Trop de tentatives. Patientez puis réessayez",
+  "Choose a role": "Choisissez un rôle",
+  "Role not found": "Rôle introuvable",
+  "A role name must be 1 to 60 characters": "Le nom d'un rôle doit compter de 1 à 60 caractères",
+  "This role name is already used": "Ce nom de rôle est déjà utilisé",
+  "Choose at least one permission": "Choisissez au moins un accès",
+  "A clinic can have at most 20 roles of its own": "Une clinique peut avoir au plus 20 rôles personnalisés",
+  "People still have this role. Give them another role first": "Des personnes ont encore ce rôle. Donnez-leur d'abord un autre rôle",
 };
 
 const plural = (n: number, one: string, many: string) => (n < 2 ? one : many);

@@ -6,8 +6,9 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.core import permissions as perm
 from app.core.db import get_db
-from app.core.security import Principal, current_principal, require_owner
+from app.core.security import Principal, current_principal, require
 from app.modules import audit, templates
 from app.modules.brand import service
 from app.modules.tenancy import get_tenant, tenant_setting
@@ -30,7 +31,7 @@ def read_voice(p: Principal = Depends(current_principal), db: Session = Depends(
 
 
 @router.put("")
-def save_voice(body: service.BrandVoice, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def save_voice(body: service.BrandVoice, p: Principal = Depends(require(perm.TEMPLATES_MANAGE)), db: Session = Depends(get_db)):
     version, changed = service.save_voice(db, p.tenant_id, body, p.email)
     if changed:
         names = ", ".join(FIELD_NAMES.get(k, k) for k in changed)
@@ -45,7 +46,7 @@ class PreviewBody(BaseModel):
 
 
 @router.post("/preview")
-def preview(body: PreviewBody, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def preview(body: PreviewBody, p: Principal = Depends(require(perm.TEMPLATES_MANAGE)), db: Session = Depends(get_db)):
     """Sample messages for a made-up patient, in the voice on screen (saved or not). Nothing is stored or sent."""
     t = get_tenant(db, p.tenant_id)
     return templates.preview_voice(body.voice, t.name, tenant_setting(t, "booking_url") or None,

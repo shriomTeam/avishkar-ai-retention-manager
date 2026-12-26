@@ -2,17 +2,22 @@
 import { useState } from "react";
 import { api, post, useApi } from "@/lib/api";
 import { useToast } from "@/components/toast";
-import { useMe } from "@/components/me";
+import { useCan, useMe, useRoleLabel } from "@/components/me";
+import { Roles, type CustomRole, type RolesData } from "@/components/roles";
 import { Empty, ErrorState, Loading, Modal, SectionHead } from "@/components/ui";
 import { useT } from "@/lib/i18n";
 
-type Member = { id: string; email: string; name: string; role: "owner" | "staff" };
+type Member = { id: string; email: string; name: string; role: "owner" | "staff" | "custom"; role_id: string | null; role_name: string | null };
+// One value for the role pickers: a built-in role by name, a clinic's own role by its id.
+const roleBody = (value: string) => (value === "owner" || value === "staff" ? { role: value } : { role: "custom", role_id: value });
 
 export default function TeamPage() {
   const { t } = useT();
   const { data, error, loading, reload } = useApi<Member[]>("/team");
   const me = useMe();
-  const isOwner = me?.user.role === "owner";
+  const isOwner = useCan()("team.manage");
+  const roleLabel = useRoleLabel();
+  const roles = useApi<RolesData>(isOwner ? "/roles" : null);
   const [adding, setAdding] = useState(false);
   const toast = useToast();
 
@@ -25,12 +30,12 @@ export default function TeamPage() {
     void act(() => api(`/team/${m.id}`, { method: "DELETE" }), t("Member removed"));
   };
   const setRole = (m: Member, role: string) =>
-    act(() => api(`/team/${m.id}`, { method: "PATCH", body: JSON.stringify({ role }) }), t("Role changed"));
+    act(() => api(`/team/${m.id}`, { method: "PATCH", body: JSON.stringify(roleBody(role)) }), t("Role changed"));
 
   return (
     <>
       <SectionHead title={t("Team")}
-        sub={t("People who can sign in with Google. Owners manage connections, settings and the team. Staff review and approve messages.")}
+        sub={t("People who can sign in with Google. Owners manage connections, settings and the team. Front desk reviews and approves messages.")}
         actions={isOwner && (
           <button className="conn__btn conn__btn--primary" onClick={() => setAdding(true)}>
             <i className="ti ti-user-plus" aria-hidden="true" /> {t("Add team member")}
@@ -55,12 +60,11 @@ export default function TeamPage() {
                     <td>
                       {isOwner && !self ? (
                         <select className="input" style={{ marginTop: 0, width: "auto", padding: "6px 10px", fontSize: 13 }}
-                          value={m.role} aria-label={t("Role of {email}", { email: m.email })} onChange={(e) => setRole(m, e.target.value)}>
-                          <option value="owner">{t("Owner")}</option>
-                          <option value="staff">{t("Staff")}</option>
+                          value={m.role_id ?? m.role} aria-label={t("Role of {email}", { email: m.email })} onChange={(e) => setRole(m, e.target.value)}>
+                          <RoleOptions roles={roles.data?.roles ?? []} />
                         </select>
                       ) : (
-                        <span className={`risk-pill ${m.role === "owner" ? "badge--growth" : "badge--watch"}`}>{m.role === "owner" ? t("Owner") : t("Staff")}</span>
+                        <span className={`risk-pill ${m.role === "owner" ? "badge--growth" : "badge--watch"}`}>{roleLabel(m.role, m.role_name)}</span>
                       )}
                     </td>
                     {isOwner && (
@@ -76,12 +80,25 @@ export default function TeamPage() {
         </div>
       )}
 
-      {adding && <AddModal onClose={() => setAdding(false)} onDone={() => { setAdding(false); void reload(); }} />}
+      {isOwner && roles.data && <Roles data={roles.data} reload={async () => { await roles.reload(); await reload(); }} />}
+
+      {adding && <AddModal roles={roles.data?.roles ?? []} onClose={() => setAdding(false)} onDone={() => { setAdding(false); void reload(); }} />}
     </>
   );
 }
 
-function AddModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+function RoleOptions({ roles }: { roles: CustomRole[] }) {
+  const { t } = useT();
+  return (
+    <>
+      <option value="staff">{t("Front desk")}</option>
+      <option value="owner">{t("Owner")}</option>
+      {roles.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+    </>
+  );
+}
+
+function AddModal({ roles, onClose, onDone }: { roles: CustomRole[]; onClose: () => void; onDone: () => void }) {
   const { t } = useT();
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
@@ -93,7 +110,7 @@ function AddModal({ onClose, onDone }: { onClose: () => void; onDone: () => void
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true); setErr(null);
-    try { await post("/team", { email, name, role }); toast(t("Member added. They can sign in with Google now.")); onDone(); }
+    try { await post("/team", { email, name, ...roleBody(role) }); toast(t("Member added. They can sign in with Google now.")); onDone(); }
     catch (x) { setErr(x instanceof Error ? x.message : t("Could not add member")); setBusy(false); }
   };
 
@@ -104,8 +121,7 @@ function AddModal({ onClose, onDone }: { onClose: () => void; onDone: () => void
         <label className="field">{t("Name")}<input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={200} /></label>
         <label className="field">{t("Role")}
           <select className="input" value={role} onChange={(e) => setRole(e.target.value)}>
-            <option value="staff">{t("Staff: review and approve messages")}</option>
-            <option value="owner">{t("Owner: also manage connections, settings and team")}</option>
+            <RoleOptions roles={roles} />
           </select>
         </label>
         {err && <div className="form-error" role="alert">{err}</div>}

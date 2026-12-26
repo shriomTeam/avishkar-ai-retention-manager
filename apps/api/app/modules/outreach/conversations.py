@@ -11,8 +11,9 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core import permissions as perm
 from app.core.db import get_db
-from app.core.security import Principal, current_principal
+from app.core.security import Principal, require
 from app.modules import ai_agent, patients
 from app.modules.actions import Action
 from app.modules.outreach.models import Message
@@ -73,7 +74,7 @@ def _sender(m: Message, action: Action | None) -> str:
 
 @router.get("")
 def list_conversations(filter: str = Query("all", pattern="^(all|needs_reply)$"), limit: int = Query(100, ge=1, le=200),
-                       p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+                       p: Principal = Depends(require(perm.PATIENTS_VIEW)), db: Session = Depends(get_db)):
     last_per_patient = (select(Message).where(Message.tenant_id == p.tenant_id)
                         .distinct(Message.patient_id).order_by(Message.patient_id, Message.created_at.desc()).subquery())
     latest = db.scalars(select(Message).join(last_per_patient, Message.id == last_per_patient.c.id)
@@ -99,7 +100,7 @@ def list_conversations(filter: str = Query("all", pattern="^(all|needs_reply)$")
 
 
 @router.get("/{patient_id}")
-def get_conversation(patient_id: uuid.UUID, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+def get_conversation(patient_id: uuid.UUID, p: Principal = Depends(require(perm.PATIENTS_VIEW)), db: Session = Depends(get_db)):
     pat = patients.get_patients(db, p.tenant_id, [patient_id]).get(patient_id)
     if pat is None:
         raise HTTPException(404, "Patient not found")
@@ -121,7 +122,7 @@ def get_conversation(patient_id: uuid.UUID, p: Principal = Depends(current_princ
 
 
 @router.post("/{patient_id}/resolve")
-def resolve(patient_id: uuid.UUID, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+def resolve(patient_id: uuid.UUID, p: Principal = Depends(require(perm.MESSAGES_SEND)), db: Session = Depends(get_db)):
     """Staff handled a 'needs a person' message. The agent can answer this patient again."""
     if patients.get_patients(db, p.tenant_id, [patient_id]).get(patient_id) is None:
         raise HTTPException(404, "Patient not found")
@@ -136,7 +137,7 @@ class SendBody(BaseModel):
 
 
 @router.post("/{patient_id}/send")
-def send(patient_id: uuid.UUID, body: SendBody, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+def send(patient_id: uuid.UUID, body: SendBody, p: Principal = Depends(require(perm.MESSAGES_SEND)), db: Session = Depends(get_db)):
     """A clinic person types a text to the patient. Goes out now, under the same consent and quiet-hours rules."""
     if patients.get_patients(db, p.tenant_id, [patient_id]).get(patient_id) is None:
         raise HTTPException(404, "Patient not found")

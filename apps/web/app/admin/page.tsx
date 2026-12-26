@@ -2,6 +2,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { post, useApi, ago } from "@/lib/api";
+import { SessionGuard } from "@/components/session-guard";
 import { useToast } from "@/components/toast";
 import { Empty, ErrorState, Loading, Modal } from "@/components/ui";
 import { timeZones } from "@/lib/timezones";
@@ -29,6 +30,7 @@ export default function AdminPage() {
 
   return (
     <>
+      <SessionGuard prefix="/admin" />
       <div className="topbar" style={{ display: "flex", justifyContent: "space-between" }}>
         <div className="brand" style={{ padding: 0 }}><div className="brand__mark">∞</div><div className="brand__name">avishkar · platform admin</div></div>
         <button className="conn__btn" onClick={signOut}>{me.email} · Sign out</button>

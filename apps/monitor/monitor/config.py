@@ -15,6 +15,9 @@ class Settings(BaseSettings):
     # Dashboard sign-in
     auth_mode: Literal["dev", "google"] = "dev"
     google_client_id: str = ""
+    mfa_required: bool = False  # authenticator-app code after Google
+    identity_api_key: str = ""
+    gcp_project: str = ""
     allowed_emails: str = ""
     session_secret: str = DEV_SECRET
     session_hours: int = 12
@@ -30,7 +33,6 @@ class Settings(BaseSettings):
     api_url: str = ""
     web_url: str = ""
     worker_url: str = ""
-    gcp_project: str = ""
     queue_names: str = ""
 
     # Where alerts go
@@ -77,6 +79,8 @@ class Settings(BaseSettings):
         problems = []
         if self.auth_mode != "google":
             problems.append("AUTH_MODE must be google")
+        if self.mfa_required and (self.identity_api_key in ("", "unset") or not self.gcp_project):
+            problems.append("MFA_REQUIRED needs IDENTITY_API_KEY and GCP_PROJECT")
         if self.session_secret == DEV_SECRET or len(self.session_secret) < 32:
             problems.append("SESSION_SECRET must be a long random value")
         if not self.push_audience or not self.push_service_account:

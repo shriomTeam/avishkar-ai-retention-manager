@@ -6,7 +6,7 @@ import { useToast } from "@/components/toast";
 import { Crumb, Empty, ErrorState, Loading, MenuChip, Metric } from "@/components/ui";
 import { ClientFileModal } from "@/components/client-file-upload";
 import { useT } from "@/lib/i18n";
-import { useMe } from "@/components/me";
+import { useCan } from "@/components/me";
 import { CampaignWizard } from "@/components/bulk-email";
 
 type Data = {
@@ -25,7 +25,7 @@ export default function DormantPage() {
   const [running, setRunning] = useState(false);
   const [importing, setImporting] = useState(false);
   const [emailing, setEmailing] = useState(false);
-  const isOwner = useMe()?.user.role === "owner";
+  const can = useCan();
   const m = data?.metrics;
   const rows = [...(data?.rows ?? [])].sort((a, b) => (sortAsc ? a.ltv - b.ltv : b.ltv - a.ltv));
 
@@ -47,9 +47,9 @@ export default function DormantPage() {
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
         <h1 className="h1" style={{ margin: 0 }}>{t("Dormant patients")}</h1>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          {isOwner && <button className="conn__btn" onClick={() => setImporting(true)}>{t("Import client file")}</button>}
-          {isOwner && <button className="conn__btn" onClick={() => setEmailing(true)}>{t("Start campaign")}</button>}
-          <button className="conn__btn conn__btn--primary" disabled={running} onClick={runRules}>{running ? t("Running…") : t("Run rules")}</button>
+          {can("data.import") && <button className="conn__btn" onClick={() => setImporting(true)}>{t("Import client file")}</button>}
+          {can("messages.bulk_send") && <button className="conn__btn" onClick={() => setEmailing(true)}>{t("Start campaign")}</button>}
+          {can("messages.send") && <button className="conn__btn conn__btn--primary" disabled={running} onClick={runRules}>{running ? t("Running…") : t("Run rules")}</button>}
         </div>
       </div>
       {importing && <ClientFileModal onClose={() => setImporting(false)} onDone={() => { void reload(); }} />}
@@ -84,7 +84,7 @@ export default function DormantPage() {
                   <td style={{ color: "var(--av-text-muted)", fontSize: 13 }}>{ts(p.history)}</td>
                   <td>{money(p.ltv)}</td>
                   <td className="nowrap" style={{ color: "var(--av-text-muted)" }}>{ts(p.last_visit)}</td>
-                  <td><button className="table__btn" disabled={p.in_outreach} onClick={() => start(p.patient_id)}>{p.in_outreach ? t("In outreach") : t("Start outreach")}</button></td>
+                  <td>{can("messages.send") && <button className="table__btn" disabled={p.in_outreach} onClick={() => start(p.patient_id)}>{p.in_outreach ? t("In outreach") : t("Start outreach")}</button>}</td>
                 </tr>
               ))}
             </tbody>

@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { api, useApi } from "@/lib/api";
 import { useToast } from "@/components/toast";
-import { useMe } from "@/components/me";
+import { useCan, useMe } from "@/components/me";
 import { ErrorState, Loading, SectionHead } from "@/components/ui";
 import { T, useT } from "@/lib/i18n";
 import { timeZones } from "@/lib/timezones";
@@ -24,7 +24,7 @@ export default function SettingsPage() {
   const { t, tx } = useT();
   const { data, error, loading, reload } = useApi<S>("/settings");
   const me = useMe();
-  const isOwner = me?.user.role === "owner";
+  const isOwner = useCan()("settings.manage");
   const [f, setF] = useState<S | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

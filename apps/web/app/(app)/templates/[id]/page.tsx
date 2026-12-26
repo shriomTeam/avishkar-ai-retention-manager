@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useState } from "react";
 import { ago, post, useApi } from "@/lib/api";
-import { useMe } from "@/components/me";
+import { useCan } from "@/components/me";
 import { CATEGORY, CHANNEL, type Channel, conditions, DETAIL, Filled, LANG, type Language, type Message, MessageCard, type Names, purposeOf, Steps, TIER, TREATMENT, usePeople,
   useReasons, type Values, WINDOW, WriteModal } from "@/components/templates";
 import { useToast } from "@/components/toast";
@@ -23,7 +23,7 @@ export default function CriteriaPage() {
   const people = usePeople();
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
-  const owner = useMe()?.user.role === "owner";
+  const owner = useCan()("templates.manage");
   const { data: c, error, reload } = useApi<Criteria>(`/templates/criteria/${id}`);
   const [picked, setPicked] = useState<Channel | null>(null);
   const [example, setExample] = useState(false);

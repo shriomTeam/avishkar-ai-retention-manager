@@ -447,12 +447,32 @@
       } }, h("label", { class: "field" }, "Email (local sign-in)", email), h("button", { class: "table__btn", type: "submit" }, "Sign in")), error);
       return;
     }
+    function secondStep(mfa) {
+      error.style.display = "none";
+      const code = h("input", { class: "input", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "10", required: "" });
+      const form = h("form", { onsubmit: async (e) => {
+        e.preventDefault();
+        try { await api("/api/auth/mfa", { method: "POST", body: JSON.stringify({ ticket: mfa.ticket, code: code.value }) }); start(); } catch (x) { fail(x.message); }
+      } },
+        mfa.step === "enroll" ? h("div", null,
+          h("p", null, "Scan this with an authenticator app, then type the 6-digit code."),
+          h("img", { src: mfa.qr, alt: "QR code for your authenticator app", style: "display:block;margin:0 auto" }),
+          h("p", { style: "word-break:break-all" }, "Or type this key: " + mfa.secret)) : null,
+        h("label", { class: "field" }, "Code from your authenticator app", code),
+        h("button", { class: "table__btn", type: "submit" }, "Sign in"),
+        h("button", { class: "table__btn table__btn--ghost", type: "button", onclick: showLogin }, "Start again"));
+      button.replaceWith(form);
+      code.focus();
+    }
     const button = h("div", { style: "display:flex;justify-content:center;min-height:44px" });
     card.append(button, error);
     const script = h("script", { src: "https://accounts.google.com/gsi/client" });
     script.onload = () => {
       window.google.accounts.id.initialize({ client_id: config.google_client_id, callback: async ({ credential }) => {
-        try { await api("/api/auth/google", { method: "POST", body: JSON.stringify({ credential }) }); start(); } catch (x) { fail(x.message); }
+        try {
+          const res = await api("/api/auth/google", { method: "POST", body: JSON.stringify({ credential }) });
+          if (res.mfa) secondStep(res.mfa); else start();
+        } catch (x) { fail(x.message); }
       } });
       window.google.accounts.id.renderButton(button, { theme: "outline", size: "large", width: 320 });
     };

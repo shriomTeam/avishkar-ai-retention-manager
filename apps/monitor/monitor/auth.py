@@ -16,9 +16,7 @@ COOKIE = "monitor_session"
 
 def sign_in(response: Response, email: str) -> None:
     s = get_settings()
-    email = email.strip().lower()
-    if email not in s.emails_allowed:
-        raise HTTPException(403, "This email has no access to the monitor")
+    email = check_access(email)
     now = datetime.now(timezone.utc)
     token = jwt.encode({"sub": email, "iat": now, "exp": now + timedelta(hours=s.session_hours)}, s.session_secret, algorithm="HS256")
     response.set_cookie(COOKIE, token, httponly=True, secure=s.cookie_secure, samesite="lax", max_age=s.session_hours * 3600, path="/")
@@ -35,6 +33,13 @@ def google_email(credential: str) -> str:
     if not claims.get("email_verified"):
         raise HTTPException(401, "Google email is not verified")
     return claims["email"]
+
+
+def check_access(email: str) -> str:
+    email = email.strip().lower()
+    if email not in get_settings().emails_allowed:
+        raise HTTPException(403, "This email has no access to the monitor")
+    return email
 
 
 def current_user(request: Request) -> str:
