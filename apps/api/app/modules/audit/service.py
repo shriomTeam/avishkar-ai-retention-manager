@@ -72,6 +72,11 @@ def query(db: Session, tenant_id: uuid.UUID, group: str | None = None, days: int
     return list(db.scalars(stmt.order_by(AuditEvent.ts.desc()).limit(limit)))
 
 
+def for_patient(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID) -> list[AuditEvent]:
+    return list(db.scalars(select(AuditEvent).where(AuditEvent.tenant_id == tenant_id, AuditEvent.patient_id == patient_id)
+                           .order_by(AuditEvent.ts)))
+
+
 def to_csv(events: list[AuditEvent], text: Callable[[AuditEvent], str]) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)

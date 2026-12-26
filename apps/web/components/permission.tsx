@@ -76,6 +76,7 @@ function PermissionModal({ patientId, onClose }: { patientId: string; onClose: (
                 onClick={() => act(t("Allow the clinic to contact this patient again?"), () => api(`/patients/${patientId}/suppression`, { method: "DELETE" }))}>{t("Turn off")}</button>
             )}
           </div>
+          {can("patients.data") && <PatientData patientId={patientId} name={data.name} />}
           <h3 style={{ fontSize: 14, marginTop: 20 }}>{t("History")}</h3>
           <div style={{ maxHeight: 220, overflow: "auto", fontSize: 13 }}>
             {data.history.length === 0 && <div>{t("Nothing recorded yet")}</div>}
@@ -90,5 +91,45 @@ function PermissionModal({ patientId, onClose }: { patientId: string; onClose: (
       )}
       <div className="modal__actions"><button type="button" className="conn__btn" onClick={onClose}>{t("Close")}</button></div>
     </Modal>
+  );
+}
+
+const plain = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
+
+/** The patient's own requests: a copy of everything, or deletion. Owners only; the server checks. */
+function PatientData({ patientId, name }: { patientId: string; name: string }) {
+  const { t } = useT();
+  const toast = useToast();
+  const [asking, setAsking] = useState(false);
+  const [typed, setTyped] = useState("");
+  const [busy, setBusy] = useState(false);
+  const erase = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const r = await post<{ same_contact: { name: string }[] }>(`/privacy/patients/${patientId}/erase`, { confirm_name: typed });
+      if (r.same_contact.length) {
+        alert(t("Deleted. These records use the same phone or email, so check them too: {names}", { names: r.same_contact.map((x) => x.name).join(", ") }));
+      }
+      window.location.reload();
+    } catch (x) { toast(x instanceof Error ? x.message : t("Something went wrong"), true); setBusy(false); }
+  };
+  return (
+    <div style={{ marginTop: 20 }}>
+      <h3 style={{ fontSize: 14 }}>{t("Patient requests")}</h3>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+        <a className="conn__btn" href={`/api/privacy/patients/${patientId}/data`} download>{t("Download data")}</a>
+        <button type="button" className="conn__btn" onClick={() => setAsking(true)}>{t("Delete data")}</button>
+      </div>
+      {asking && (
+        <form onSubmit={erase} style={{ marginTop: 10, fontSize: 13 }}>
+          <p>{t("This removes the name, phone, email and message texts. Visits and amounts stay without a name. You cannot undo it.")}</p>
+          <label className="field">{t("Type {name} to delete", { name })}
+            <input className="input" value={typed} onChange={(e) => setTyped(e.target.value)} autoFocus />
+          </label>
+          <button type="submit" className="conn__btn" disabled={busy || plain(typed) !== plain(name)}>{t("Delete for ever")}</button>
+        </form>
+      )}
+    </div>
   );
 }

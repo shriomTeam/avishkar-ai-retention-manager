@@ -17,10 +17,11 @@ DATA_IMPORT = "data.import"
 CONNECTIONS_MANAGE = "connections.manage"
 SETTINGS_MANAGE = "settings.manage"
 TEAM_MANAGE = "team.manage"  # owners only, never part of a custom role
+PATIENT_DATA = "patients.data"  # download or delete one patient's data. Owners only
 
 GRANTABLE = (PATIENTS_VIEW, MESSAGES_SEND, MESSAGES_BULK_SEND, DNC_SET, DNC_LIFT, REPORTS_VIEW, AUDIT_VIEW,
              AUDIT_EXPORT, TEMPLATES_MANAGE, DATA_IMPORT, CONNECTIONS_MANAGE, SETTINGS_MANAGE)
-OWNER = frozenset(GRANTABLE) | {TEAM_MANAGE}
+OWNER = frozenset(GRANTABLE) | {TEAM_MANAGE, PATIENT_DATA}
 FRONT_DESK = frozenset({PATIENTS_VIEW, MESSAGES_SEND, DNC_SET, REPORTS_VIEW, AUDIT_VIEW})
 
 # A permission that is no use without another one brings it along.

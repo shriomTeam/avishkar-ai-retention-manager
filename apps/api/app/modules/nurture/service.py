@@ -487,7 +487,9 @@ def refresh_journeys(db: Session, tenant: Tenant, now: datetime | None = None) -
     svc = {s.key: s for s in db.scalars(select(NurtureService).where(NurtureService.tenant_id == tenant.id))}
     last: dict[tuple, tuple] = {}  # (patient, family) -> (start, service name, interval)
     next_appt: dict[uuid.UUID, datetime] = {}
+    erased = select(patients.Patient.id).where(patients.Patient.tenant_id == tenant.id, patients.Patient.erased_at.is_not(None))
     for a in db.scalars(select(patients.Appointment).where(patients.Appointment.tenant_id == tenant.id,
+                                                           patients.Appointment.patient_id.not_in(erased),
                                                            patients.Appointment.status.in_(("closed", "booked")))):
         if a.status == "booked" and a.start_at > now:
             if a.patient_id not in next_appt or a.start_at < next_appt[a.patient_id]:
@@ -796,3 +798,15 @@ def overview(db: Session, tenant: Tenant, stage: str | None = None, now: datetim
                         "stats": last_import.stats} if last_import else None,
     }
 
+
+def erase_patient(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID) -> None:
+    for j in db.scalars(select(NurtureJourney).where(NurtureJourney.tenant_id == tenant_id,
+                                                     NurtureJourney.patient_id == patient_id)):
+        db.delete(j)
+    db.flush()
+
+
+def export_patient(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID) -> list[dict]:
+    return [{"treatment": j.service_name or j.family, "last_visit_at": j.last_visit_at, "due_on": j.due_on}
+            for j in db.scalars(select(NurtureJourney).where(NurtureJourney.tenant_id == tenant_id,
+                                                             NurtureJourney.patient_id == patient_id))]

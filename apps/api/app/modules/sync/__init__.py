@@ -8,7 +8,9 @@ from app.modules.sync.service import (
     ingest_csv,
     ingest_webhook,
     replay_failed_webhooks,
+    scrub_stored_events,
     sync_connection,
 )
 
-__all__ = ["IngestEvent", "Normalizer", "detect_csv", "ingest_csv", "ingest_webhook", "replay_failed_webhooks", "sync_connection"]
+__all__ = ["IngestEvent", "Normalizer", "detect_csv", "ingest_csv", "ingest_webhook", "replay_failed_webhooks",
+           "scrub_stored_events", "sync_connection"]

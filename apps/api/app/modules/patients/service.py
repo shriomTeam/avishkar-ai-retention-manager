@@ -90,6 +90,8 @@ def upsert_patient(db: Session, tenant_id: uuid.UUID, source: str, external_id: 
     if p is None:
         p = Patient(tenant_id=tenant_id, source=source, external_id=external_id)
         db.add(p)
+    if p.erased_at is not None:
+        return p
     before = {c: bool(getattr(p, flag)) for c, (_, flag, _) in consent.FIELDS.items()}
     for k, v in fields.items():
         # A patient who texted STOP stays opted out even if the PMS flag is stale.
@@ -115,7 +117,7 @@ def grant_consent(db: Session, tenant_id: uuid.UUID, patient_ids: set[uuid.UUID]
     changed = 0
     if not patient_ids:
         return 0
-    for p in db.scalars(select(Patient).where(Patient.tenant_id == tenant_id, Patient.id.in_(patient_ids))):
+    for p in db.scalars(select(Patient).where(Patient.tenant_id == tenant_id, Patient.id.in_(patient_ids), Patient.erased_at.is_(None))):
         for f in fields:
             channel = "sms" if f == "sms_opt_in" else "email"
             address_field, _, out_at = consent.FIELDS[channel]
@@ -234,7 +236,7 @@ def recompute_stats(db: Session, tenant_id: uuid.UUID, now: datetime | None = No
     if ids is not None and not ids:
         return 0
     appt_stmt = select(Appointment).where(Appointment.tenant_id == tenant_id).order_by(Appointment.start_at)
-    pat_stmt = select(Patient).where(Patient.tenant_id == tenant_id)
+    pat_stmt = select(Patient).where(Patient.tenant_id == tenant_id, Patient.erased_at.is_(None))
     if ids is not None:
         appt_stmt = appt_stmt.where(Appointment.patient_id.in_(ids))
         pat_stmt = pat_stmt.where(Patient.id.in_(ids))
@@ -282,7 +284,7 @@ def iter_features(db: Session, tenant_id: uuid.UUID, now: datetime | None = None
     sales = _sales_by_patient(db, tenant_id)
 
     out: list[Features] = []
-    for p in db.scalars(select(Patient).where(Patient.tenant_id == tenant_id)):
+    for p in db.scalars(select(Patient).where(Patient.tenant_id == tenant_id, Patient.erased_at.is_(None))):
         past = [a for a in appts.get(p.id, []) if a.start_at <= now]
         misses = 0
         for a in reversed(past):  # newest first: count the unbroken run of no-shows and cancellations
@@ -386,7 +388,7 @@ def query_segment(db: Session, tenant_id: uuid.UUID, segment: str, *, search: st
 
 def segment_counts(db: Session, tenant_id: uuid.UUID) -> dict:
     rows = db.execute(select(Patient.segment, Patient.risk_level, func.count(), func.coalesce(func.sum(Patient.ltv), 0))
-                      .where(Patient.tenant_id == tenant_id).group_by(Patient.segment, Patient.risk_level)).all()
+                      .where(Patient.tenant_id == tenant_id, Patient.erased_at.is_(None)).group_by(Patient.segment, Patient.risk_level)).all()
     total = sum(r[2] for r in rows)
     out = {"total": total, "critical": 0, "high": 0, "watch": 0, "dormant": 0, "dormant_ltv": Decimal(0)}
     for seg, level, n, ltv in rows:
@@ -457,7 +459,7 @@ RECENT_VISITS = 20
 
 def visit_facts(db: Session, tenant_id: uuid.UUID, now: datetime, patient_id: uuid.UUID | None = None) -> dict[uuid.UUID, VisitFacts]:
     """One patient, or every patient of the clinic who has visited before `now`."""
-    who = [Patient.tenant_id == tenant_id, Patient.id == patient_id if patient_id else Patient.last_visit_at < now]
+    who = [Patient.tenant_id == tenant_id, Patient.erased_at.is_(None), Patient.id == patient_id if patient_id else Patient.last_visit_at < now]
     out = {p.id: VisitFacts([], p.last_visit_at, p.visit_count, p.primary_provider, p.ltv or Decimal(0), p.gender)
            for p in db.scalars(select(Patient).where(*who))}
     if not out:

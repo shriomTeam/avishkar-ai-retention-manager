@@ -60,6 +60,8 @@ class Patient(Base):
     predicted_lapse_days: Mapped[int | None] = mapped_column(Integer)
     scored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = created_col()
+    # The patient asked for their data to be deleted. The row stays, empty, so a later sync or import skips them.
+    erased_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     @property
     def full_name(self) -> str:

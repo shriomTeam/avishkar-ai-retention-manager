@@ -96,8 +96,17 @@ class Normalizer:
         self._patients[external_id] = p
         return p
 
+    def _erased(self, p) -> bool:
+        """Nothing new is stored about a patient whose data was deleted."""
+        if p is None or p.erased_at is None:
+            return False
+        self.stats["skipped"] += 1
+        return True
+
     def _appointment(self, a: AppointmentDTO):
         p = self.patient_for(a.guest_external_id, a.guest)
+        if self._erased(p):
+            return
         if a.guest and a.guest.gender:  # the client may be known from an earlier file that did not say
             p.gender = a.guest.gender
         patients.upsert_appointment(
@@ -111,6 +120,8 @@ class Normalizer:
 
     def _sale(self, s: SaleDTO):
         p = self.patient_for(s.guest_external_id)
+        if self._erased(p):
+            return
         patients.upsert_sale(
             self.db, self.tenant_id, self.source, s.external_id, patient_id=p.id if p else None,
             number=s.number, sold_at=s.sold_at, total=s.total, status=s.status,
@@ -125,6 +136,8 @@ class Normalizer:
         p = self.patient_for(pk.guest_external_id)
         if p is None:
             self.stats["skipped"] += 1
+            return
+        if self._erased(p):
             return
         patients.upsert_package(
             self.db, self.tenant_id, self.source, pk.external_id, patient_id=p.id, kind=pk.kind, name=pk.name,

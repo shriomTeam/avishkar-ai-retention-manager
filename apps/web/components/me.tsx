@@ -5,7 +5,7 @@ import { T, useT } from "@/lib/i18n";
 /** What a role may do. The same names as app/core/permissions.py in the API, which is what enforces them. */
 export type Permission =
   | "patients.view" | "messages.send" | "messages.bulk_send" | "dnc.set" | "dnc.lift" | "reports.view" | "audit.view"
-  | "audit.export" | "templates.manage" | "data.import" | "connections.manage" | "settings.manage" | "team.manage";
+  | "audit.export" | "templates.manage" | "data.import" | "connections.manage" | "settings.manage" | "team.manage" | "patients.data";
 
 export type Me = {
   user: { id: string; email: string; name: string; role: string; role_name: string | null; permissions: Permission[] };

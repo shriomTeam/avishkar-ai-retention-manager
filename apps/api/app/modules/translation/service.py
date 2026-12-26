@@ -8,7 +8,7 @@ import logging
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.modules import ai_agent
@@ -59,3 +59,8 @@ def translate_for_display(db: Session, tenant_id: uuid.UUID, texts: list[str], l
             db.merge(Translation(tenant_id=tenant_id, lang=lang, source_hash=hashes[src], text=tr))
     db.flush()
     return out
+
+
+def clear(db: Session, tenant_id: uuid.UUID) -> None:
+    """Drop the clinic's saved translations. They are copies of message text and are made again when needed."""
+    db.execute(delete(Translation).where(Translation.tenant_id == tenant_id))

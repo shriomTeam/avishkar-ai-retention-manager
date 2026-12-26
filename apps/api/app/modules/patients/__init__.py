@@ -17,6 +17,7 @@ from app.modules.patients.models import (
     StaffMember,
     Suppression,
 )
+from app.modules.patients.privacy import erase, export, same_contact, search
 from app.modules.patients.service import (
     Features,
     apply_assessment,
@@ -70,5 +71,5 @@ __all__ = [
     "upsert_package", "upsert_patient", "CatalogService", "InventoryItem", "Sale", "StaffMember",
     "deactivate_record", "find_appointment_by_external", "upsert_inventory", "upsert_sale", "upsert_service",
     "upsert_staff", "Suppression", "lift_suppression", "suppress", "suppressed_patients",
-    "suppression", "consent_history", "opted_out", "opt_out", "lift_opt_out", "ConsentEvent", "OptOut",
+    "suppression", "consent_history", "erase", "export", "same_contact", "search", "opted_out", "opt_out", "lift_opt_out", "ConsentEvent", "OptOut",
 ]

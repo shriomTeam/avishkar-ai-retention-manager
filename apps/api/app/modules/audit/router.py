@@ -13,9 +13,9 @@ router = APIRouter(prefix="/audit", tags=["audit"])
 
 
 def _text(db: Session, tenant_id, events):
-    """How each entry reads today: with the patient's name."""
+    """How each entry reads today: with the patient's name, unless their data was deleted."""
     found = patients.get_patients(db, tenant_id, list({e.patient_id for e in events if e.patient_id}))
-    names = {pid: p.full_name for pid, p in found.items()}
+    names = {pid: p.full_name for pid, p in found.items() if p.erased_at is None}
     return lambda e: service.summary_text(e, names)
 
 
