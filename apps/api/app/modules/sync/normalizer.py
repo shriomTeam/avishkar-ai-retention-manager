@@ -30,11 +30,15 @@ class Normalizer:
 
     `resolve_client(external_id) -> GuestDTO | None` is used when an appointment or sale names a client we have
     not seen (the poller fetches it). Without it, a placeholder patient is created and filled in later.
+
+    `keep_blanks` is for uploaded files: an empty or missing value there means "the file does not say", so it never
+    replaces what is stored. An API or webhook is the platform's own record, where an empty value means removed.
     """
 
     def __init__(self, db: Session, tenant_id: uuid.UUID, source: str,
-                 resolve_client: Callable[[str], GuestDTO | None] | None = None):
+                 resolve_client: Callable[[str], GuestDTO | None] | None = None, keep_blanks: bool = False):
         self.db, self.tenant_id, self.source = db, tenant_id, source
+        self.keep_blanks = keep_blanks
         self.resolve_client = resolve_client
         self.stats: Counter[str] = Counter()
         self.touched: set[uuid.UUID] = set()  # patients whose derived stats must be recomputed
@@ -63,13 +67,18 @@ class Normalizer:
             return
         handler(e.payload)
 
+    def _given(self, **fields) -> dict:
+        """The fields to write: all of them, or only those an uploaded file filled in."""
+        return {k: v for k, v in fields.items() if v not in (None, "")} if self.keep_blanks else fields
+
     # ----- entities -----
 
     def _client(self, g: GuestDTO):
         p = patients.upsert_patient(
             self.db, self.tenant_id, self.source, g.external_id,
-            first_name=g.first_name, last_name=g.last_name, email=g.email,
-            phone=patients.normalize_phone(g.phone), sms_opt_in=g.sms_opt_in, email_opt_in=g.email_opt_in,
+            **self._given(first_name=g.first_name, last_name=g.last_name, email=g.email,
+                          phone=patients.normalize_phone(g.phone)),
+            **{k: v for k, v in (("sms_opt_in", g.sms_opt_in), ("email_opt_in", g.email_opt_in)) if k not in g.no_column},
             **({"gender": g.gender} if g.gender else {}),  # a file without it must not wipe what we know
         )
         self._patients[g.external_id] = p
@@ -100,19 +109,21 @@ class Normalizer:
         p = self.patient_for(a.guest_external_id, a.guest)
         if a.guest and a.guest.gender:  # the client may be known from an earlier file that did not say
             p.gender = a.guest.gender
-        patients.upsert_appointment(
-            self.db, self.tenant_id, self.source, a.external_id, patient_id=p.id,
-            service_name=a.service_name, service_category=a.service_category, provider_name=a.provider_name,
-            start_at=a.start_at,
-            booked_at=a.booked_at, status=a.status, price=a.price,
-        )
+        fields = self._given(service_name=a.service_name, service_category=a.service_category,
+                             provider_name=a.provider_name, start_at=a.start_at, booked_at=a.booked_at,
+                             status=a.status, price=a.price)
+        if self.keep_blanks and a.status_inferred:
+            known = patients.find_appointment_by_external(self.db, self.tenant_id, self.source, a.external_id)
+            if known is not None and known.status != "booked":
+                del fields["status"]  # a guess must not undo a cancellation, a no-show or a visit
+        patients.upsert_appointment(self.db, self.tenant_id, self.source, a.external_id, patient_id=p.id, **fields)
         self.touched.add(p.id)
         self.stats["appointments"] += 1
 
     def _sale(self, s: SaleDTO):
         p = self.patient_for(s.guest_external_id)
         patients.upsert_sale(
-            self.db, self.tenant_id, self.source, s.external_id, patient_id=p.id if p else None,
+            self.db, self.tenant_id, self.source, s.external_id, **self._given(patient_id=p.id if p else None),
             number=s.number, sold_at=s.sold_at, total=s.total, status=s.status,
             lines=[{"name": li.name, "item_type": li.item_type, "quantity": str(li.quantity),
                     "amount": str(li.amount), "staff_name": li.staff_name} for li in s.lines],

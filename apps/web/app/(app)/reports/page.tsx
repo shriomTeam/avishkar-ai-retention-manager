@@ -4,7 +4,7 @@ import { Crumb, Empty, ErrorState, Loading, Metric } from "@/components/ui";
 import { tr, useT } from "@/lib/i18n";
 
 type R = {
-  metrics: { patients_recovered: number; patients_recovered_prev: number; revenue_recovered: number; revenue_recovered_prev: number; messages_sent: number; reply_rate: number; bookings: number; msg_to_book_rate: number };
+  metrics: { patients_recovered: number; patients_recovered_prev: number; revenue_recovered: number; revenue_recovered_prev: number; messages_sent: number; reply_rate: number; bookings: number; possible_bookings: number; msg_to_book_rate: number };
   weekly_bookings: { label: string; value: number }[];
   revenue_by_action: { label: string; revenue: number }[];
   by_provider: { name: string; bookings: number }[];
@@ -47,6 +47,12 @@ export default function ReportsPage() {
             <Metric label={t("Messages sent")} value={String(m.messages_sent)} delta={t("{n}% reply rate", { n: m.reply_rate })} />
             <Metric label={t("Bookings generated")} value={String(m.bookings)} delta={t("{n}% msg-to-book rate", { n: m.msg_to_book_rate })} />
           </div>
+          {m.possible_bookings > 0 && (
+            <div className="table__sub" style={{ marginBottom: 20 }}>
+              {tn(m.possible_bookings, "Possible booking, date unknown: {n} patient.", "Possible bookings, date unknown: {n} patients.")}{" "}
+              {t("Their file has no booking date, so they are not counted above.")}
+            </div>
+          )}
 
           <h2 className="h2">{t("Bookings recovered per week")}</h2>
           {data.weekly_bookings.every((b) => b.value === 0) ? <Empty title={t("No bookings yet")} text={t("Bookings that follow your outreach appear here.")} /> : (

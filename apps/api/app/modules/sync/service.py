@@ -200,7 +200,7 @@ def ingest_csv(db: Session, tenant_id: uuid.UUID, provider: str, entity: str, da
         raise ValueError(f"{provider} CSV import supports: {', '.join(ingestor.entities)}")
     table = read_csv(data)
     known = patients.known_external_ids(db, tenant_id, provider) if assume_consent else set()
-    norm = Normalizer(db, tenant_id, provider)
+    norm = Normalizer(db, tenant_id, provider, keep_blanks=True)
     skipped: list[str] = []
     for item in ingestor.parse(entity, table):
         if isinstance(item, str):

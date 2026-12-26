@@ -87,6 +87,8 @@ class Appointment(Base):
     booked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(16))  # booked | closed | no_show | cancelled | other
     price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    # When the row first reached us. Empty for rows older than this column.
+    first_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class PatientPackage(Base):

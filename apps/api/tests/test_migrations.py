@@ -57,3 +57,20 @@ def test_audit_log_is_append_only(migrated_url):
     for stmt in ("update retention.audit_events set summary='changed'", "delete from retention.audit_events"):
         with pytest.raises(DBAPIError), eng.begin() as c:
             c.execute(text(stmt))
+
+
+def test_upgrade_holds_recalculation_for_clinics_that_already_exist(migrated_url):
+    from sqlalchemy import text
+
+    cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+    eng = create_engine(migrated_url)
+    command.downgrade(cfg, "c3f7a1e9b4d6")
+    with eng.begin() as c:
+        tid = c.execute(text("insert into retention.tenants (id,name,location,timezone,settings,created_at) "
+                             "values (gen_random_uuid(),'old','','UTC','{\"dormant_days\": 90}',now()) returning id")).scalar()
+    command.upgrade(cfg, "head")
+    with eng.connect() as c:
+        kept, held = c.execute(text("select settings->>'dormant_days', (settings->>'attribution_hold_before')::timestamptz "
+                                    "from retention.tenants where id = :t"), {"t": tid}).one()
+    assert kept == "90" and held is not None

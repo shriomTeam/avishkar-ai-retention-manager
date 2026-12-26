@@ -281,7 +281,7 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
             guest_external_id=key, service_name=service[:200], provider_name=(get(row, "provider") or None),
             service_category=get(row, "category")[:200] or None,
             start_at=start, booked_at=importer.to_utc(bd, bt, tz) if bd else None,
-            status=importer.visit_status(get(row, "status"), start, now),
+            status=importer.visit_status(get(row, "status"), start, now), status_inferred=not get(row, "status"),
             price=importer.parse_money(get(row, "price")), invoice_external_id=None))
         skey = importer.norm(service)[:200]
         s = services.setdefault(skey, {"name": service[:300], "category": get(row, "category")[:300] or None, "visits": 0})
@@ -291,15 +291,16 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
         raise NurtureError("No row could be read. Check the date and service columns." +
                            (f" First problem: {skipped[0]}" if skipped else ""))
 
-    norm = Normalizer(db, tenant.id, SOURCE)
+    norm = Normalizer(db, tenant.id, SOURCE, keep_blanks=True)
     for c in clients.values():
         existing = patients.find_patient_by_external(db, tenant.id, SOURCE, c.key)
         # No consent column: the tick box decides for new clients; known clients keep what they had.
-        sms = c.sms if c.sms is not None else (consent or bool(existing and existing.sms_opt_in))
-        mail = c.email_ok if c.email_ok is not None else (consent or bool(existing and existing.email_opt_in))
+        said = {"sms_opt_in": c.sms, "email_opt_in": c.email_ok}
         norm.apply_one(CanonicalEvent.upsert(GuestDTO(
             external_id=c.key, first_name=c.first[:100], last_name=c.last[:100], email=c.email or None,
-            phone=c.phone or None, sms_opt_in=sms, email_opt_in=mail, gender=c.gender)))
+            phone=c.phone or None, gender=c.gender,
+            **{k: consent if v is None else v for k, v in said.items()},
+            no_column=frozenset(k for k, v in said.items() if v is None and existing))))
     for v in visits:
         norm.apply_one(CanonicalEvent.upsert(v))
     patients.recompute_stats(db, tenant.id, now=now, patient_ids=norm.touched)

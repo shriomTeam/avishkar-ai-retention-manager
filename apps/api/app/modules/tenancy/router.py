@@ -18,7 +18,7 @@ from app.core.security import (
     current_principal,
     require_owner,
 )
-from app.modules import audit
+from app.modules import audit, reports
 from app.modules.tenancy import service
 
 router = APIRouter(tags=["auth"])
@@ -158,6 +158,7 @@ class SettingsBody(BaseModel):
     sms_from_number: str | None = None
     hipaa_baa_signed_on: date | None = None
     dormant_days: int = Field(ge=14, le=365)
+    attribution_days: int | None = Field(None, ge=1, le=90)
     today_digest_size: int = Field(ge=1, le=50)
     max_messages_per_patient_per_7d: int = Field(ge=1, le=5)
     booking_url: str = Field(default="", max_length=300)
@@ -225,7 +226,7 @@ def get_settings_(p: Principal = Depends(current_principal), db: Session = Depen
 def put_settings(body: SettingsBody, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
     tenant = service.get_tenant(db, p.tenant_id)
     baa = datetime.combine(body.hipaa_baa_signed_on, datetime.min.time(), tzinfo=timezone.utc) if body.hipaa_baa_signed_on else None
-    rules = {k: getattr(body, k) for k in service.RULE_SETTINGS} | {"booking_url": body.booking_url, "review_url": body.review_url}
+    rules = {k: getattr(body, k) for k in service.RULE_SETTINGS if getattr(body, k) is not None} | {"booking_url": body.booking_url, "review_url": body.review_url}
     if body.language is not None:
         rules |= {"language": body.language}
     if body.quiet_hours_off is not None:
@@ -246,5 +247,7 @@ def put_settings(body: SettingsBody, p: Principal = Depends(require_owner), db: 
     if changed:
         audit.record(db, p.tenant_id, "settings_changed", f"{p.email} changed settings: {', '.join(changed)}",
                      actor_type="user", actor_id=p.email, meta={"fields": changed})
+    if "attribution_days" in changed:
+        reports.attribute_outcomes(db, p.tenant_id)
     return _settings_out(tenant)
 

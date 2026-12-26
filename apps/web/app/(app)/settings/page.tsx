@@ -9,13 +9,14 @@ import { timeZones } from "@/lib/timezones";
 
 type S = {
   name: string; location: string; timezone: string; sms_from_number: string | null; hipaa_baa_signed_on: string | null;
-  dormant_days: number; today_digest_size: number; max_messages_per_patient_per_7d: number;
+  dormant_days: number; attribution_days: number; today_digest_size: number; max_messages_per_patient_per_7d: number;
   booking_url: string; review_url: string; limits: Record<string, [number, number]>;
   demo_mode: boolean; demo_phone: string; demo_email: string; quiet_hours_off: boolean; language: "en" | "fr";
 };
 
 const RULES: { key: keyof S; label: string; help: string }[] = [
   { key: "dormant_days", label: T("Dormant after (days)"), help: T("A patient with no visit for this long, and no booking, is dormant. Patients with a longer usual gap become dormant later.") },
+  { key: "attribution_days", label: T("Count bookings made within (days)"), help: T("A booking made this many days after a message or call is credited to it, unless an appointment was already on file. Changing this recalculates Reports.") },
   { key: "today_digest_size", label: T("Patients in Today"), help: T("How many patients the Today list holds. Each day it keeps patients nobody has contacted yet and fills the empty places with the next highest scores.") },
   { key: "max_messages_per_patient_per_7d", label: T("Messages for each patient in 7 days"), help: T("A hard limit. The system never sends more, even if staff approve.") },
 ];

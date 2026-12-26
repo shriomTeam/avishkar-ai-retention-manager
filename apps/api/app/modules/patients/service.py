@@ -126,7 +126,7 @@ def upsert_appointment(db: Session, tenant_id: uuid.UUID, source: str, external_
     a = db.scalar(select(Appointment).where(
         Appointment.tenant_id == tenant_id, Appointment.source == source, Appointment.external_id == external_id))
     if a is None:
-        a = Appointment(tenant_id=tenant_id, source=source, external_id=external_id)
+        a = Appointment(tenant_id=tenant_id, source=source, external_id=external_id, first_seen_at=datetime.now(timezone.utc))
         db.add(a)
     for k, v in fields.items():
         setattr(a, k, v)

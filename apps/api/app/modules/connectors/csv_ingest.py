@@ -405,8 +405,9 @@ class GenericCsvIngestor:
         return GuestDTO(
             external_id=key, first_name=first.strip(), last_name=last.strip(),
             email=self.col(row, "email") or None, phone=self.col(row, "phone") or None,
-            sms_opt_in=self.parse_bool(self.col(row, "sms_opt_in")),
+            sms_opt_in=self.parse_bool(self.col(row, "sms_opt_in")),  # a blank cell means "not opted in"
             email_opt_in=self.parse_bool(self.col(row, "email_opt_in")),
+            no_column=frozenset(k for k in ("sms_opt_in", "email_opt_in") if not self.has_col(row, k)),
             gender=normalize_gender(self.col(row, "gender")),
         )
 
@@ -434,7 +435,7 @@ class GenericCsvIngestor:
                 else:
                     yield CanonicalEvent.upsert(AppointmentDTO(
                         external_id="last-visit:" + key, guest_external_id=key, service_name="", provider_name=None,
-                        start_at=last, booked_at=None, status="closed",
+                        start_at=last, booked_at=None, status="closed", status_inferred=True,
                         price=self.parse_money(self.col(row, "total_spent")), guest=guest))
 
     def _appointments(self, rows):
@@ -462,6 +463,8 @@ class GenericCsvIngestor:
                 provider_name=self.col(row, "provider") or None, start_at=start,
                 booked_at=self.when(row, "booked_at", "booked_time")[1],
                 status=self.appointment_status(row, start),
+                status_inferred=not self.col(row, "status")
+                and norm(self.col(row, "attended")) not in ATTENDED_YES | ATTENDED_NO,
                 price=self.parse_money(self.col(row, "price")),
                 invoice_external_id=self.col(row, "invoice_id") or None,
                 guest=self.guest_from_row(row, guest),  # lets one file create the clients it mentions

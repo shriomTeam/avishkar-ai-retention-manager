@@ -57,6 +57,25 @@ def _sync(connection_id: uuid.UUID | None) -> dict:
     return totals
 
 
+def run_attribution_job(apply: bool = False, tenant_id: uuid.UUID | None = None) -> list[dict]:
+    """Recalculate the credited bookings of each clinic and say what changes. This is the one thing that ends the
+    hold on results from before the upgrade, and only with `apply`: without it nothing is saved."""
+    with SessionLocal() as db:
+        ids = [tenant_id] if tenant_id else [t.id for t in list_tenants(db)]
+    out = []
+    for tid in ids:
+        with SessionLocal() as db:
+            before = reports.totals(db, tid)
+            reports.attribute_outcomes(db, tid, release_hold=True)
+            after = reports.totals(db, tid)
+            if apply:
+                db.commit()
+            else:
+                db.rollback()
+        out.append({"tenant_id": str(tid), "before": before, "after": after, "saved": apply})
+    return out
+
+
 def run_rules_job(tenant_id: uuid.UUID | None = None) -> int:
     """Score patients and create actions for each tenant, then ask the AI worker for drafts."""
     if tenant_id:
@@ -107,6 +126,7 @@ def import_client_file(db, tenant: Tenant, provider: str, entity: str, data: byt
         result = {"stats": {"clients": s["clients"], "appointments": s["visits"], "skipped": s["skipped"]},
                   "skipped": out["skipped"], "read_by": "matching", "ai_helped": matched["mapping_source"] == "ai",
                   "nurture": {"services": s["services"], "new_services": s["new_services"], "journeys": s["journeys"]}}
+    reports.attribute_outcomes(db, tenant.id)  # a clinic that only uploads files has no nightly sync to do it
     result["new_action_ids"] = rules.run_rules(db, tenant)  # labels everyone and fills the empty places on Today
     steps = nurture.run_nurture(db, tenant)  # today's Nurture steps too, as the morning job and "Find who" do
     result["new_action_ids"] += steps

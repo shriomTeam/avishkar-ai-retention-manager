@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.events import emit
-from app.modules import connectors, outreach, sync
+from app.modules import connectors, outreach, reports, sync
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
@@ -104,5 +104,7 @@ async def pms_event(token: str, request: Request, db: Session = Depends(get_db))
     except connectors.WebhookAuthError:
         emit("webhook_rejected", severity="WARNING", tenant_id=conn.tenant_id, ref=conn.id)
         raise HTTPException(401, "Bad signature") from None
+    if result["status"] == "processed":
+        reports.attribute_outcomes(db, conn.tenant_id)
     log.info("pms webhook %s for connection %s: %s", conn.provider, conn.id, result.get("status"))
     return {"ok": True, "status": result["status"]}

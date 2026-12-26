@@ -94,6 +94,7 @@ def remove_user(db: Session, tenant_id: uuid.UUID, user_id: uuid.UUID, acting_us
 # Rule settings that a clinic may change, with allowed ranges. Stored in tenants.settings (JSON).
 RULE_SETTINGS = {
     "dormant_days": (14, 365),
+    "attribution_days": (1, 90),
     "today_digest_size": (1, 50),
     "max_messages_per_patient_per_7d": (1, 5),
 }

@@ -37,6 +37,8 @@ class GuestDTO:
     email_opt_in: bool
     updated_at: datetime | None = None
     gender: str | None = None  # f | m, None when the source does not say
+    # Consent fields the file has no column for. They read False above, but must not replace a stored value.
+    no_column: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -52,6 +54,7 @@ class AppointmentDTO:
     invoice_external_id: str | None = None
     guest: GuestDTO | None = None  # client details from the same file row; used only if the client is unknown
     service_category: str | None = None  # the export's service category (Planity: "Categorie prestation")
+    status_inferred: bool = False  # the source did not say; `status` was guessed from the date
 
 
 @dataclass
