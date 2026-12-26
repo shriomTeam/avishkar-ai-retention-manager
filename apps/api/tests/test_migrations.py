@@ -57,3 +57,35 @@ def test_audit_log_is_append_only(migrated_url):
     for stmt in ("update retention.audit_events set summary='changed'", "delete from retention.audit_events"):
         with pytest.raises(DBAPIError), eng.begin() as c:
             c.execute(text(stmt))
+
+
+def test_existing_opt_outs_are_copied_to_the_list_and_history_cannot_change(migrated_url):
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+
+    from app.core import db as app_db
+    from app.core.fingerprint import fingerprint
+
+    cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+    original, app_db.engine = app_db.engine, create_engine(migrated_url)
+    try:
+        command.downgrade(cfg, "e2b8d5f1a3c9")
+        with app_db.engine.begin() as c:
+            tid = c.execute(text("insert into retention.tenants (id,name,location,timezone,settings,created_at) "
+                                 "values (gen_random_uuid(),'m','','UTC','{}',now()) returning id")).scalar()
+            c.execute(text(
+                "insert into retention.patients (id,tenant_id,source,external_id,first_name,last_name,phone,sms_opt_in,"
+                "sms_opted_out_at,email_opt_in,visit_count,ltv,segment,risk_score,signals,created_at) values "
+                "(gen_random_uuid(),:t,'csv','1','a','b','+16025550199',false,now(),true,0,0,'new',0,'{}',now())"), {"t": tid})
+        command.upgrade(cfg, "head")
+        with app_db.engine.connect() as c:
+            assert c.execute(text("select fingerprint from retention.opt_outs where tenant_id=:t"), {"t": tid}).scalars().all() \
+                == [fingerprint("sms", "+16025550199")]
+            assert sorted(c.execute(text("select channel, granted, source from retention.consent_events where tenant_id=:t"),
+                                    {"t": tid}).all()) == [("email", True, "existing"), ("sms", False, "existing")]
+        for stmt in ("update retention.consent_events set granted = true", "delete from retention.consent_events"):
+            with pytest.raises(DBAPIError), app_db.engine.begin() as c:
+                c.execute(text(stmt))
+    finally:
+        app_db.engine = original

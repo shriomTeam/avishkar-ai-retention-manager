@@ -101,3 +101,9 @@ Laptop test (Google sign-in, mock texts and emails):
 
 **Lost phone.** Remove the person's second step, then they add a new one at the next sign-in. Confirm who they are first.
 In Console > Identity Platform > Users, delete that user. The app keeps their clinic account and role.
+
+## Opt-out list
+
+The list of numbers and addresses that must get no messages stores a keyed hash, not the address. The key is `SECRETS_KEY`.
+Do not change `SECRETS_KEY` without a plan to rebuild the list: the old entries stop matching. The migration job needs the
+same key, so run `terraform apply` before the first deploy that includes the list.

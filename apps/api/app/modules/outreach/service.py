@@ -84,10 +84,14 @@ def check_eligibility(db: Session, tenant: Tenant, patient, channel: str, now: d
     if channel == "sms":
         if patient.sms_opted_out_at is not None or not patient.sms_opt_in:
             return "no_sms_consent"
+        if patients.opted_out(db, tenant.id, "sms", patient.phone):
+            return "no_sms_consent"
         if not patient.phone:
             return "no_phone_number"
     elif channel == "email":
         if patient.email_opted_out_at is not None or not patient.email_opt_in:
+            return "no_email_consent"
+        if patients.opted_out(db, tenant.id, "email", patient.email):
             return "no_email_consent"
         if email_config.live() and not email_config.email_settings(tenant)["postal_address"]:
             return "email_not_configured"  # CAN-SPAM: every marketing email needs the clinic's postal address
@@ -251,6 +255,11 @@ def record_inbound_sms(db: Session, to_number: str, from_number: str, body: str,
                                                Message.direction == "out").order_by(Message.created_at.desc()).limit(1))
         patient = patients.get_patient(db, tenant.id, last.patient_id) if last else patient
     if patient is None:
+        intent = ai_agent.keyword_intent(body)
+        if intent == "opt_out":
+            patients.opt_out(db, tenant.id, "sms", from_number, "reply")  # covers a record imported later
+        elif intent == "opt_in":
+            patients.lift_opt_out(db, tenant.id, "sms", from_number)
         return "unknown_patient"
     msg = Message(tenant_id=tenant.id, patient_id=patient.id, channel="sms", direction="in", body=body[:2000],
                   provider="twilio", provider_message_id=provider_message_id, status="received")
@@ -481,7 +490,7 @@ def update_delivery(db: Session, provider_message_id: str, status: str, error: s
 def record_email_unsubscribe(db: Session, provider_message_id: str) -> None:
     msg = db.scalar(select(Message).where(Message.provider_message_id == provider_message_id.split(".")[0]))
     if msg:
-        patients.mark_email_opted_out(db, msg.patient_id)
+        patients.mark_email_opted_out(db, msg.patient_id, source="provider")
         audit.record(db, msg.tenant_id, "reply_received", "Patient unsubscribed from email", status="replied",
                      actor_type="patient", patient_id=msg.patient_id)
 
