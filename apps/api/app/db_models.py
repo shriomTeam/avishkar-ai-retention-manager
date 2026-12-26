@@ -1,6 +1,6 @@
 """Imports every module's models so Alembic sees one metadata. Used by migrations only."""
 
-from app.modules.actions.models import Action, Outbox  # noqa: F401
+from app.modules.actions.models import Action, MessageFeedback, Outbox  # noqa: F401
 from app.modules.audit.models import AuditEvent  # noqa: F401
 from app.modules.brand.models import BrandProfile  # noqa: F401
 from app.modules.campaigns.models import Campaign  # noqa: F401

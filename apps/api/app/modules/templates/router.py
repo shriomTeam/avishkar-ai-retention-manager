@@ -1,6 +1,8 @@
-"""The clinic's own criteria and messages. Staff may look; an account owner writes, approves and archives."""
+"""One clinic's criteria and messages, managed by a platform admin. The clinic itself has no page for them: its people approve
+or change the finished message on each patient card, and what they did comes back here as feedback."""
 
 import uuid
+from dataclasses import dataclass
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -8,14 +10,29 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
-from app.core.security import Principal, current_principal, require_owner
+from app.core.security import current_admin
 from app.modules import actions, ai_agent, audit, patients
 from app.modules.ai_agent import Category, Channel, LapseWindow, Purpose, Treatment, VisitTier
 from app.modules.templates import segments, service
 from app.modules.templates.models import MessageTemplate, TemplateCriteria, TemplateJob
 from app.modules.tenancy import get_tenant, tenant_lang
 
-router = APIRouter(prefix="/templates", tags=["templates"])
+router = APIRouter(prefix="/admin/clinics/{clinic_id}/templates", tags=["templates"])
+
+
+@dataclass(frozen=True)
+class Scope:
+    """The admin who is signed in, and the one clinic in the address. Every query below is limited to that clinic."""
+
+    tenant_id: uuid.UUID
+    email: str
+
+
+def scope(clinic_id: uuid.UUID, admin: str = Depends(current_admin), db: Session = Depends(get_db)) -> Scope:
+    try:
+        return Scope(get_tenant(db, clinic_id).id, admin)
+    except LookupError:
+        raise HTTPException(404, "Clinic not found") from None
 
 
 OwnId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{10}$")]  # one of the clinic's own names, see segments.own_id
@@ -84,8 +101,8 @@ def _write_again(db: Session, ids: list[uuid.UUID]) -> None:
     actions.request_analysis(ids, again=True)
 
 
-def _log(db: Session, p: Principal, what: str) -> None:
-    audit.record(db, p.tenant_id, "message_template", f"{p.email} {what}", actor_type="user", actor_id=p.email)
+def _log(db: Session, p: Scope, what: str) -> None:
+    audit.record(db, p.tenant_id, "message_template", f"Avishkar {what}", actor_type="user", actor_id=f"platform admin {p.email}")
 
 
 def _where(db: Session, t: MessageTemplate) -> str:
@@ -94,11 +111,12 @@ def _where(db: Session, t: MessageTemplate) -> str:
             f"{service.readable(db, t.tenant_id, t.segment_key)}, version {t.version})")
 
 
-def _out(t: MessageTemplate, sent: int = 0) -> dict:
+def _out(t: MessageTemplate, sent: int = 0, feedback: dict | None = None) -> dict:
     return {"id": str(t.id), "version": t.version, "purpose": t.purpose, "channel": t.channel, "language": t.language,
             "segment_key": t.segment_key, "subject": t.subject, "body": t.body, "required_slots": t.required_slots,
             "status": t.status, "source": t.source, "created_by": t.created_by, "created_at": t.created_at.isoformat(),
-            "reviewed_by": t.reviewed_by, "reject_reason": t.reject_reason, "sent": sent}
+            "reviewed_by": t.reviewed_by, "reject_reason": t.reject_reason, "sent": sent,
+            "feedback": feedback or {}}
 
 
 def _job(j: TemplateJob, kept: list[MessageTemplate] = ()) -> dict:
@@ -107,18 +125,26 @@ def _job(j: TemplateJob, kept: list[MessageTemplate] = ()) -> dict:
             "created_at": j.created_at.isoformat()}
 
 
+def _change(f, t: MessageTemplate, criteria_id: str | None) -> dict:
+    """A message staff changed before sending: our wording and theirs, both with places instead of the patient's details."""
+    return {"id": str(f.id), "template": _out(t), "criteria_id": criteria_id, "reason": f.reason, "subject": f.subject, "body": f.body,
+            "at": f.created_at.isoformat()}
+
+
 def _criteria(c: TemplateCriteria, patients_: int) -> dict:
     return {"id": str(c.id), "name": c.name, "purpose": c.purpose, "segment_key": c.segment_key, "patients": patients_}
 
 
 @router.get("")
-def overview(p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+def overview(p: Scope = Depends(scope), db: Session = Depends(get_db)):
     """The first screen: the criteria, what is missing, the messages that wait, and the choices for new criteria."""
     tenant = get_tenant(db, p.tenant_id)
     lang = tenant_lang(tenant)
     rows, people, own = service.list_criteria(db, tenant.id), service.patient_traits(db, tenant), service.own_names(db, tenant.id)
     messages, ids = service.message_counts(db, tenant.id, lang), {(c.purpose, c.segment_key): str(c.id) for c in rows}
     return {
+        "clinic": {"id": str(tenant.id), "name": tenant.name},
+        "changes": [_change(f, t, ids.get((t.purpose, t.segment_key))) for f, t in service.staff_changes(db, tenant.id, lang)],
         "criteria": [{**_criteria(c, service.patients_in(people, c.purpose, c.level, c.segment_key)),
                       "messages": messages.get((c.purpose, c.segment_key), [])} for c in rows],
         "proposals": service.proposals(people, {c.segment_key for c in rows if c.purpose == "reactivation"}),
@@ -134,7 +160,7 @@ def overview(p: Principal = Depends(current_principal), db: Session = Depends(ge
 
 
 @router.post("/criteria/preview")
-def preview_criteria(body: Choices, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def preview_criteria(body: Choices, p: Scope = Depends(scope), db: Session = Depends(get_db)):
     """How many patients the choices match today, and whether these criteria exist already."""
     level, key = _do(service.check_criteria, own=service.own_names(db, p.tenant_id), **body.model_dump())
     found = service.find_criteria(db, p.tenant_id, body.purpose, key)
@@ -143,33 +169,36 @@ def preview_criteria(body: Choices, p: Principal = Depends(require_owner), db: S
 
 
 @router.post("/criteria", status_code=201)
-def create_criteria(body: CriteriaBody, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def create_criteria(body: CriteriaBody, p: Scope = Depends(scope), db: Session = Depends(get_db)):
     c = _do(service.create_criteria, db, p.tenant_id, by=p.email, **body.model_dump())
     _log(db, p, f"created message criteria ({c.purpose}, {service.readable(db, p.tenant_id, c.segment_key)})")
     return {"id": str(c.id)}
 
 
 @router.get("/criteria/{criteria_id}")
-def open_criteria(criteria_id: uuid.UUID, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+def open_criteria(criteria_id: uuid.UUID, p: Scope = Depends(scope), db: Session = Depends(get_db)):
     own = service.own_names(db, p.tenant_id)
     c, tenant = _do(service.get_criteria, db, p.tenant_id, criteria_id), get_tenant(db, p.tenant_id)
     lang = tenant_lang(tenant)
     rows, jobs = service.messages_of(db, c, lang), service.jobs_of(db, c)
-    sent, kept = service.used_counts(db, [t.id for t in rows]), service.kept_drafts(db, [j.id for j in jobs])
-    return {**_criteria(c, service.patients_in(service.patient_traits(db, tenant), c.purpose, c.level, c.segment_key)),
-            "messages": [_out(t, sent.get(t.id, 0)) for t in rows], "jobs": [_job(j, kept.get(j.id, ())) for j in jobs],
+    sent, said = service.used_counts(db, [t.id for t in rows]), actions.feedback_counts(db, [t.id for t in rows])
+    kept = service.kept_drafts(db, [j.id for j in jobs])
+    return {"clinic": {"id": str(tenant.id), "name": tenant.name},
+            **_criteria(c, service.patients_in(service.patient_traits(db, tenant), c.purpose, c.level, c.segment_key)),
+            "messages": [_out(t, sent.get(t.id, 0), said.get(t.id)) for t in rows],
+            "changes": [_change(f, t, str(c.id)) for f, t in service.staff_changes(db, tenant.id, lang, c)], "jobs": [_job(j, kept.get(j.id, ())) for j in jobs],
             "language": lang, "missing_links": service.missing_links(tenant), "example": service.example_values(c, tenant, own), "names": own.names,
             "ai_on": ai_agent.ai_on(patient_data=False), "ai_rules": ai_agent.TEMPLATE_SYSTEM, "max_versions": service.MAX_VERSIONS,
             "fallback": c.segment_key == segments.UNIVERSAL}
 
 
 @router.post("/criteria/{criteria_id}/rename")
-def rename_criteria(criteria_id: uuid.UUID, body: NameBody, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def rename_criteria(criteria_id: uuid.UUID, body: NameBody, p: Scope = Depends(scope), db: Session = Depends(get_db)):
     return {"name": _do(service.rename_criteria, db, p.tenant_id, criteria_id, body.name).name}
 
 
 @router.post("/criteria/{criteria_id}/archive")
-def archive_criteria(criteria_id: uuid.UUID, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def archive_criteria(criteria_id: uuid.UUID, p: Scope = Depends(scope), db: Session = Depends(get_db)):
     ids = _do(service.archive_criteria, db, p.tenant_id, criteria_id)
     c = db.get(TemplateCriteria, criteria_id)
     _log(db, p, f"archived message criteria ({c.purpose}, {service.readable(db, p.tenant_id, c.segment_key)})")
@@ -178,7 +207,7 @@ def archive_criteria(criteria_id: uuid.UUID, p: Principal = Depends(require_owne
 
 
 @router.post("/criteria/{criteria_id}/messages", status_code=201)
-def write_message(criteria_id: uuid.UUID, body: CreateBody, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def write_message(criteria_id: uuid.UUID, body: CreateBody, p: Scope = Depends(scope), db: Session = Depends(get_db)):
     c = _do(service.get_criteria, db, p.tenant_id, criteria_id)
     t = _do(service.create, db, p.tenant_id, purpose=c.purpose, channel=body.channel, language=tenant_lang(get_tenant(db, p.tenant_id)),
             level=c.level, key=c.segment_key, subject=body.subject, body=body.body, by=p.email)
@@ -187,7 +216,7 @@ def write_message(criteria_id: uuid.UUID, body: CreateBody, p: Principal = Depen
 
 
 @router.post("/criteria/{criteria_id}/generate")
-def prepare_drafts(criteria_id: uuid.UUID, body: GenerateBody, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def prepare_drafts(criteria_id: uuid.UUID, body: GenerateBody, p: Scope = Depends(scope), db: Session = Depends(get_db)):
     """What the AI will be asked for these criteria: only the fixed choices, not even the name. Nothing is sent yet."""
     c = _do(service.get_criteria, db, p.tenant_id, criteria_id)
     return _job(_do(service.prepare_job, db, p.tenant_id, purpose=c.purpose, channel=body.channel,
@@ -196,7 +225,7 @@ def prepare_drafts(criteria_id: uuid.UUID, body: GenerateBody, p: Principal = De
 
 
 @router.post("/jobs/{job_id}/run")
-def run_drafts(job_id: uuid.UUID, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def run_drafts(job_id: uuid.UUID, p: Scope = Depends(scope), db: Session = Depends(get_db)):
     """Send the prepared request and check what comes back. Every draft is returned, kept or dropped with the reason."""
     job = _do(service.run_job, db, p.tenant_id, job_id)
     _log(db, p, f"asked the AI for message drafts ({job.prompt['purpose']}, {service.readable(db, p.tenant_id, job.segment_key)}): {job.kept} kept, {len(job.dropped)} dropped")
@@ -204,7 +233,7 @@ def run_drafts(job_id: uuid.UUID, p: Principal = Depends(require_owner), db: Ses
 
 
 @router.post("/starters")
-def starters(p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def starters(p: Scope = Depends(scope), db: Session = Depends(get_db)):
     n = service.add_starters(db, p.tenant_id, tenant_lang(get_tenant(db, p.tenant_id)), p.email)
     if n:
         _log(db, p, f"added {n} starter messages")
@@ -212,7 +241,7 @@ def starters(p: Principal = Depends(require_owner), db: Session = Depends(get_db
 
 
 @router.post("/{template_id}/approve")
-def approve(template_id: uuid.UUID, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def approve(template_id: uuid.UUID, p: Scope = Depends(scope), db: Session = Depends(get_db)):
     ids = _do(service.approve, db, p.tenant_id, template_id, p.email)
     _log(db, p, f"approved {_where(db, db.get(MessageTemplate, template_id))}")
     _write_again(db, ids)
@@ -220,21 +249,21 @@ def approve(template_id: uuid.UUID, p: Principal = Depends(require_owner), db: S
 
 
 @router.post("/{template_id}/reject")
-def reject(template_id: uuid.UUID, body: RejectBody, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def reject(template_id: uuid.UUID, body: RejectBody, p: Scope = Depends(scope), db: Session = Depends(get_db)):
     _do(service.reject, db, p.tenant_id, template_id, body.reason, p.email)
     _log(db, p, f"rejected {_where(db, db.get(MessageTemplate, template_id))}")
     return {"ok": True}
 
 
 @router.post("/{template_id}/edit")
-def edit(template_id: uuid.UUID, body: EditBody, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def edit(template_id: uuid.UUID, body: EditBody, p: Scope = Depends(scope), db: Session = Depends(get_db)):
     t = _do(service.edit, db, p.tenant_id, template_id, subject=body.subject, body=body.body, by=p.email)
     _log(db, p, f"changed {_where(db, t)}")
     return _out(t)
 
 
 @router.post("/{template_id}/retire")
-def retire(template_id: uuid.UUID, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def retire(template_id: uuid.UUID, p: Scope = Depends(scope), db: Session = Depends(get_db)):
     ids = _do(service.retire, db, p.tenant_id, template_id)
     _log(db, p, f"stopped using {_where(db, db.get(MessageTemplate, template_id))}")
     _write_again(db, ids)

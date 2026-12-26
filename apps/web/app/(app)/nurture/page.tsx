@@ -6,6 +6,7 @@ import { useMe } from "@/components/me";
 import { useToast } from "@/components/toast";
 import { Crumb, Empty, ErrorState, Loading, Metric, Modal } from "@/components/ui";
 import { ClientFileModal } from "@/components/client-file-upload";
+import { EditWhy } from "@/components/edit-why";
 import { HowMade, type Made } from "@/components/how-made";
 import { locale, T, useT } from "@/lib/i18n";
 
@@ -160,7 +161,7 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
   const fmt = useDate();
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
-  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);  // the card whose draft is open for changes
+  const [editing, setEditing] = useState<{ id: string; text: string; why: string } | null>(null);  // the card whose draft is open for changes
   const [open, setOpen] = useState<Set<string>>(new Set());  // cards showing their whole draft or script
   const toggleOpen = (id: string) => setOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const [logging, setLogging] = useState<{ row: Row; actionId: string; note: string } | null>(null);  // the call being logged
@@ -264,11 +265,14 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
                 )}
                 {pending.subject && !isCall && <div className="nurture__subject">{mt(pending.subject)}</div>}
                 {edit ? (
-                  <textarea className="note__edit" value={edit.text} maxLength={1000} autoFocus
-                    onChange={(e) => setEditing({ id: r.id, text: e.target.value })} aria-label={t("Edit message")} />
+                  <>
+                    <textarea className="note__edit" value={edit.text} maxLength={1000} autoFocus
+                      onChange={(e) => setEditing({ ...edit, text: e.target.value })} aria-label={t("Edit message")} />
+                    {pending.draft && edit.text.trim() !== pending.draft.trim() && <EditWhy value={edit.why} onChange={(why) => setEditing({ ...edit, why })} />}
+                  </>
                 ) : (
                   <>
-                    <div className={`nurture__clamp${open.has(r.id) ? " nurture__clamp--open" : ""}`}>{text ? (isCall ? mt(text) : <>&ldquo;{mt(text)}&rdquo;</>) : pending.status === "pending_ai" ? t("Preparing the message…") : <span className="note__none">{t("No approved message fits yet. Write your own, or skip.")} <Link href="/templates">{t("Set up messages")}</Link></span>}</div>
+                    <div className={`nurture__clamp${open.has(r.id) ? " nurture__clamp--open" : ""}`}>{text ? (isCall ? mt(text) : <>&ldquo;{mt(text)}&rdquo;</>) : pending.status === "pending_ai" ? t("Preparing the message…") : <span className="note__none">{t("No approved message fits yet. Write your own, or skip.")}</span>}</div>
                     {text && text.length > 140 && (  // about four lines on a card
                       <button type="button" className="nurture__more" aria-expanded={open.has(r.id)} onClick={() => toggleOpen(r.id)}>
                         {open.has(r.id) ? t("Show less") : t("Show more")}</button>
@@ -286,14 +290,14 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
                     onClick={() => setLogging({ row: r, actionId: pending.action_id!, note: pending.note ?? "" })}>{t("Log the call")}</button>
                 : <button className="note__btn note__btn--primary" disabled={busy === r.id || (edit ? !edit.text.trim() : !pending.draft)}
                     onClick={() => act(r.id, `/actions/${pending.action_id}/approve`, t("Approved. It will be sent within the sending rules."),
-                      edit ? { body: edit.text } : undefined)}>{t("Approve & send")}</button>)}
+                      edit ? { body: edit.text, why: edit.why || null } : undefined)}>{t("Approve & send")}</button>)}
               {pending && pending.action_id && (
                 <button className="note__btn note__btn--secondary" disabled={busy === r.id}
                   onClick={() => act(r.id, `/actions/${pending.action_id}/skip`, t("Skipped"))}>{t("Skip")}</button>
               )}
               {pending && pending.action_id && !isCall && pending.status === "awaiting_approval" && (
                 <button className="note__btn note__btn--secondary" disabled={busy === r.id}
-                  onClick={() => setEditing(edit ? null : { id: r.id, text: pending.draft ?? "" })}>{edit ? t("Cancel") : pending.draft ? t("Edit") : t("Write your own")}</button>
+                  onClick={() => setEditing(edit ? null : { id: r.id, text: pending.draft ?? "", why: "" })}>{edit ? t("Cancel") : pending.draft ? t("Edit") : t("Write your own")}</button>
               )}
               {!pending && r.prepare_step && (
                 <button className="note__btn note__btn--primary" disabled={busy === r.id} onClick={() => prepare(r)}

@@ -3,11 +3,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { post, useApi } from "@/lib/api";
-import { useMe } from "@/components/me";
-import { CATEGORY, CHANNEL, type Channel, type Choices, choicesOf, conditions, GENDER, type Language, type Message, MessageCard, type Names, PURPOSES, purposeOf, Steps, TIER, TIME,
-  TREATMENT, upper, usePeople, useReasons, WINDOW } from "@/components/templates";
+import { CATEGORY, type Change, ChangeCard, CHANNEL, type Channel, type Choices, choicesOf, conditions, GENDER, type Language, type Message, MessageCard, type Names, PURPOSES, purposeOf, Steps, TIER, TIME,
+  TREATMENT, upper, useBase, usePeople, useReasons, WINDOW } from "@/components/templates";
 import { useToast } from "@/components/toast";
-import { Crumb, Empty, ErrorState, Loading, Modal } from "@/components/ui";
+import { Empty, ErrorState, Loading, Modal } from "@/components/ui";
 import { useT } from "@/lib/i18n";
 
 type Criteria = { id: string; name: string; purpose: string; segment_key: string; patients: number; messages: { channel: Channel; approved: number; in_review: number }[] };
@@ -15,6 +14,7 @@ type Treatment = { code: string; category: string; sensitive: boolean };
 type Own = { id: string; name: string };
 type Lists = { treatments: Treatment[]; services: (Own & { group: string | null; sensitive: boolean })[]; groups: Own[]; staff: Own[]; genders_known: boolean };
 type Overview = Lists & {
+  clinic: { id: string; name: string }; changes: Change[];
   criteria: Criteria[]; proposals: { segment_key: string; patients: number }[]; in_review: Message[]; waiting_cards: number;
   language: Language; missing_links: string[]; names: Names;
 };
@@ -25,9 +25,9 @@ export default function TemplatesPage() {
   const { t, tn } = useT();
   const people = usePeople();
   const { failure } = useReasons();
-  const owner = useMe()?.user.role === "owner";
-  const { data: d, error, reload } = useApi<Overview>("/templates");
-  const [tab, setTab] = useState<"criteria" | "review">("criteria");
+  const base = useBase();
+  const { data: d, error, reload } = useApi<Overview>(base);
+  const [tab, setTab] = useState<"criteria" | "review" | "feedback">("criteria");
   const [building, setBuilding] = useState<Choices | null>(null);
   const [adding, setAdding] = useState(false);
   const toast = useToast();
@@ -35,7 +35,7 @@ export default function TemplatesPage() {
   const starters = async () => {
     setAdding(true);
     try {
-      const { added } = await post<{ added: number }>("/templates/starters");
+      const { added } = await post<{ added: number }>(`${base}/starters`);
       toast(added ? tn(added, "{n} starter message added. Read and approve it.", "{n} starter messages added. Read and approve them.") : t("All starter messages are already here."));
       if (added) setTab("review");
       await reload();
@@ -44,19 +44,19 @@ export default function TemplatesPage() {
   };
 
   return (
-    <section className="page page--active">
-      <Crumb items={[t("Conversations"), t("Message templates")]} />
-      <h1 className="h1">{t("Message templates")}</h1>
-      <div className="sub">{t("Choose which patients to write to, add the messages for them, and approve them. Each patient gets the message with the most specific criteria they meet.")}</div>
+    <section className="page page--active" style={{ margin: "0 auto" }}>
+      <div className="crumb"><Link href="/admin">{t("Clinics")}</Link><span className="crumb__sep">›</span>{d?.clinic.name ?? "…"}</div>
+      <h1 className="h1">{d ? t("Message templates for {clinic}", { clinic: d.clinic.name }) : t("Message templates")}</h1>
+      <div className="sub">{t("Only this clinic uses these messages. Choose which patients to write to, add the messages for them, and approve them. Each patient gets the message with the most specific criteria they meet.")}</div>
       <Steps />
-      {!owner && <p className="tpl__waiting">{t("Only an account owner can add, change or approve messages.")}</p>}
 
       <div className="tpl__bar">
         <div className="chips" style={{ marginBottom: 0 }}>
           <button className={`chip${tab === "criteria" ? " chip--active" : ""}`} aria-pressed={tab === "criteria"} onClick={() => setTab("criteria")}>{t("Criteria")} {d?.criteria.length ?? ""}</button>
           <button className={`chip${tab === "review" ? " chip--active" : ""}`} aria-pressed={tab === "review"} onClick={() => setTab("review")}>{t("Waiting for approval")} {d?.in_review.length ?? ""}</button>
+          <button className={`chip${tab === "feedback" ? " chip--active" : ""}`} aria-pressed={tab === "feedback"} onClick={() => setTab("feedback")}>{t("Feedback from the clinic")} {d?.changes.length || ""}</button>
         </div>
-        {owner && !!d?.criteria.length && (
+        {!!d?.criteria.length && (
           <div className="tpl__tools">
             <button className="conn__btn" disabled={adding} onClick={starters}>{adding ? t("Adding…") : t("Add starter messages")}</button>
             <button className="conn__btn conn__btn--primary tpl__primary" onClick={() => setBuilding(NEW)}>+ {t("New criteria")}</button>
@@ -73,15 +73,15 @@ export default function TemplatesPage() {
             <div className="card tpl__start">
               <h2 className="h3">{t("Start here")}</h2>
               <p>{t("Patient cards have no message until you approve one. The starter messages are ready-made texts and emails for any patient. Read them, change what you like, and approve them.")}</p>
-              {owner && <div className="tpl__tools">
+              <div className="tpl__tools">
                 <button className="conn__btn conn__btn--primary tpl__primary" disabled={adding} onClick={starters}>{adding ? t("Adding…") : t("Add starter messages")}</button>
                 <button className="conn__btn" onClick={() => setBuilding(NEW)}>{t("Create my own criteria")}</button>
-              </div>}
+              </div>
             </div>
           )}
           {PURPOSES.map((p) => {
             const rows = d.criteria.filter((c) => c.purpose === p.key);
-            const ideas = owner && p.key === "reactivation" ? d.proposals : [];
+            const ideas = p.key === "reactivation" ? d.proposals : [];
             if (!rows.length && !ideas.length) return null;
             return (
               <section key={p.key} className="crit__group">
@@ -90,7 +90,7 @@ export default function TemplatesPage() {
                 {rows.map((c) => <CriteriaRow key={c.id} c={c} names={d.names} />)}
                 {ideas.length > 0 && (
                   <div className="crit__ideas">
-                    <div className="crit__hint">{t("Larger groups of your patients that have no message of their own yet:")}</div>
+                    <div className="crit__hint">{t("Larger groups of patients that have no message of their own yet:")}</div>
                     <div className="tpl__rowbtns">
                       {ideas.map((x) => <button key={x.segment_key} className="chip" onClick={() => setBuilding(choicesOf("reactivation", x.segment_key))}>
                         + {conditions(t, x.segment_key, d.names)} ({people(x.patients)})</button>)}
@@ -101,14 +101,16 @@ export default function TemplatesPage() {
             );
           })}
         </>
-      ) : d.in_review.length === 0 ? <Empty title={t("Nothing to approve")} text={t("New messages wait here until an owner approves them.")} /> : (
+      ) : tab === "feedback" ? (
+        d.changes.length === 0 ? <Empty title={t("No changes yet")} text={t("When the clinic changes a message before sending it, the change shows here. The patient's name and contact details are taken out.")} /> : (
+          <>
+            <p className="tpl__waiting">{t("The clinic changed these messages before sending them. The patient's name and contact details are taken out.")}</p>
+            <div className="notes">{d.changes.map((c) => <ChangeCard key={c.id} c={c} missing={d.missing_links} onChanged={reload} where={<Where m={c.template} id={c.criteria_id} names={d.names} />} />)}</div>
+          </>
+        )
+      ) : d.in_review.length === 0 ? <Empty title={t("Nothing to approve")} text={t("New messages wait here until you approve them.")} /> : (
         <div className="notes">
-          {d.in_review.map((m) => <MessageCard key={m.id} m={m} owner={owner} missing={d.missing_links} onChanged={reload} where={
-            <div style={{ marginBottom: 12 }}>
-              <div className="note__name">{purposeOf(t, m.purpose)}</div>
-              <div className="note__context">{t(CHANNEL[m.channel])} · {m.criteria_id ? <Link href={`/templates/${m.criteria_id}`}>{conditions(t, m.segment_key, d.names) || t("Any patient")}</Link>
-                : conditions(t, m.segment_key, d.names) || t("Any patient")}</div>
-            </div>} />)}
+          {d.in_review.map((m) => <MessageCard key={m.id} m={m} missing={d.missing_links} onChanged={reload} where={<Where m={m} id={m.criteria_id} names={d.names} />} />)}
         </div>
       )}
       {building && d && <CriteriaModal start={building} lists={d} onClose={() => setBuilding(null)} />}
@@ -116,13 +118,27 @@ export default function TemplatesPage() {
   );
 }
 
+/** What a message is for, above it on the lists that mix criteria. */
+function Where({ m, id, names }: { m: Message; id?: string | null; names: Names }) {
+  const { t } = useT();
+  const base = useBase();
+  const who = conditions(t, m.segment_key, names) || t("Any patient");
+  return (
+    <div style={{ marginBottom: 12 }}>
+      <div className="note__name">{purposeOf(t, m.purpose)}</div>
+      <div className="note__context">{t(CHANNEL[m.channel])} · {id ? <Link href={`${base}/${id}`}>{who}</Link> : who}</div>
+    </div>
+  );
+}
+
 function CriteriaRow({ c, names }: { c: Criteria; names: Names }) {
   const { t, tn } = useT();
+  const base = useBase();
   const people = usePeople();
   const ready = c.messages.reduce((n, m) => n + m.approved, 0), waiting = c.messages.reduce((n, m) => n + m.in_review, 0);
   const desc = conditions(t, c.segment_key, names);
   return (
-    <Link href={`/templates/${c.id}`} className="crit">
+    <Link href={`${base}/${c.id}`} className="crit">
       <span className="crit__main">
         <span className="crit__name">{c.name || desc || t("Any patient")}</span>
         {(c.name || !desc) && <span className="crit__hint">{desc || t("Everyone without a more specific message")}</span>}
@@ -153,7 +169,7 @@ function TreatmentOptions({ lists: { treatments, services, groups }, group }: { 
           {services.filter((s) => s.group === g.id).map((s) => <option key={s.id} value={`s:${s.id}`}>{short(s.name)}</option>)}
         </optgroup>
       ))}
-      {loose.length > 0 && <optgroup label={t("Your services")}>{loose.map((s) => <option key={s.id} value={`s:${s.id}`}>{short(s.name)}</option>)}</optgroup>}
+      {loose.length > 0 && <optgroup label={t("The clinic's services")}>{loose.map((s) => <option key={s.id} value={`s:${s.id}`}>{short(s.name)}</option>)}</optgroup>}
       <optgroup label={t("General kinds, covering several services")}>
         {kinds.flatMap(([c, name]) => [<option key={c} value={`c:${c}`}>{t(name)}</option>,
           ...treatments.filter((x) => x.category === c).map((x) => <option key={x.code} value={`t:${x.code}`}>{t(TREATMENT[x.code] ?? x.code)}</option>)])}
@@ -166,6 +182,7 @@ function CriteriaModal({ start, lists, onClose }: { start: Choices; lists: Lists
   const { t, tn } = useT();
   const { failure } = useReasons();
   const router = useRouter();
+  const base = useBase();
   const [v, setV] = useState(start);
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
@@ -174,10 +191,10 @@ function CriteriaModal({ start, lists, onClose }: { start: Choices; lists: Lists
   useEffect(() => {
     let old = false; // a slow answer for earlier choices must not replace a newer one
     setMatch(null); setError(null);
-    const wait = setTimeout(() => post<{ patients: number; exists: string | null }>("/templates/criteria/preview", v)
+    const wait = setTimeout(() => post<{ patients: number; exists: string | null }>(`${base}/criteria/preview`, v)
       .then((r) => { if (!old) setMatch(r); }).catch((e) => { if (!old) setError(e); }), 250); // an amount is typed digit by digit
     return () => { old = true; clearTimeout(wait); };
-  }, [v]);
+  }, [v, base]);
   const set = (x: Partial<Choices>) => setV({ ...v, ...x });
   const who = v.service ? `s:${v.service}` : v.group ? `g:${v.group}` : v.treatment ? `t:${v.treatment}` : v.category ? `c:${v.category}` : "";
   const of = (kind: string, value: string) => (value.startsWith(`${kind}:`) ? value.slice(2) : null);
@@ -187,7 +204,7 @@ function CriteriaModal({ start, lists, onClose }: { start: Choices; lists: Lists
   const more = [v.visit_tier, v.staff, v.gender, v.spend, v.when, v.missed, v.injector].filter(Boolean).length;
   const create = async () => {
     setSaving(true); setError(null);
-    try { router.push(`/templates/${(await post<{ id: string }>("/templates/criteria", { ...v, name })).id}`); }
+    try { router.push(`${base}/${(await post<{ id: string }>(`${base}/criteria`, { ...v, name })).id}`); }
     catch (e) { setError(e); setSaving(false); }
   };
   return (
@@ -199,7 +216,7 @@ function CriteriaModal({ start, lists, onClose }: { start: Choices; lists: Lists
         <label className="field">{t("Treatment")}<select className="input" value={who}
           onChange={(e) => { const x = e.target.value; set({ service: of("s", x), group: of("g", x), treatment: of("t", x), category: of("c", x) }); }}>
           <TreatmentOptions lists={lists} group={v.group} /></select></label>
-        {lists.services.length === 0 && <p className="table__sub">{t("Your own services show here after you import your visits.")} <Link href="/settings">{t("Open Settings")}</Link></p>}
+        {lists.services.length === 0 && <p className="table__sub">{t("The clinic's own services show here once it has imported its visits.")}</p>}
         {v.purpose === "reactivation" && <label className="field">{t("Last visit")}<select className="input" value={v.lapse_window ?? ""} onChange={(e) => set({ lapse_window: e.target.value || null })}>
           <option value="">{t("Any time")}</option>{Object.entries(WINDOW).map(([k, l]) => <option key={k} value={k}>{upper(t(l))}</option>)}</select></label>}
         <h3 className="crit__more">{t("More about the patient")} {more > 0 && <span className="crit__pill crit__pill--ok">{more}</span>}</h3>
@@ -216,14 +233,14 @@ function CriteriaModal({ start, lists, onClose }: { start: Choices; lists: Lists
             <option value="">{t("Any time")}</option><option value="weekday">{t("Weekdays, before 5 pm")}</option><option value="evening">{t("Weekday evenings")}</option>
             <option value="weekend">{t("Weekend")}</option></select></label>
           <label className="field">{t("Gender")}<select className="input" value={v.gender ?? ""} disabled={!lists.genders_known} onChange={(e) => set({ gender: e.target.value || null })}>
-            <option value="">{lists.genders_known ? t("Any") : t("Not in your client file")}</option>{Object.entries(GENDER).map(([k, l]) => <option key={k} value={k}>{t(l)}</option>)}</select></label>
+            <option value="">{lists.genders_known ? t("Any") : t("Not in the clinic's client file")}</option>{Object.entries(GENDER).map(([k, l]) => <option key={k} value={k}>{t(l)}</option>)}</select></label>
         </div>
         <label className="upload__consent"><input type="checkbox" checked={v.missed} onChange={(e) => set({ missed: e.target.checked })} />
           <span>{t("Only patients who missed their last appointment")}</span></label>
-        <label className="field">{t("Name (optional)")}<input className="input" maxLength={80} value={name} placeholder={t("For your own list, for example “Facial regulars”")} onChange={(e) => setName(e.target.value)} /></label>
+        <label className="field">{t("Name (optional)")}<input className="input" maxLength={80} value={name} placeholder={t("For this list, for example “Facial regulars”")} onChange={(e) => setName(e.target.value)} /></label>
         {unnamed && <p className="table__sub">{t("This is a medical or unknown treatment. Messages say “treatment”, and the AI is not told which one it is.")}</p>}
         <div className="crit__match" role="status">
-          {error ? failure(error) : !match ? t("Counting patients…") : match.exists ? <>{t("These criteria exist already.")} <Link href={`/templates/${match.exists}`}>{t("Open them")}</Link></>
+          {error ? failure(error) : !match ? t("Counting patients…") : match.exists ? <>{t("These criteria exist already.")} <Link href={`${base}/${match.exists}`}>{t("Open them")}</Link></>
             : <strong>{tn(match.patients, "{n} patient fits today.", "{n} patients fit today.")}</strong>}
         </div>
         <div className="modal__actions">

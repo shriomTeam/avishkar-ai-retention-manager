@@ -10,8 +10,9 @@ from app.modules.templates.service import (
     fill_missing,
     reopen_waiting,
     send_problem,
+    totals,
     write_action,
 )
 
 __all__ = ["MessageTemplate", "TemplateError", "TemplateJob", "add_starters", "another_version", "approve", "fill_missing", "preview_voice",
-           "reopen_waiting", "send_problem", "write_action"]
+           "reopen_waiting", "send_problem", "totals", "write_action"]

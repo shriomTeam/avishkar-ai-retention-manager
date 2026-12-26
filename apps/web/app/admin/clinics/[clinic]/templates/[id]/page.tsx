@@ -3,8 +3,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useState } from "react";
 import { ago, post, useApi } from "@/lib/api";
-import { useMe } from "@/components/me";
-import { CATEGORY, CHANNEL, type Channel, conditions, DETAIL, Filled, LANG, type Language, type Message, MessageCard, type Names, purposeOf, Steps, TIER, TREATMENT, usePeople,
+import { CATEGORY, type Change, ChangeCard, CHANNEL, type Channel, conditions, DETAIL, Filled, LANG, type Language, type Message, MessageCard, type Names, purposeOf, Steps, TIER, TREATMENT, useBase, usePeople,
   useReasons, type Values, WINDOW, WriteModal } from "@/components/templates";
 import { useToast } from "@/components/toast";
 import { Empty, ErrorState, Loading, Modal } from "@/components/ui";
@@ -13,7 +12,7 @@ import { T, useT } from "@/lib/i18n";
 type Draft = { subject: string | null; body: string };
 type Job = { kept_drafts: Draft[]; id: string; prompt: Record<string, unknown>; model: string; status: string; kept: number; dropped: (Draft & { reasons: string[] })[]; created_by: string; created_at: string };
 type Criteria = {
-  id: string; name: string; purpose: string; segment_key: string; patients: number; messages: Message[]; jobs: Job[]; language: Language; missing_links: string[];
+  clinic: { id: string; name: string }; id: string; name: string; purpose: string; segment_key: string; patients: number; messages: Message[]; changes: Change[]; jobs: Job[]; language: Language; missing_links: string[];
   ai_on: boolean; ai_rules: string; max_versions: number; example: Values; names: Names; fallback: boolean;
 };
 
@@ -23,8 +22,8 @@ export default function CriteriaPage() {
   const people = usePeople();
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
-  const owner = useMe()?.user.role === "owner";
-  const { data: c, error, reload } = useApi<Criteria>(`/templates/criteria/${id}`);
+  const base = useBase();
+  const { data: c, error, reload } = useApi<Criteria>(`${base}/criteria/${id}`);
   const [picked, setPicked] = useState<Channel | null>(null);
   const [example, setExample] = useState(false);
   const [open, setOpen] = useState<"write" | "ai" | "rename" | "archive" | null>(null);
@@ -32,7 +31,7 @@ export default function CriteriaPage() {
   const [name, setName] = useState("");
   const toast = useToast();
 
-  if (!c) return <section className="page page--active">{error ? <ErrorState message={error} onRetry={reload} /> : <Loading rows={4} height={90} />}</section>;
+  if (!c) return <section className="page page--active" style={{ margin: "0 auto" }}>{error ? <ErrorState message={error} onRetry={reload} /> : <Loading rows={4} height={90} />}</section>;
 
   const channel = picked ?? c.messages.find((m) => m.status === "in_review")?.channel ?? "sms"; // open on what needs work
   const here = c.messages.filter((m) => m.channel === channel);
@@ -45,23 +44,23 @@ export default function CriteriaPage() {
 
   const rename = async () => {
     setBusy(true);
-    try { await post(`/templates/criteria/${id}/rename`, { name }); toast(t("Renamed")); setOpen(null); await reload(); } catch (e) { toast(failure(e), true); }
+    try { await post(`${base}/criteria/${id}/rename`, { name }); toast(t("Renamed")); setOpen(null); await reload(); } catch (e) { toast(failure(e), true); }
     setBusy(false);
   };
   const archive = async () => {
     setBusy(true);
-    try { await post(`/templates/criteria/${id}/archive`); toast(t("Archived")); router.push("/templates"); } catch (e) { toast(failure(e), true); setBusy(false); }
+    try { await post(`${base}/criteria/${id}/archive`); toast(t("Archived")); router.push(base); } catch (e) { toast(failure(e), true); setBusy(false); }
   };
 
   return (
-    <section className="page page--active">
-      <div className="crumb"><Link href="/templates">{t("Message templates")}</Link><span className="crumb__sep">›</span>{purposeOf(t, c.purpose)}</div>
+    <section className="page page--active" style={{ margin: "0 auto" }}>
+      <div className="crumb"><Link href="/admin">{t("Clinics")}</Link><span className="crumb__sep">›</span><Link href={base}>{t("Message templates for {clinic}", { clinic: c.clinic.name })}</Link><span className="crumb__sep">›</span>{purposeOf(t, c.purpose)}</div>
       <div className="tpl__bar" style={{ alignItems: "flex-start" }}>
         <h1 className="h1" style={{ marginBottom: 0 }}>{c.name || desc || t("Any patient")}</h1>
-        {owner && <div className="tpl__tools">
+        <div className="tpl__tools">
           <button className="conn__btn" onClick={() => { setName(c.name); setOpen("rename"); }}>{t("Rename")}</button>
           {!c.fallback && <button className="conn__btn" onClick={() => setOpen("archive")}>{t("Archive")}</button>}
-        </div>}
+        </div>
       </div>
       <div className="sub">{purposeOf(t, c.purpose)} · {desc || t("Everyone without a more specific message")} · <strong>{people(c.patients)}</strong> {t("today")}</div>
       <Steps done={done} />
@@ -78,8 +77,7 @@ export default function CriteriaPage() {
         </div>
       </div>
 
-      {owner ? (
-        <div className="make">
+      <div className="make">
           <div className="make__way">
             <div className="make__title"><i className="ti ti-pencil" aria-hidden="true" /> {t("Write it yourself")}</div>
             <p>{t("Type the message and click to put in details such as the first name.")}</p>
@@ -87,13 +85,12 @@ export default function CriteriaPage() {
           </div>
           <div className="make__way">
             <div className="make__title"><i className="ti ti-sparkles" aria-hidden="true" /> {t("Draft with AI")}</div>
-            <p>{c.ai_on ? t("The AI gets the kind of treatment and other fixed choices, and nothing about any patient or your clinic. You approve what it writes.")
+            <p>{c.ai_on ? t("The AI gets the kind of treatment and other fixed choices, and nothing about any patient or the clinic. You approve what it writes.")
               : t("The AI is switched off right now. When it is on, it drafts from fixed choices, never from patient data.")}</p>
             <button className="conn__btn conn__btn--primary tpl__primary" disabled={!c.ai_on || full} onClick={() => setOpen("ai")}>{t("Draft with AI")}</button>
           </div>
-        </div>
-      ) : <p className="tpl__waiting">{t("Only an account owner can add, change or approve messages.")}</p>}
-      {owner && full && <p className="tpl__waiting">{t("There are {n} versions here, which is the most. Stop using one to add another.", { n: c.max_versions })}</p>}
+      </div>
+      {full && <p className="tpl__waiting">{t("There are {n} versions here, which is the most. Stop using one to add another.", { n: c.max_versions })}</p>}
 
       {live.length === 0 ? <Empty title={channel === "sms" ? t("No text yet") : t("No email yet")}
         text={c.fallback ? t("Until you approve one, these patients have no message.") : t("Until you approve one, these patients get the message of wider criteria.")} /> : (
@@ -107,14 +104,20 @@ export default function CriteriaPage() {
             return rows.length > 0 && (
               <div key={s} className="tpl__part">
                 <h3 className="tpl__parthead">{s === "in_review" ? t("Waiting for approval") : t("In use")} ({rows.length})</h3>
-                <div className="notes">{rows.map((m) => <MessageCard key={m.id} m={m} owner={owner} missing={c.missing_links} values={example ? c.example : null} onChanged={reload} />)}</div>
+                <div className="notes">{rows.map((m) => <MessageCard key={m.id} m={m} missing={c.missing_links} values={example ? c.example : null} onChanged={reload} />)}</div>
               </div>
             );
           })}
         </>
       )}
       {old.length > 0 && <details className="card tpl__job"><summary>{t("Not used: rejected and older versions ({n})", { n: old.length })}</summary>
-        <div className="notes" style={{ marginTop: 14 }}>{old.map((m) => <MessageCard key={m.id} m={m} owner={owner} missing={c.missing_links} onChanged={reload} />)}</div></details>}
+        <div className="notes" style={{ marginTop: 14 }}>{old.map((m) => <MessageCard key={m.id} m={m} missing={c.missing_links} onChanged={reload} />)}</div></details>}
+
+      {c.changes.length > 0 && <>
+        <h2 className="h3" style={{ marginTop: 32 }}>{t("What the clinic changed")}</h2>
+        <p className="crit__hint" style={{ marginBottom: 12 }}>{t("The clinic changed these messages before sending them. The patient's name and contact details are taken out.")}</p>
+        <div className="notes">{c.changes.map((x) => <ChangeCard key={x.id} c={x} missing={c.missing_links} onChanged={reload} />)}</div>
+      </>}
 
       {c.jobs.length > 0 && <>
         <h2 className="h3" style={{ marginTop: 32 }}>{t("What the AI was asked")}</h2>
@@ -130,13 +133,13 @@ export default function CriteriaPage() {
 
       {open === "write" && <WriteModal title={t("Write a message")} note={t("You approve it next.")} channel={channel} language={c.language} values={c.example} missing={c.missing_links}
         onClose={() => setOpen(null)} onSave={async (subject, body) => {
-          await post(`/templates/criteria/${id}/messages`, { channel, subject, body });
+          await post(`${base}/criteria/${id}/messages`, { channel, subject, body });
           setPicked(channel); toast(t("Saved. Approve it to use it.")); setOpen(null); await reload();
         }} />}
       {open === "ai" && <DraftModal id={id} channel={channel} language={c.language} left={c.max_versions - live.length} rules={c.ai_rules} noLink={c.missing_links.includes("booking_link")}
         about={`${purposeOf(t, c.purpose)} · ${desc || t("Any patient")}`} onClose={() => setOpen(null)} onDrafted={() => { setPicked(channel); void reload(); }} />}
       {open === "rename" && (
-        <Modal title={t("Rename")} sub={t("Only your team sees the name. The conditions stay the same.")} onClose={() => setOpen(null)}>
+        <Modal title={t("Rename")} sub={t("The clinic does not see the name. The conditions stay the same.")} onClose={() => setOpen(null)}>
           <label className="field">{t("Name")}<input className="input" maxLength={80} value={name} onChange={(e) => setName(e.target.value)} /></label>
           <div className="modal__actions"><button className="conn__btn" onClick={() => setOpen(null)}>{t("Cancel")}</button>
             <button className="conn__btn conn__btn--primary tpl__primary" disabled={busy} onClick={rename}>{t("Save")}</button></div>
@@ -170,7 +173,7 @@ function Request({ job, rules, open }: { job: Job; rules: string; open?: boolean
     <>
       <details open={open}><summary>{t("Everything the AI was told about this message")}</summary>
         <dl className="tpl__told">{rows.map(([k, v]) => <div key={k}><dt>{ASKED[k] ? t(ASKED[k]) : k}</dt><dd>{told(k, v)}</dd></div>)}</dl></details>
-      <p className="table__sub">{t("Kept from the AI: the names of your services and staff, gender, amounts spent and visit times.")}</p>
+      <p className="table__sub">{t("Kept from the AI: the names of the clinic's services and staff, gender, amounts spent and visit times.")}</p>
       <details><summary>{t("The writing rules it always gets")}</summary><pre className="tpl__prompt">{rules}</pre></details>
     </>
   );
@@ -205,6 +208,7 @@ function DraftModal({ id, channel, language, left, about, rules, noLink, onClose
 }) {
   const { t, tn } = useT();
   const { failure } = useReasons();
+  const base = useBase();
   const [count, setCount] = useState(Math.min(2, left));
   const [link, setLink] = useState(false);
   const [at, setAt] = useState<"form" | "preparing" | "asking" | "done">("form");
@@ -214,9 +218,9 @@ function DraftModal({ id, channel, language, left, about, rules, noLink, onClose
   const run = async () => {
     setError(null); setJob(null); setAt("preparing");
     try {
-      const ready = await post<Job>(`/templates/criteria/${id}/generate`, { channel, count, booking_link: link });
+      const ready = await post<Job>(`${base}/criteria/${id}/generate`, { channel, count, booking_link: link });
       setJob(ready); setAt("asking");
-      const result = await post<Job>(`/templates/jobs/${ready.id}/run`);
+      const result = await post<Job>(`${base}/jobs/${ready.id}/run`);
       setJob(result);
       if (result.status === "failed") setError(t("The AI did not answer. Nothing was saved. Try again later, or write the message yourself."));
       onDrafted();
@@ -232,7 +236,7 @@ function DraftModal({ id, channel, language, left, about, rules, noLink, onClose
           <label className="field">{t("How many versions")}<select className="input" value={count} onChange={(e) => setCount(Number(e.target.value))}>
             {[1, 2, 3].filter((n) => n <= left).map((n) => <option key={n} value={n}>{n}</option>)}</select></label>
           <label className="upload__consent"><input type="checkbox" checked={link} disabled={noLink} onChange={(e) => setLink(e.target.checked)} />
-            <span>{noLink ? t("To put your booking link in messages, add it in Settings first.") : t("Leave a place for your booking link")}</span></label>
+            <span>{noLink ? t("The clinic has not added a booking link in its Settings.") : t("Leave a place for the booking link")}</span></label>
         </> : (
           <ol className="live" aria-live="polite">
             <LiveStep stage={job ? "done" : error ? "failed" : "now"} title={t("Read your criteria")}><div className="live__text">{about}</div></LiveStep>

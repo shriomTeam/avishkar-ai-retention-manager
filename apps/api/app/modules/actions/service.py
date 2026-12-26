@@ -1,17 +1,19 @@
 import logging
+import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.events import emit
-from app.core.message_rules import has_unfilled_slot, medicine_named
+from app.core.message_rules import HIDDEN, has_unfilled_slot, medicine_named
 from app.core.tasks import enqueue
 from app.modules import audit
-from app.modules.actions.models import OPEN_STATUSES, Action, Outbox, TodayState
+from app.modules.actions.models import OPEN_STATUSES, Action, MessageFeedback, Outbox, TodayState
 from app.modules.patients import Patient
 from app.modules.tenancy import get_tenant
 
@@ -134,6 +136,52 @@ def has_draft(action: Action, channel: str) -> bool:
     return channel not in MESSAGE_CHANNELS or action.source not in TEMPLATE_SOURCES or bool(d.get("template_id"))
 
 
+# Why staff changed a message. "personal" is about this one patient, so the wording itself is not kept.
+EDIT_REASONS = ("tone", "length", "wrong", "personal", "other")
+
+
+def without_details(a: Action, patient: Patient, text: str | None) -> str | None:
+    """A text staff changed, with the details we had put in turned back into places, and the patient's name and any
+    address or long number taken out. What is left is wording that a platform admin may read."""
+    if not text:
+        return text
+    draft = (a.drafts or {}).get(a.channel) or {}
+    values = {s: v for s, v in ((draft.get("made") or {}).get("details") or {}).items() if v}
+    if patient.first_name:
+        values.setdefault("first_name", patient.first_name)
+    if a.channel == "email" and "\n\n" in (draft.get("body") or ""):  # our code adds the sign-off to every email
+        text = text.removesuffix("\n\n" + draft["body"].rsplit("\n\n", 1)[1])
+    swaps = [(v.strip(), f"{{{s}}}") for s, v in values.items()] + [(patient.last_name or "", HIDDEN)]
+    for value, place in sorted(swaps, key=lambda x: -len(x[0])):
+        if value.strip():
+            text = re.sub(rf"(?<![\w{{]){re.escape(value.strip())}(?![\w}}])", lambda _, p=place: p, text, flags=re.IGNORECASE)
+    text = re.sub(r"\S+@\S+\.\w+|https?://\S+", HIDDEN, text)
+    return re.sub(r"\+?\(?\d(?:[\s().-]{0,3}\d){6,}", HIDDEN, text).strip()
+
+
+def record_feedback(db: Session, a: Action, decision: str, template_id: uuid.UUID | None = None, *, reason: str | None = None) -> None:
+    """Remember what staff did with a suggested message. One row per card and template: the last decision counts."""
+    ref = template_id or a.template_id
+    if ref is None or not needs_template(a):
+        return
+    row = {"decision": decision, "reason": reason, "subject": None, "body": None}
+    if decision == "edited" and reason != "personal":
+        patient = db.get(Patient, a.patient_id)
+        row |= {"subject": without_details(a, patient, a.draft_subject), "body": without_details(a, patient, a.draft_body)}
+    db.execute(insert(MessageFeedback).values(id=uuid.uuid4(), tenant_id=a.tenant_id, action_id=a.id, template_id=ref, **row)
+               .on_conflict_do_update(index_elements=["action_id", "template_id"], set_={**row, "created_at": func.now()}))
+
+
+def feedback_counts(db: Session, template_ids: list[uuid.UUID]) -> dict[uuid.UUID, dict[str, int]]:
+    """{template: {"used": 8, "edited": 2, "swapped": 1}}"""
+    out: dict[uuid.UUID, dict[str, int]] = {}
+    f = MessageFeedback
+    for ref, decision, n in db.execute(select(f.template_id, f.decision, func.count()).where(f.template_id.in_(template_ids))
+                                       .group_by(f.template_id, f.decision)):
+        out.setdefault(ref, {})[decision] = n
+    return out
+
+
 def how_made(action: Action, channel: str) -> dict | None:
     """Where the text on a card comes from: the criteria that matched, who wrote the wording, and the details our code put
     in. None for texts that are not from a template. Never the template itself: clinics do not see the pool."""
@@ -225,11 +273,12 @@ def _linked_copy(db: Session, a: Action, channel: str, user_email: str, *, appro
     if approved:
         c.status, c.approved_by, c.approved_at = "approved", user_email, datetime.now(timezone.utc)
         db.add(Outbox(tenant_id=c.tenant_id, action_id=c.id, kind="send"))
+        record_feedback(db, c, "used")
     return c
 
 
 def send_card(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email: str,
-              body: str | None = None, subject: str | None = None) -> dict:
+              body: str | None = None, subject: str | None = None, why: str | None = None) -> dict:
     """Send a card on every message channel ticked on it; a ticked Call becomes a call task for staff."""
     a = _load(db, tenant_id, action_id, lock=True)
     chosen = selected_channels(a)
@@ -238,7 +287,7 @@ def send_card(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_emai
         raise ActionError("Calls are completed with 'Mark as called'")
     if a.channel != messages[0]:
         use_draft(a, messages[0])
-    approve(db, tenant_id, action_id, user_email, body, subject)
+    approve(db, tenant_id, action_id, user_email, body, subject, why)
     for extra in messages[1:]:
         _linked_copy(db, a, extra, user_email, approved=True)
     call_task = "call" in chosen
@@ -357,7 +406,7 @@ def get_action_for_tenant(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUI
 
 
 def approve(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email: str,
-            body: str | None = None, subject: str | None = None) -> Action:
+            body: str | None = None, subject: str | None = None, why: str | None = None) -> Action:
     """Approve, optionally with edits. Writes the outbox row in the same transaction."""
     a = _load(db, tenant_id, action_id, lock=True)
     if a.status != "awaiting_approval":
@@ -378,6 +427,7 @@ def approve(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email:
     if not a.draft_body:
         raise ActionError("There is no message to send")
     a.status, a.approved_by, a.approved_at = "approved", user_email, datetime.now(timezone.utc)
+    record_feedback(db, a, "edited" if a.edited else "used", reason=why if a.edited else None)
     a.block_reason = None  # a card that came back after an error is being tried again
     row = db.scalar(select(Outbox).where(Outbox.action_id == a.id, Outbox.kind == "send"))
     if row is None:

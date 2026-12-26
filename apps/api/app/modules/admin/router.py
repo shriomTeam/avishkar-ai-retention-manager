@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.security import ADMIN_COOKIE_NAME, admin_emails, create_admin_token, current_admin
-from app.modules import audit, connectors, patients, tenancy
+from app.modules import audit, connectors, patients, templates, tenancy
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
@@ -105,6 +105,7 @@ def _clinic_row(db: Session, t) -> dict:
         "sms_from_number": t.sms_from_number, "created_at": t.created_at.isoformat(),
         "users": [{"id": str(u.id), "email": u.email, "name": u.name, "role": u.role} for u in users],
         "patients": patients.segment_counts(db, t.id)["total"],
+        "messages": templates.totals(db, t),
         "connections": [{"provider": c.provider, "center": c.center_name, **connectors.sync_state(c)} for c in conns],
     }
 

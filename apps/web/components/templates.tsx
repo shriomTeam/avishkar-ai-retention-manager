@@ -1,12 +1,15 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useParams } from "next/navigation";
 import { ago, post } from "@/lib/api";
 import { locale, T, useT } from "@/lib/i18n";
+import { WHY } from "@/components/edit-why";
 import { useToast } from "@/components/toast";
 import { Modal } from "@/components/ui";
 
-/* Shared by the criteria list (/templates), the page of one set of criteria, and "How this message was made" on cards. */
+/* Shared by the admin pages for one clinic's messages (/admin/clinics/…/templates) and "How this message was made" on the
+   clinic's cards. */
 
 export type Channel = "sms" | "email";
 export type Language = "fr" | "en";
@@ -14,7 +17,10 @@ export type Message = {
   id: string; version: number; purpose: string; channel: Channel; language: Language; segment_key: string; required_slots: string[];
   subject: string | null; body: string; status: "in_review" | "approved" | "rejected" | "retired"; source: string; created_by: string; created_at: string;
   reviewed_by: string | null; reject_reason: string | null; sent: number; criteria_id?: string | null;
+  feedback?: { used?: number; edited?: number; swapped?: number };
 };
+/** A message the clinic's people changed before sending: `template` is ours, `body` is theirs. No body: it was personal. */
+export type Change = { id: string; template: Message; criteria_id: string | null; reason: string | null; subject: string | null; body: string | null; at: string };
 export type Values = Record<string, string>;
 export type Choices = {
   purpose: string; treatment: string | null; category: string | null; lapse_window: string | null; visit_tier: string | null; injector: boolean;
@@ -22,6 +28,12 @@ export type Choices = {
 };
 export type Names = Record<string, string>; // id -> the clinic's own name for a service, a service category or a person
 type Tr = ReturnType<typeof useT>["t"];
+
+/** Where the messages of the clinic in the address live: the same path for the pages and for the API. */
+export function useBase() {
+  const { clinic } = useParams<{ clinic: string }>();
+  return `/admin/clinics/${clinic}/templates`;
+}
 
 export const PURPOSES = [
   { key: "reactivation", label: T("Win-back"), hint: T("They have not come for a while") },
@@ -49,7 +61,7 @@ export const TIER: Record<string, string> = { t1: T("1 visit so far"), t2: T("2 
 export const GENDER: Record<string, string> = { f: T("Women"), m: T("Men") };
 export const TIME: Record<string, string> = { weekday: T("usually comes on weekdays, before 5 pm"), evening: T("usually comes on weekday evenings"), weekend: T("usually comes at the weekend") };
 export const DETAIL: Record<string, string> = {
-  first_name: T("First name"), clinic_name: T("Clinic"), treatment_name: T("Treatment"), service_name: T("Your service name"), time_since_visit: T("Time since the last visit"),
+  first_name: T("First name"), clinic_name: T("Clinic"), treatment_name: T("Treatment"), service_name: T("The clinic's service name"), time_since_visit: T("Time since the last visit"),
   injector_name: T("Practitioner"), booking_link: T("Booking link"), review_link: T("Review link"),
 };
 export const CHANNEL: Record<Channel, string> = { sms: T("Text"), email: T("Email") };
@@ -76,7 +88,7 @@ export function choicesOf(purpose: string, key: string): Choices {
 /** The conditions in words: "Facial · last visit 6 to 9 months ago". Empty when it is for any patient. */
 export function conditions(t: Tr, key: string, names: Names = {}): string {
   const c = choicesOf("", key);
-  const own = (id: string) => names[id] || t("a name that is no longer in your records");
+  const own = (id: string) => names[id] || t("a name that is no longer in the clinic's records");
   return upper([c.service && own(c.service), c.group && t("All of “{name}”", { name: own(c.group) }), c.treatment && t(label(TREATMENT, c.treatment)), c.category && t(label(CATEGORY, c.category)), c.lapse_window && t(label(WINDOW, c.lapse_window)),
     c.visit_tier && t(label(TIER, c.visit_tier)), c.injector && t("practitioner on file"),
     c.staff && t("seen by {name}", { name: own(c.staff) }), c.gender && t(label(GENDER, c.gender)), c.spend && t("spent {n} or more in total", { n: c.spend.toLocaleString(locale()) }),
@@ -100,7 +112,7 @@ export function Steps({ done = -1 }: { done?: number }) {
   const { t } = useT();
   const steps = [
     [t("Choose criteria"), t("Which patients, and why you write")], [t("Add messages"), t("Write them yourself or draft with AI")],
-    [t("Approve"), t("Nothing is used before you approve it")], [t("In use"), t("It appears on the patient's card, and your team sends it")],
+    [t("Approve"), t("Nothing is used before you approve it")], [t("In use"), t("It appears on the patient's card. The clinic approves or changes it, then sends it")],
   ];
   return (
     <ol className="flow">
@@ -124,11 +136,12 @@ export function Filled({ text, values }: { text: string; values?: Values | null 
   })}</>;
 }
 
-export function MessageCard({ m, values, where, owner, missing, onChanged }: {
-  m: Message; values?: Values | null; where?: React.ReactNode; owner: boolean; missing: string[]; onChanged: () => Promise<unknown>;
+export function MessageCard({ m, values, where, missing, onChanged }: {
+  m: Message; values?: Values | null; where?: React.ReactNode; missing: string[]; onChanged: () => Promise<unknown>;
 }) {
   const { t, tn } = useT();
   const { failure } = useReasons();
+  const base = useBase();
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState<"edit" | "reject" | "retire" | null>(null);
   const [reason, setReason] = useState("");
@@ -136,7 +149,7 @@ export function MessageCard({ m, values, where, owner, missing, onChanged }: {
   const run = async (path: string, body: object | undefined, ok: string) => {
     setBusy(true);
     try {
-      const n = (await post<{ cards_written_again?: number }>(`/templates/${m.id}/${path}`, body)).cards_written_again ?? 0;
+      const n = (await post<{ cards_written_again?: number }>(`${base}/${m.id}/${path}`, body)).cards_written_again ?? 0;
       toast(n ? `${ok} ${tn(n, "{n} waiting card is being filled in.", "{n} waiting cards are being filled in.")}` : ok);
       setOpen(null); await onChanged();
     } catch (e) { toast(failure(e), true); }
@@ -156,9 +169,10 @@ export function MessageCard({ m, values, where, owner, missing, onChanged }: {
       </div>
       {m.reviewed_by && m.status !== "in_review" && <div className="note__context">{m.status === "rejected" ? t("Rejected by {who}", { who: m.reviewed_by })
         : `${t("Approved by {who}", { who: m.reviewed_by })} · ${tn(m.sent, "sent {n} time", "sent {n} times")}`}</div>}
+      <Said m={m} />
       {m.reject_reason && <div className="note__context">{t("Reason: {why}", { why: m.reject_reason })}</div>}
-      {needs.length > 0 && <div className="note__context"><strong>{t("Not used until you add this in Settings: {what}", { what: needs.map((s) => t(DETAIL[s])).join(", ") })}</strong> <Link href="/settings">{t("Open Settings")}</Link></div>}
-      {owner && live && (
+      {needs.length > 0 && <div className="note__context"><strong>{t("Not used until the clinic adds this in its Settings: {what}", { what: needs.map((s) => t(DETAIL[s])).join(", ") })}</strong></div>}
+      {live && (
         <div className="note__buttons" style={{ marginTop: 12 }}>
           {m.status === "in_review" && <button className="note__btn note__btn--primary" disabled={busy} onClick={() => run("approve", undefined, t("Approved."))}>{busy ? t("Approving…") : t("Approve")}</button>}
           <button className="note__btn note__btn--secondary" disabled={busy} onClick={() => setOpen("edit")}>{t("Edit")}</button>
@@ -169,7 +183,7 @@ export function MessageCard({ m, values, where, owner, missing, onChanged }: {
       {open === "edit" && <WriteModal title={t("Edit message")} channel={m.channel} language={m.language} subject={m.subject ?? ""} body={m.body} values={values} missing={missing}
         note={m.status === "approved" ? t("The approved text stays in use until you approve the new version.") : t("Saved as a new version. You approve it next.")}
         onClose={() => setOpen(null)}
-        onSave={async (subject, body) => { await post(`/templates/${m.id}/edit`, { subject, body }); toast(t("Saved. Approve it to use it.")); setOpen(null); await onChanged(); }} />}
+        onSave={async (subject, body) => { await post(`${base}/${m.id}/edit`, { subject, body }); toast(t("Saved. Approve it to use it.")); setOpen(null); await onChanged(); }} />}
       {open === "reject" && (
         <Modal title={t("Reject this message?")} sub={t("It is never used. The reason is kept with it.")} onClose={() => setOpen(null)}>
           <label className="field">{t("Reason")}<textarea className="input" rows={3} maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} /></label>
@@ -191,9 +205,55 @@ export function MessageCard({ m, values, where, owner, missing, onChanged }: {
   );
 }
 
+/** What the clinic's people did with this message so far. */
+function Said({ m: { feedback: f } }: { m: Message }) {
+  const { t, tn } = useT();
+  if (!f?.used && !f?.edited && !f?.swapped) return null;
+  return (
+    <div className="said" aria-label={t("What the clinic did with it")}>
+      {!!f.used && <span className="crit__pill crit__pill--ok">{tn(f.used, "{n} approved as written", "{n} approved as written")}</span>}
+      {!!f.edited && <span className="crit__pill crit__pill--wait">{tn(f.edited, "{n} changed first", "{n} changed first")}</span>}
+      {!!f.swapped && <span className="crit__pill">{tn(f.swapped, "{n} swapped for another", "{n} swapped for another")}</span>}
+    </div>
+  );
+}
+
+/** One message the clinic changed: ours, theirs, and a way to make theirs the next version. */
+export function ChangeCard({ c, where, missing, onChanged }: { c: Change; where?: React.ReactNode; missing: string[]; onChanged: () => Promise<unknown> }) {
+  const { t } = useT();
+  const base = useBase();
+  const [open, setOpen] = useState(false);
+  const toast = useToast();
+  const m = c.template;
+  const text = (label: string, subject: string | null, body: string) => (
+    <div className="note__preview">
+      <p className="change__label">{label}</p>
+      {subject && <div className="note__subject">{t("Subject:")} <Filled text={subject} /></div>}
+      <div className="tpl__body"><Filled text={body} /></div>
+    </div>
+  );
+  return (
+    <article className="note tpl">
+      {where}
+      {text(t("Our message"), m.subject, m.body)}
+      {c.body ? text(t("What the clinic sent"), c.subject, c.body) : <div className="note__context">{t("The new text was personal for one patient, so it is not kept.")}</div>}
+      <div className="note__context">{t("Reason: {why}", { why: c.reason ? t(WHY[c.reason] ?? c.reason) : t("not given") })} · {ago(c.at)}</div>
+      {c.body && (m.status === "approved" || m.status === "in_review") && (
+        <div className="note__buttons" style={{ marginTop: 12 }}>
+          <button className="note__btn note__btn--secondary" onClick={() => setOpen(true)}>{t("Use this wording")}</button>
+        </div>
+      )}
+      {open && c.body && <WriteModal title={t("Use this wording")} channel={m.channel} language={m.language} subject={c.subject ?? ""} body={c.body} missing={missing} ready
+        note={t("Check it first. It is saved as a new version, and you approve it next.")} onClose={() => setOpen(false)}
+        onSave={async (subject, body) => { await post(`${base}/${m.id}/edit`, { subject, body }); toast(t("Saved. Approve it to use it.")); setOpen(false); await onChanged(); }} />}
+    </article>
+  );
+}
+
 /** Write or edit one message: click a detail to put it in the text, and see how it reads. */
-export function WriteModal({ title, note, channel, language, subject: s0 = "", body: b0 = "", values, missing, onClose, onSave }: {
+export function WriteModal({ title, note, channel, language, subject: s0 = "", body: b0 = "", values, missing, ready = false, onClose, onSave }: {
   title: string; note: string; channel: Channel; language: Language; subject?: string; body?: string; values?: Values | null; missing: string[];
+  ready?: boolean; // the text it opens with may be saved as it is
   onClose: () => void; onSave: (subject: string | null, body: string) => Promise<void>;
 }) {
   const { t } = useT();
@@ -228,7 +288,7 @@ export function WriteModal({ title, note, channel, language, subject: s0 = "", b
         <textarea ref={area} className="input tpl__text" rows={channel === "email" ? 8 : 5} maxLength={2000} value={body} onChange={(e) => setBody(e.target.value)} /></label>
       <div className="slots" role="group" aria-label={t("Put in a patient detail")}>
         {Object.entries(DETAIL).map(([key, name]) => <button key={key} type="button" className="slot slot--btn" disabled={missing.includes(key)}
-          title={missing.includes(key) ? t("Add this link in Settings first") : undefined} onClick={() => insert(key)}>+ {t(name)}</button>)}
+          title={missing.includes(key) ? t("The clinic has not added this link in its Settings") : undefined} onClick={() => insert(key)}>+ {t(name)}</button>)}
       </div>
       <p className="table__sub">{t("Our system fills these in for each patient and adds the opt-out line. No prices, promises or medicine names.")}</p>
       {body.trim() && values && <div className="tpl__example"><div className="table__sub">{t("Example, with a made-up patient")}</div><div className="tpl__body"><Filled text={body} values={values} /></div></div>}
@@ -236,7 +296,7 @@ export function WriteModal({ title, note, channel, language, subject: s0 = "", b
       <div className="modal__actions">
         <button className="conn__btn" onClick={onClose}>{t("Cancel")}</button>
         <button className="conn__btn conn__btn--primary tpl__primary" onClick={save}
-          disabled={saving || !body.trim() || (channel === "email" && !subject.trim()) || (body === b0 && subject === s0)}>{saving ? t("Saving…") : t("Save for approval")}</button>
+          disabled={saving || !body.trim() || (channel === "email" && !subject.trim()) || (!ready && body === b0 && subject === s0)}>{saving ? t("Saving…") : t("Save for approval")}</button>
       </div>
     </Modal>
   );

@@ -92,6 +92,24 @@ class Action(Base):
     campaign_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)  # a bulk email campaign
 
 
+class MessageFeedback(Base):
+    """What a clinic's people did with one suggested message: sent as written, changed first, or swapped for another. A
+    changed text is kept with places such as {first_name} where the patient's details were (see service.without_details)."""
+
+    __tablename__ = "message_feedback"
+    __table_args__ = (UniqueConstraint("action_id", "template_id"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.tenants.id"), index=True)
+    action_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.actions.id", ondelete="CASCADE"))
+    template_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
+    decision: Mapped[str] = mapped_column(String(8))  # used | edited | swapped
+    reason: Mapped[str | None] = mapped_column(String(12))  # why staff changed it, see service.EDIT_REASONS
+    subject: Mapped[str | None] = mapped_column(String(200))
+    body: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = created_col()
+
+
 class TodayState(Base):
     """Which clinic day the Today list was last filled, and how many places were filled that day.
     Places freed later the same day (contacted, booked, skipped) wait for tomorrow."""

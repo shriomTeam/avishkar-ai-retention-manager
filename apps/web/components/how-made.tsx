@@ -14,8 +14,8 @@ export function HowMade({ made }: { made?: Made | null }) {
       {made.edited ? <ol><li>{t("Your team wrote or changed this text.")}</li><li>{t("No patient data was sent to an AI to make this message.")}</li></ol> : (
         <ol>
           <li>{t("This patient fits the message for:")} <strong>{conditions(t, made.segment_key ?? "universal", made.names) || t("Any patient")}</strong></li>
-          <li>{made.source === "ai" ? t("The AI drafted the wording for that group in general. It knew nothing about this patient. Your clinic approved it.")
-            : made.source === "starter" ? t("The wording is a starter message that your clinic approved.") : t("Your clinic wrote and approved the wording.")}</li>
+          <li>{made.source === "ai" ? t("The AI drafted the wording for that group in general. It knew nothing about this patient. Avishkar approved it.")
+            : made.source === "starter" ? t("The wording is a standard message that Avishkar approved.") : t("Avishkar wrote and approved the wording.")}</li>
           <li>{t("Our system put in these details from your records:")}
             <ul>{Object.entries(made.details ?? {}).map(([k, v]) => <li key={k}>{t(DETAIL[k] ?? k)}: <strong>{v}</strong></li>)}</ul></li>
           <li>{t("No patient data was sent to an AI to make this message.")}</li>
