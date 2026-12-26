@@ -40,16 +40,10 @@ _SENDS = f"""
                                  ELSE f.first_seen_at IS NULL OR f.first_seen_at <= x.sent_at END)
 """
 
-# `held_before`: set on clinics that existed before the current rule. Results for sends before it are frozen.
-_CONFIG = """cfg AS (SELECT id, timezone AS tz, COALESCE((settings->>'attribution_days')::int, :days) AS days,
-                           COALESCE((settings->>'attribution_hold_before')::timestamptz, '-infinity') AS held_before
+_CONFIG = """cfg AS (SELECT id, timezone AS tz, COALESCE((settings->>'attribution_days')::int, :days) AS days
                     FROM retention.tenants WHERE id = :t)"""
 
-# Whether the send behind a stored result may be recalculated.
-_NOT_HELD = """(SELECT COALESCE(x.sent_at, '-infinity') FROM retention.actions x WHERE x.id = {outcome}.action_id)
-               >= (SELECT held_before FROM cfg)"""
-
-# The stored results that count. A cancelled booking is never counted, even while its row is held unchanged.
+# The stored results that count. A cancelled booking is never counted, even before the next recalculation removes it.
 _COUNTED = """(SELECT o.* FROM retention.outcomes o JOIN retention.appointments a ON a.id = o.appointment_id
                WHERE a.status <> 'cancelled') AS outcomes"""
 
@@ -63,7 +57,6 @@ q AS (
     JOIN cfg ON cfg.id = a.tenant_id
     JOIN LATERAL (
         SELECT x.id, x.kind {_SENDS}
-          AND x.sent_at >= cfg.held_before
           AND {_not_before_send("a.booked_at")}
           AND a.booked_at < x.sent_at + make_interval(days => cfg.days)
         ORDER BY x.sent_at DESC LIMIT 1) act ON true
@@ -71,24 +64,18 @@ q AS (
 """
 
 
-def attribute_outcomes(db: Session, tenant_id: uuid.UUID, release_hold: bool = False) -> int:
+def attribute_outcomes(db: Session, tenant_id: uuid.UUID) -> int:
     """Rebuild the clinic's credited bookings from the data as it is now, so a cancellation, a corrected file or a new
     window takes effect. A booking counts when it was made within the window after our outreach and no appointment
-    was already on file. Returns how many bookings are newly credited.
-
-    While the clinic is held (see _CONFIG), results for earlier sends are neither added, changed nor removed.
-    `release_hold` ends that and recalculates everything: only the attribution job passes it."""
+    was already on file. Returns how many bookings are newly credited."""
     db.flush()  # raw SQL below must see pending changes
     p = {"t": tenant_id, "days": get_settings().attribution_days}
-    if release_hold:
-        db.execute(text("UPDATE retention.tenants SET settings = settings - 'attribution_hold_before' WHERE id = :t"), p)
-    db.execute(text(_BOOKINGS + f"""
+    db.execute(text(_BOOKINGS + """
         DELETE FROM retention.outcomes
-        WHERE tenant_id = :t AND appointment_id NOT IN (SELECT appointment_id FROM q)
-          AND {_NOT_HELD.format(outcome="outcomes")}"""), p)
+        WHERE tenant_id = :t AND appointment_id NOT IN (SELECT appointment_id FROM q)"""), p)
     count = text("SELECT COUNT(*) FROM retention.outcomes WHERE tenant_id = :t")
     before = db.scalar(count, p)
-    db.execute(text(_BOOKINGS + f"""
+    db.execute(text(_BOOKINGS + """
         INSERT INTO retention.outcomes (id, tenant_id, action_id, patient_id, appointment_id, action_kind,
                                         service_name, provider_name, booked_at, revenue, created_at)
         SELECT gen_random_uuid(), tenant_id, action_id, patient_id, appointment_id, action_kind,
@@ -96,8 +83,7 @@ def attribute_outcomes(db: Session, tenant_id: uuid.UUID, release_hold: bool = F
         ON CONFLICT (appointment_id) DO UPDATE SET
             action_id = EXCLUDED.action_id, action_kind = EXCLUDED.action_kind, patient_id = EXCLUDED.patient_id,
             service_name = EXCLUDED.service_name, provider_name = EXCLUDED.provider_name,
-            booked_at = EXCLUDED.booked_at, revenue = EXCLUDED.revenue
-        WHERE {_NOT_HELD.format(outcome="outcomes")}"""), p)
+            booked_at = EXCLUDED.booked_at, revenue = EXCLUDED.revenue"""), p)
     return db.scalar(count, p) - before
 
 

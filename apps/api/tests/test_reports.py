@@ -1,9 +1,11 @@
 """Booking attribution: a booking that follows our outreach is credited to it, once."""
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app import orchestration
 from app.modules import actions, audit, patients, reports
@@ -180,3 +182,22 @@ def test_recalculation_job_previews_before_it_saves(db, tenant, make_patient, mo
     assert reports.totals(db, tenant.id)["bookings"] == 1
     orchestration.run_attribution_job(apply=True, tenant_id=tenant.id)
     assert reports.totals(db, tenant.id)["bookings"] == 0
+
+
+def test_attribution_job_saves_only_with_apply(db, tenant, make_patient, monkeypatch):
+    @contextmanager
+    def session():  # on the test's connection, so the job's commit and rollback stay inside the test
+        with Session(bind=db.connection(), join_transaction_mode="create_savepoint") as s:
+            yield s
+
+    monkeypatch.setattr(orchestration, "SessionLocal", session)
+    p = make_patient()
+    _sent_action(db, p, NOW - timedelta(days=3))
+    _appt(db, tenant, p, "a1", NOW - timedelta(days=1))
+    db.commit()
+
+    [preview] = orchestration.run_attribution_job(tenant_id=tenant.id)
+    assert (preview["before"]["bookings"], preview["after"]["bookings"]) == (0, 1)
+    assert reports.totals(db, tenant.id)["bookings"] == 0
+    orchestration.run_attribution_job(apply=True, tenant_id=tenant.id)
+    assert reports.totals(db, tenant.id)["bookings"] == 1

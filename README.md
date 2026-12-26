@@ -8,8 +8,6 @@ The design comes from `inputs/avishkar-full-demo.html` (UI) and `inputs/retentio
 
 A booking counts when it was made within 30 days after our message or call (Settings, "Count bookings made within"), the visit is not before it, and no upcoming appointment was already on file. Cancelled and no-show appointments and demo-mode sends do not count. A booking dated the day of the send, with no time, counts. Appointments with no booking date are never counted: Reports lists them apart as possible bookings. Credited bookings are recalculated after every sync, file upload and webhook.
 
-Clinics that existed before this rule are on hold after the upgrade: results for messages and calls sent before the upgrade stay as stored (nothing added, changed or removed, including revenue from visits closed later) until the job below saves a recalculation for the clinic. Later sends follow the new rule straight away. Reports never counts a cancelled booking, held or not.
-
 To recalculate by hand (preview only; add `-e ATTRIBUTION_APPLY=1` to save):
 
 ```

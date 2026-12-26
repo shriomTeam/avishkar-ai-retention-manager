@@ -58,15 +58,14 @@ def _sync(connection_id: uuid.UUID | None) -> dict:
 
 
 def run_attribution_job(apply: bool = False, tenant_id: uuid.UUID | None = None) -> list[dict]:
-    """Recalculate the credited bookings of each clinic and say what changes. This is the one thing that ends the
-    hold on results from before the upgrade, and only with `apply`: without it nothing is saved."""
+    """Recalculate the credited bookings of each clinic and say what changes. Saved only with `apply`."""
     with SessionLocal() as db:
         ids = [tenant_id] if tenant_id else [t.id for t in list_tenants(db)]
     out = []
     for tid in ids:
         with SessionLocal() as db:
             before = reports.totals(db, tid)
-            reports.attribute_outcomes(db, tid, release_hold=True)
+            reports.attribute_outcomes(db, tid)
             after = reports.totals(db, tid)
             if apply:
                 db.commit()
