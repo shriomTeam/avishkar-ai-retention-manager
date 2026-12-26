@@ -17,6 +17,7 @@ locals {
     SESSION_SECRET    = google_secret_manager_secret.session.secret_id
     SLACK_WEBHOOK_URL = google_secret_manager_secret.slack.secret_id
     SENDGRID_API_KEY  = var.sendgrid_secret_id
+    IDENTITY_API_KEY  = var.identity_secret_id
   }
 
   # Only what the monitor needs leaves Cloud Logging: the app's own events, web server errors and container crashes.
@@ -86,7 +87,7 @@ resource "google_secret_manager_secret_version" "slack" {
 }
 
 resource "google_secret_manager_secret_iam_member" "monitor" {
-  for_each  = toset(["DATABASE_URL", "SESSION_SECRET", "SLACK_WEBHOOK_URL", "SENDGRID_API_KEY"])
+  for_each  = toset(["DATABASE_URL", "SESSION_SECRET", "SLACK_WEBHOOK_URL", "SENDGRID_API_KEY", "IDENTITY_API_KEY"])
   project   = var.project_id
   secret_id = local.secrets[each.value]
   role      = "roles/secretmanager.secretAccessor"
@@ -112,6 +113,7 @@ module "service" {
     ENV                       = var.env
     AUTH_MODE                 = "google"
     GOOGLE_CLIENT_ID          = var.google_client_id
+    MFA_REQUIRED              = tostring(var.mfa_required)
     ALLOWED_EMAILS            = join(",", var.allowed_emails)
     COOKIE_SECURE             = "true"
     PUSH_AUDIENCE             = local.url

@@ -1,5 +1,6 @@
 "use client";
 import Link from "next/link";
+import { useCan } from "@/components/me";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { post, useApi, money } from "@/lib/api";
 import { useToast } from "@/components/toast";
@@ -45,6 +46,8 @@ export default function TodayPage() {
   const { t, tn, ts } = useT();
   const WORD = { sms: [t("text"), t("texts")], email: [t("email"), t("emails")], both: [t("text + email"), t("texts + emails")] } as const;
   const [view, setView] = useState<View>("today");
+  const can = useCan();
+  const canBulk = can("messages.bulk_send");
   const { data, error, loading, reload } = useApi<Today>(`/today?view=${view}`);
   // Drafts are written in the background. While any card is still waiting for its draft, look again every 3 seconds
   // so its buttons appear without a manual reload.
@@ -94,7 +97,7 @@ export default function TodayPage() {
       <div className="sub">{data ? ts(data.sub) : " "}</div>
       <Chips items={chips} value={view} onChange={(v) => { setView(v); setSelected(new Set()); }} />
 
-      {data && view === "today" && data.bulk.total > 0 && (
+      {canBulk && data && view === "today" && data.bulk.total > 0 && (
         <div className="bulksend">
           <div className="bulksend__text">
             <strong>{t("Send to everyone waiting")}</strong>
@@ -162,7 +165,7 @@ export default function TodayPage() {
         </Modal>
       )}
 
-      {selected.size > 0 && (
+      {canBulk && selected.size > 0 && (
         <div className="bulkbar" role="region" aria-label={t("Selected messages")}>
           <span>{tn(selected.size, "{n} message", "{n} messages")} {t("selected · checked for consent before sending")}</span>
           <span style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -229,7 +232,9 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
   const toast = useToast();
   useEffect(() => { setText(own); setEditing(false); }, [own, c.channel]);
 
-  const open = c.status === "awaiting_approval" && view === "today";
+  const can = useCan();
+  const canSend = can("messages.send");
+  const open = canSend && c.status === "awaiting_approval" && view === "today";
   const [asking, setAsking] = useState<"skip" | "call" | null>(null);
   const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(locale(), { day: "numeric", month: "short" }) : "");
   const needsReason = c.kind === "outreach";
@@ -237,7 +242,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
   const messages = picks.filter((k): k is "sms" | "email" => k === "sms" || k === "email");
   const withCall = picks.includes("call");
   const isTask = messages.length === 0;  // call only, or an in-person talking point: a person does it
-  const selectable = open && !isTask;  // only messages can be sent in bulk
+  const selectable = open && !isTask && can("messages.bulk_send");  // only messages can be sent in bulk
   const canPick = open && c.channels.length > 0;
   const variant = c.variant !== "standard" ? ` note--${c.variant}` : "";
 
@@ -374,7 +379,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
       {open && !isTask && withCall && (
         <div className="note__context" style={{ marginBottom: 8 }}>{t("A call task for staff is added after sending.")}</div>
       )}
-      {view === "skipped" && (
+      {canSend && view === "skipped" && (
         <div className="note__buttons">
           <button className="note__btn note__btn--secondary" disabled={busy}
             onClick={() => act(() => post(`/actions/${c.id}/restore`), t("Back on the list for the next fill"))}>{t("Restore")}</button>

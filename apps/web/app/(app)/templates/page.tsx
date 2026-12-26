@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { post, useApi } from "@/lib/api";
-import { useMe } from "@/components/me";
+import { useCan } from "@/components/me";
 import { CATEGORY, CHANNEL, type Channel, type Choices, choicesOf, conditions, GENDER, type Language, type Message, MessageCard, type Names, PURPOSES, purposeOf, Steps, TIER, TIME,
   TREATMENT, upper, usePeople, useReasons, WINDOW } from "@/components/templates";
 import { useToast } from "@/components/toast";
@@ -25,7 +25,7 @@ export default function TemplatesPage() {
   const { t, tn } = useT();
   const people = usePeople();
   const { failure } = useReasons();
-  const owner = useMe()?.user.role === "owner";
+  const owner = useCan()("templates.manage");
   const { data: d, error, reload } = useApi<Overview>("/templates");
   const [tab, setTab] = useState<"criteria" | "review">("criteria");
   const [building, setBuilding] = useState<Choices | null>(null);
@@ -49,7 +49,7 @@ export default function TemplatesPage() {
       <h1 className="h1">{t("Message templates")}</h1>
       <div className="sub">{t("Choose which patients to write to, add the messages for them, and approve them. Each patient gets the message with the most specific criteria they meet.")}</div>
       <Steps />
-      {!owner && <p className="tpl__waiting">{t("Only an account owner can add, change or approve messages.")}</p>}
+      {!owner && <p className="tpl__waiting">{t("Your role cannot add, change or approve messages.")}</p>}
 
       <div className="tpl__bar">
         <div className="chips" style={{ marginBottom: 0 }}>

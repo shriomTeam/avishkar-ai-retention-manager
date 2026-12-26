@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { currentLang, tr } from "@/lib/i18n";
+import { serverText } from "@/lib/servertext";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -24,7 +25,7 @@ export async function api<T = unknown>(path: string, init: RequestInit = {}): Pr
     let msg = tr("Request failed ({status})", { status: r.status });
     try {
       const j = await r.json();
-      if (typeof j.detail === "string") msg = j.detail;
+      if (typeof j.detail === "string") msg = serverText(currentLang(), j.detail);  // the API writes English
       else if (Array.isArray(j.detail) && j.detail.length) {
         // FastAPI validation errors: show the first one in plain words
         const d = j.detail[0];

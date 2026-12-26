@@ -78,3 +78,26 @@ Cloud SQL `db-f1-micro` with 10 GB HDD is the main fixed cost. Cloud Run reaches
 ## Secrets
 
 Terraform creates the session secret, the encryption key and the database password with the `random` provider. Their values are in the state file. The state bucket must stay private. Twilio and SendGrid values come from GitHub secrets, so they are in the state file too. Keep the state bucket private.
+
+## Two-step sign-in (authenticator app)
+
+Clinic users, platform admins and monitor users sign in with Google, then type a code from an authenticator app.
+Google Identity Platform keeps the authenticator secrets. It is set up in the project (not by Terraform):
+Identity Platform enabled, TOTP enabled.
+
+Do these steps in order. `mfa_required = true` before step 3 locks everyone out.
+
+1. Console > Identity Platform > Providers > Add provider > Google. Use the client id in `terraform.tfvars`
+   (`google_client_id`) and that client's secret (Console > APIs & Services > Credentials).
+2. Add the GitHub secret `IDENTITY_API_KEY`: an API key that can call the Identity Toolkit API, with no website
+   (referrer) limit, because our server calls it.
+3. Test on a laptop (below).
+4. Set `mfa_required = true` in `envs/dev/terraform.tfvars` and merge. The next sign-in of each person shows a QR code.
+
+Laptop test (Google sign-in, mock texts and emails):
+
+    export IDENTITY_API_KEY=...   # do not put it in a file that git tracks
+    AUTH_MODE=google MFA_REQUIRED=true SMS_PROVIDER=mock EMAIL_PROVIDER=mock docker compose up -d --build api worker web
+
+**Lost phone.** Remove the person's second step, then they add a new one at the next sign-in. Confirm who they are first.
+In Console > Identity Platform > Users, delete that user. The app keeps their clinic account and role.

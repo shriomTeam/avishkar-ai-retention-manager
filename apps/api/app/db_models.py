@@ -1,5 +1,6 @@
 """Imports every module's models so Alembic sees one metadata. Used by migrations only."""
 
+from app.core.sessions import LoginSession  # noqa: F401
 from app.modules.actions.models import Action, Outbox  # noqa: F401
 from app.modules.audit.models import AuditEvent  # noqa: F401
 from app.modules.brand.models import BrandProfile  # noqa: F401
@@ -21,5 +22,5 @@ from app.modules.patients.models import (  # noqa: F401
 from app.modules.reports.models import Outcome  # noqa: F401
 from app.modules.sync.models import IngestEvent  # noqa: F401
 from app.modules.templates.models import MessageTemplate, TemplateCriteria, TemplateJob  # noqa: F401
-from app.modules.tenancy.models import Tenant, User  # noqa: F401
+from app.modules.tenancy.models import Role, Tenant, User  # noqa: F401
 from app.modules.translation.models import Translation  # noqa: F401

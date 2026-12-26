@@ -19,6 +19,8 @@ module "stack" {
   slack_webhook_url      = var.slack_webhook_url
 
   twilio_account_sid          = var.twilio_account_sid
+  mfa_required                = var.mfa_required
+  identity_api_key            = var.identity_api_key
   twilio_auth_token           = var.twilio_auth_token
   sendgrid_api_key            = var.sendgrid_api_key
   sendgrid_webhook_public_key = var.sendgrid_webhook_public_key

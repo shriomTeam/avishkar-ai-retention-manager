@@ -2,19 +2,20 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { MeCtx, type Me } from "@/components/me";
+import { MeCtx, useRoleLabel, type Me, type Permission } from "@/components/me";
 import { post, useApi } from "@/lib/api";
+import { SessionGuard } from "@/components/session-guard";
 import { LangToggle, T, useT } from "@/lib/i18n";
 
-const NAV: { label?: string; items: { href: string; icon: string; text: string }[] }[] = [
-  { label: T("Daily"), items: [{ href: "/", icon: "ti-sun", text: T("Today") }, { href: "/nurture", icon: "ti-plant-2", text: T("Nurture") }] },
-  { label: T("Conversations"), items: [{ href: "/conversations", icon: "ti-messages", text: T("Messages") }, { href: "/templates", icon: "ti-template", text: T("Message templates") }] },
+const NAV: { label?: string; items: { href: string; icon: string; text: string; needs?: Permission }[] }[] = [
+  { label: T("Daily"), items: [{ needs: "patients.view", href: "/", icon: "ti-sun", text: T("Today") }, { needs: "patients.view", href: "/nurture", icon: "ti-plant-2", text: T("Nurture") }] },
+  { label: T("Conversations"), items: [{ needs: "patients.view", href: "/conversations", icon: "ti-messages", text: T("Messages") }, { needs: "patients.view", href: "/templates", icon: "ti-template", text: T("Message templates") }] },
   {
     label: T("Intelligence"),
     items: [
-      { href: "/at-risk", icon: "ti-activity-heartbeat", text: T("At-risk patients") },
-      { href: "/dormant", icon: "ti-users", text: T("Dormant patients") },
-      { href: "/reports", icon: "ti-chart-bar", text: T("Reports") },
+      { needs: "patients.view", href: "/at-risk", icon: "ti-activity-heartbeat", text: T("At-risk patients") },
+      { needs: "patients.view", href: "/dormant", icon: "ti-users", text: T("Dormant patients") },
+      { needs: "reports.view", href: "/reports", icon: "ti-chart-bar", text: T("Reports") },
     ],
   },
   {
@@ -40,6 +41,11 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("avishkar:me-changed", on);
   }, [reloadMe]);
   const [open, setOpen] = useState(false);
+  const roleLabel = useRoleLabel();
+  const can = (p?: Permission) => !p || !!me?.user.permissions.includes(p);
+  // A role with no access to patients has no Today page: start it in Settings.
+  const lost = !!me && pathname === "/" && !me.user.permissions.includes("patients.view");
+  useEffect(() => { if (lost) router.replace("/settings"); }, [lost, router]);
 
   useEffect(() => setOpen(false), [pathname]);
 
@@ -56,6 +62,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   return (
     <MeCtx.Provider value={me}>
+      <SessionGuard />
       <div className="topbar">
         <button className="topbar__btn" onClick={() => setOpen(true)} aria-label={t("Open menu")}><i className="ti ti-menu-2" /></button>
         <div className="brand"><div className="brand__mark">∞</div><div className="brand__name">avishkar</div></div>
@@ -74,7 +81,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           {NAV.map((g) => (
             <div key={g.label}>
               <div className="nav__label">{g.label ? t(g.label) : null}</div>
-              {g.items.map((n) => (
+              {g.items.filter((n) => can(n.needs)).map((n) => (
                 <Link key={n.href} href={n.href} className={`nav__item${isActive(n.href) ? " nav__item--active" : ""}`}>
                   <i className={`ti ${n.icon}`} /> {t(n.text)}
                 </Link>
@@ -87,7 +94,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
               <div className="workspace__dot">{initials(me.user.name || me.user.email)}</div>
               <div className="workspace__text">
                 <div className="workspace__name">{me.user.name || me.user.email}</div>
-                <div className="workspace__role">{me.user.role === "owner" ? t("Account owner") : t("Staff")} · {t("Sign out")}</div>
+                <div className="workspace__role">{me.user.role === "owner" ? t("Account owner") : roleLabel(me.user.role, me.user.role_name)} · {t("Sign out")}</div>
               </div>
             </button>
           </div>

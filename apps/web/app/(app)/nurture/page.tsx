@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api, post, useApi } from "@/lib/api";
-import { useMe } from "@/components/me";
+import { useCan } from "@/components/me";
 import { useToast } from "@/components/toast";
 import { Crumb, Empty, ErrorState, Loading, Metric, Modal } from "@/components/ui";
 import { ClientFileModal } from "@/components/client-file-upload";
@@ -57,8 +57,9 @@ function useDate() {
 
 export default function NurturePage() {
   const { t, tn } = useT();
-  const me = useMe();
-  const owner = me?.user.role === "owner";
+  const can = useCan();
+  const owner = can("templates.manage");
+  const canImport = can("data.import");
   const [tab, setTab] = useState<"clients" | "services" | "workflow">("clients");
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>("today");
   const { data, error, loading, reload } = useApi<Page>(`/nurture${filter === "all" ? "" : `?stage=${filter}`}`);
@@ -96,11 +97,11 @@ export default function NurturePage() {
           <div className="sub">{t("Keep every client on their treatment cycle with steps you choose. By default: a thank-you after each visit, a reminder before the next session is due, then a follow-up and a call from the front desk. Every morning the app finds who is due a step and prepares a draft for you to approve.")}</div>
         </div>
         <div className="nurture__actions">
-          {owner && <button className="table__btn table__btn--ghost" onClick={() => setImporting(true)}><i className="ti ti-upload" /> {t("Import client file")}</button>}
-          <button className="table__btn" onClick={run} disabled={running || !!empty}
+          {canImport && <button className="table__btn table__btn--ghost" onClick={() => setImporting(true)}><i className="ti ti-upload" /> {t("Import client file")}</button>}
+          {can("messages.send") && <button className="table__btn" onClick={run} disabled={running || !!empty}
             title={t("Checks every client and prepares today's thank-yous, reminders and calls as drafts to approve. This also runs every morning by itself.")}>
             <i className="ti ti-sparkles" /> {running ? t("Checking…") : t("Find who to contact today")}
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -117,7 +118,7 @@ export default function NurturePage() {
           <div>
             <div className="card__title">{t("Start with your client file")}</div>
             <p>{t("Export your appointments from your booking software (Planity, Fresha, Zenoti or a spreadsheet) as Excel or CSV, in French or English. The same upload fills Dormant patients and Nurture, and is also in Settings > Connections.")}</p>
-            {owner ? <button className="table__btn" onClick={() => setImporting(true)}>{t("Import client file")}</button> : <p>{t("Ask the account owner to import it.")}</p>}
+            {canImport ? <button className="table__btn" onClick={() => setImporting(true)}>{t("Import client file")}</button> : <p>{t("Ask the account owner to import it.")}</p>}
           </div>
         </div>
       ) : (
@@ -159,6 +160,7 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
   const { t, tn, mt } = useT();
   const fmt = useDate();
   const toast = useToast();
+  const canSend = useCan()("messages.send");
   const [busy, setBusy] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);  // the card whose draft is open for changes
   const [open, setOpen] = useState<Set<string>>(new Set());  // cards showing their whole draft or script
@@ -247,7 +249,7 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
             {pending && (
               <div className={`note__preview${isCall ? " note__preview--plain" : ""}`}>
                 <span className="note__preview-label">{isCall ? t("Call script") : `${t(pending.name)} · ${pending.channel === "email" ? t("Email") : t("Text message")}`}</span>
-                {!isCall && pending.status === "awaiting_approval" && pending.action_id && (
+                {canSend && !isCall && pending.status === "awaiting_approval" && pending.action_id && (
                   <div className="nurture__channels" role="group" aria-label={t("Send as")}>
                     {(["sms", "email"] as const).map((ch) => {
                       const allowed = ch === "sms" ? r.contact.sms : r.contact.email;
@@ -280,7 +282,7 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
                 {isCall && pending.note && <div className="nurture__callnote">{t("Note: {text}", { text: pending.note })}</div>}
               </div>
             )}
-            <div className="note__buttons">
+            {canSend && <div className="note__buttons">
               {pending && pending.action_id && (isCall
                 ? <button className="note__btn note__btn--primary" disabled={busy === r.id || pending.status !== "awaiting_approval"}
                     onClick={() => setLogging({ row: r, actionId: pending.action_id!, note: pending.note ?? "" })}>{t("Log the call")}</button>
@@ -301,7 +303,7 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
                   {plan.find((s) => s.id === r.prepare_step)?.action === "call" ? t("Prepare the call") : t("Prepare the message")}</button>
               )}
               <PauseButton id={r.id} paused={r.paused} onDone={reload} />
-            </div>
+            </div>}
           </article>
         );
       })}

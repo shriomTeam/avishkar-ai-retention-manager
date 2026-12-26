@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { useMe } from "@/components/me";
+import { useCan, useMe } from "@/components/me";
 import { Crumb } from "@/components/ui";
 import { T, useT } from "@/lib/i18n";
 
@@ -21,6 +21,7 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
   const pathname = usePathname();
   const { t } = useT();
   const me = useMe();
+  const can = useCan();
   const active = SETTINGS_TABS.find((t) => (t.href === "/settings" ? pathname === "/settings" : pathname.startsWith(t.href))) ?? SETTINGS_TABS[0];
 
   // On narrow screens the tabs scroll sideways: keep the open tab in view, and fade the edge that hides more tabs.
@@ -42,12 +43,12 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
       <Crumb items={[t("Workspace"), t("Settings"), t(active.text)]} />
       <h1 className="h1">{t("Settings")}</h1>
       <div className="sub">
-        {me?.user.role === "owner"
+        {me && can("settings.manage")
           ? t("Everything about how {clinic} runs in Avishkar: your clinic, your team, connections and the rules that protect patients.", { clinic: me.tenant.name })
-          : t("Only owners can change settings. You can read everything here.")}
+          : t("Your role cannot change these settings. You can read them here.")}
       </div>
       <nav ref={bar} className={`tabs${more.left ? " tabs--more-left" : ""}${more.right ? " tabs--more-right" : ""}`} aria-label={t("Settings sections")}>
-        {SETTINGS_TABS.map((x) => (
+        {SETTINGS_TABS.filter((x) => x.href !== "/settings/audit" || can("audit.view")).map((x) => (
           <Link key={x.href} href={x.href} className={`tabs__item${x === active ? " tabs__item--active" : ""}`}
             aria-current={x === active ? "page" : undefined}>
             <i className={`ti ${x.icon}`} aria-hidden="true" /> {t(x.text)}

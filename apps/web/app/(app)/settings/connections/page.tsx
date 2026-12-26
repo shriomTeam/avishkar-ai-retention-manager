@@ -4,7 +4,7 @@ import { ago, api, post, useApi } from "@/lib/api";
 import { useToast } from "@/components/toast";
 import { ErrorState, Loading, Modal, SectionHead } from "@/components/ui";
 import { EmailModal, SmsModal } from "@/components/channel-modals";
-import { useMe } from "@/components/me";
+import { useCan, useMe } from "@/components/me";
 import { T, currentLang, locale, tr, useT } from "@/lib/i18n";
 import { serverText } from "@/lib/servertext";
 import { CsvUpload, UPLOAD_HELP } from "@/components/client-file-upload";
@@ -39,7 +39,8 @@ export default function ConnectionsPage() {
   const [csvFor, setCsvFor] = useState<Pms | null>(null);
   const toast = useToast();
   const me = useMe();
-  const isOwner = me?.user.role === "owner";
+  const can = useCan();
+  const isOwner = can("connections.manage");
   const running = data?.pms.some((c) => c.sync?.state === "running") ?? false;
 
   // After "Sync now", and while a sync runs, refresh every 3 seconds so the owner sees when it ends.
@@ -72,7 +73,7 @@ export default function ConnectionsPage() {
                   </div>
                 </div>
                 <button className={`conn__btn${c.connected || !c.supported ? "" : " conn__btn--primary"}`}
-                  onClick={() => c.key === "csv" ? (isOwner ? setCsvFor(c) : toast(t("Only the account owner can import files."))) : c.supported ? setModal(c) : toast(t("{name} is coming soon. Ask us to prioritise it.", { name: c.name }))}>
+                  onClick={() => c.key === "csv" ? (can("data.import") ? setCsvFor(c) : toast(t("Your role cannot import files."))) : c.supported ? setModal(c) : toast(t("{name} is coming soon. Ask us to prioritise it.", { name: c.name }))}>
                   {c.key === "csv" ? t("Upload") : c.connected ? t("Configure") : t("Connect")}
                 </button>
               </div>

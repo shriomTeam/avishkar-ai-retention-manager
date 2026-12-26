@@ -8,9 +8,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.orm import Session
 
+from app.core import permissions as perm
 from app.core.config import get_settings
 from app.core.db import get_db
-from app.core.security import Principal, current_principal, require_owner
+from app.core.security import Principal, current_principal, require
 from app.modules import actions, ai_agent, audit, patients, rules
 from app.modules.outreach import conversations, email_config, numbers, status, unsubscribe
 from app.modules.outreach.providers import ProviderError
@@ -128,7 +129,7 @@ def sms_status(p: Principal = Depends(current_principal), db: Session = Depends(
 
 
 @router.get("/sms/numbers")
-def sms_numbers(p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def sms_numbers(p: Principal = Depends(require(perm.CONNECTIONS_MANAGE)), db: Session = Depends(get_db)):
     """Numbers the clinic may take: free ones meant for clinics."""
     free = []
     for n in _twilio_call(numbers.list_pool_numbers):
@@ -139,13 +140,13 @@ def sms_numbers(p: Principal = Depends(require_owner), db: Session = Depends(get
 
 
 @router.get("/sms/available")
-def sms_available(area_code: str, p: Principal = Depends(require_owner)):
+def sms_available(area_code: str, p: Principal = Depends(require(perm.CONNECTIONS_MANAGE))):
     found = _twilio_call(numbers.search_available, area_code)
     return {"numbers": found, "monthly_price": _twilio_call(numbers.monthly_price)}
 
 
 @router.post("/sms/use")
-def sms_use(body: UseNumber, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def sms_use(body: UseNumber, p: Principal = Depends(require(perm.CONNECTIONS_MANAGE)), db: Session = Depends(get_db)):
     tenant = get_tenant(db, p.tenant_id)
     pool = {n["sid"]: n["number"] for n in _twilio_call(numbers.list_pool_numbers)}
     if body.sid not in pool:
@@ -161,7 +162,7 @@ def sms_use(body: UseNumber, p: Principal = Depends(require_owner), db: Session 
 
 
 @router.post("/sms/buy", status_code=201)
-def sms_buy(body: BuyNumber, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def sms_buy(body: BuyNumber, p: Principal = Depends(require(perm.CONNECTIONS_MANAGE)), db: Session = Depends(get_db)):
     """Buy a new Twilio number. Costs money every month, so two guards: explicit confirmation, and no second number by accident."""
     if not body.confirm_monthly_charge:
         raise HTTPException(400, "Confirm that Twilio will charge a monthly fee for this number")
@@ -184,7 +185,7 @@ class AutoReplyBody(BaseModel):
 
 
 @router.put("/sms/auto-reply")
-def sms_auto_reply(body: AutoReplyBody, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def sms_auto_reply(body: AutoReplyBody, p: Principal = Depends(require(perm.CONNECTIONS_MANAGE)), db: Session = Depends(get_db)):
     """Turn the AI auto-reply on or off for this clinic. Off is the default."""
     if body.enabled and not ai_agent.patient_data_allowed():
         raise HTTPException(409, "Automatic replies are not available: patient messages are never sent to an AI")
@@ -201,7 +202,7 @@ class ReleaseBody(BaseModel):
 
 
 @router.post("/sms/release")
-def sms_release(body: ReleaseBody, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def sms_release(body: ReleaseBody, p: Principal = Depends(require(perm.CONNECTIONS_MANAGE)), db: Session = Depends(get_db)):
     """Give the clinic's number back to Twilio. It cannot be undone, so it needs an explicit confirmation."""
     if not body.confirm_release:
         raise HTTPException(400, "Confirm that the number will be given back to Twilio and cannot be recovered")
@@ -221,7 +222,7 @@ class TestSms(BaseModel):
 
 
 @router.post("/sms/test")
-def sms_test(body: TestSms, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def sms_test(body: TestSms, p: Principal = Depends(require(perm.CONNECTIONS_MANAGE)), db: Session = Depends(get_db)):
     """Send one sample text to a phone number the owner types (or the saved one). The number is then saved as the default."""
     tenant = get_tenant(db, p.tenant_id)
     if not tenant.sms_from_number:
@@ -268,7 +269,7 @@ def email_status(p: Principal = Depends(current_principal), db: Session = Depend
 
 
 @router.put("/email")
-def email_save(body: EmailBody, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def email_save(body: EmailBody, p: Principal = Depends(require(perm.CONNECTIONS_MANAGE)), db: Session = Depends(get_db)):
     tenant = get_tenant(db, p.tenant_id)
     check = email_config.check_from_address(body.from_email)
     if check["ok"] is False:
@@ -284,7 +285,7 @@ def email_save(body: EmailBody, p: Principal = Depends(require_owner), db: Sessi
 
 
 @router.post("/email/test")
-def email_test(p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def email_test(p: Principal = Depends(require(perm.CONNECTIONS_MANAGE)), db: Session = Depends(get_db)):
     """Send one sample email to the signed-in owner (only to their own address)."""
     tenant = get_tenant(db, p.tenant_id)
     try:
@@ -309,7 +310,7 @@ def _patient(db: Session, p: Principal, patient_id: uuid.UUID):
 
 
 @router.post("/patients/{patient_id}/suppression")
-def suppress_patient(patient_id: uuid.UUID, body: SuppressBody, p: Principal = Depends(current_principal),
+def suppress_patient(patient_id: uuid.UUID, body: SuppressBody, p: Principal = Depends(require(perm.DNC_SET)),
                      db: Session = Depends(get_db)):
     """Do not contact this patient. Works at once: open cards are taken back and approved messages are not sent."""
     patient = _patient(db, p, patient_id)
@@ -321,7 +322,7 @@ def suppress_patient(patient_id: uuid.UUID, body: SuppressBody, p: Principal = D
 
 
 @router.delete("/patients/{patient_id}/suppression")
-def lift_suppression(patient_id: uuid.UUID, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def lift_suppression(patient_id: uuid.UUID, p: Principal = Depends(require(perm.DNC_LIFT)), db: Session = Depends(get_db)):
     """The clinic may contact this patient again. A mark for erasure stays."""
     patient = _patient(db, p, patient_id)
     if patients.lift_suppression(db, patient):

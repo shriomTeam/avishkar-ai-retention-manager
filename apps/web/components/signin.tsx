@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { post, useApi } from "@/lib/api";
 import { LangToggle, tr, useT } from "@/lib/i18n";
 
+type Mfa = { step: "enroll" | "code"; ticket: string; qr?: string; secret?: string };
 type Cfg = { mode: "dev" | "google"; google_client_id: string };
 type Gsi = { accounts: { id: {
   initialize: (o: { client_id: string; callback: (r: { credential: string }) => void }) => void;
@@ -25,6 +26,8 @@ export function SignIn({ title, sub, prefix, redirectTo, devEmail }: {
   const [busy, setBusy] = useState(false);
   const btn = useRef<HTMLDivElement>(null);
   const [gsiReady, setGsiReady] = useState(false);
+  const [mfa, setMfa] = useState<Mfa | null>(null);
+  const [code, setCode] = useState("");
 
   useEffect(() => {
     if (cfg?.mode !== "google" || !gsiReady || !cfg.google_client_id || !btn.current) return;
@@ -33,8 +36,10 @@ export function SignIn({ title, sub, prefix, redirectTo, devEmail }: {
       callback: async (resp) => {
         try {
           setBusy(true);
-          await post(`${prefix}/auth/google`, { credential: resp.credential });
-          router.push(redirectTo);
+          setError(null);
+          const res = await post<{ mfa?: Mfa }>(`${prefix}/auth/google`, { credential: resp.credential });
+          if (res.mfa) { setMfa(res.mfa); setBusy(false); }
+          else router.push(redirectTo);
         } catch (e) {
           setError(e instanceof Error ? e.message : tr("Sign in failed"));
           setBusy(false);
@@ -43,6 +48,18 @@ export function SignIn({ title, sub, prefix, redirectTo, devEmail }: {
     });
     window.google!.accounts.id.renderButton(btn.current, { theme: "outline", size: "large", text: "signin_with", width: 300 });
   }, [cfg, gsiReady, router, prefix, redirectTo]);
+
+  const sendCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true); setError(null);
+    try {
+      await post(`${prefix}/auth/mfa`, { ticket: mfa!.ticket, code });
+      router.push(redirectTo);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Sign in failed"));
+      setCode(""); setBusy(false);
+    }
+  };
 
   const devLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -65,7 +82,25 @@ export function SignIn({ title, sub, prefix, redirectTo, devEmail }: {
         <h1 className="h1" style={{ fontSize: 20 }}>{t(title)}</h1>
         <p className="login__tag">{t(sub)}</p>
         {cfgError && <div className="form-error">{cfgError}</div>}
-        {cfg?.mode === "google" && <div ref={btn} style={{ display: "flex", justifyContent: "center", minHeight: 44 }} />}
+        {cfg?.mode === "google" && <div ref={btn} style={{ display: mfa ? "none" : "flex", justifyContent: "center", minHeight: 44 }} />}
+        {mfa && (
+          <form onSubmit={sendCode}>
+            {mfa.step === "enroll" && (
+              <>
+                <p>{t("Scan this with an authenticator app, then type the 6-digit code.")}</p>
+                {/* eslint-disable-next-line @next/next/no-img-element -- a data URI made by our server */}
+                <img src={mfa.qr} alt={t("QR code for your authenticator app")} style={{ display: "block", margin: "0 auto" }} />
+                <p style={{ wordBreak: "break-all", fontSize: 13 }}>{t("Or type this key:")} <code>{mfa.secret}</code></p>
+              </>
+            )}
+            <label className="field" style={{ textAlign: "left" }}>
+              {t("Code from your authenticator app")}
+              <input className="input" value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" minLength={6} maxLength={10} required autoFocus />
+            </label>
+            <button className="cta-btn" style={{ marginTop: 16, width: "100%" }} disabled={busy}>{t("Sign in")}</button>
+            <button type="button" className="conn__btn" style={{ marginTop: 8 }} onClick={() => { setMfa(null); setCode(""); setError(null); }}>{t("Start again")}</button>
+          </form>
+        )}
         {cfg?.mode === "dev" && (
           <form onSubmit={devLogin}>
             <label className="field" style={{ textAlign: "left" }}>

@@ -2,8 +2,9 @@ from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
+from app.core import permissions as perm
 from app.core.db import get_db
-from app.core.security import Principal, current_principal
+from app.core.security import Principal, require
 from app.modules.audit import service
 from app.modules.tenancy import get_tenant
 
@@ -14,7 +15,7 @@ router = APIRouter(prefix="/audit", tags=["audit"])
 def list_events(
     group: str | None = None,
     days: int = Query(7, ge=1, le=365),
-    p: Principal = Depends(current_principal),
+    p: Principal = Depends(require(perm.AUDIT_VIEW)),
     db: Session = Depends(get_db),
 ):
     return [
@@ -26,7 +27,7 @@ def list_events(
 
 @router.get("/export.csv")
 def export_csv(group: str | None = None, days: int = Query(30, ge=1, le=365),
-               p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+               p: Principal = Depends(require(perm.AUDIT_EXPORT)), db: Session = Depends(get_db)):
     events = service.query(db, p.tenant_id, group, days, limit=10000)
     return Response(service.to_csv(events), media_type="text/csv",
                     headers={"Content-Disposition": 'attachment; filename="audit-log.csv"'})
@@ -34,7 +35,7 @@ def export_csv(group: str | None = None, days: int = Query(30, ge=1, le=365),
 
 @router.get("/export.pdf")
 def export_pdf(group: str | None = None, days: int = Query(30, ge=1, le=365),
-               p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+               p: Principal = Depends(require(perm.AUDIT_EXPORT)), db: Session = Depends(get_db)):
     events = service.query(db, p.tenant_id, group, days, limit=2000)
     title = f"Audit report - {get_tenant(db, p.tenant_id).name} - last {days} days"
     return Response(service.to_pdf(events, title), media_type="application/pdf",

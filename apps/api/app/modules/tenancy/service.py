@@ -3,12 +3,17 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core import permissions as perm
 from app.core.config import get_settings
-from app.modules.tenancy.models import Tenant, User
+from app.modules.tenancy.models import Role, Tenant, User
 
 
 def get_user_by_email(db: Session, email: str) -> User | None:
     return db.scalar(select(User).where(User.email == email.lower()))
+
+
+def get_user(db: Session, user_id: uuid.UUID) -> User | None:
+    return db.get(User, user_id)
 
 
 def get_tenant(db: Session, tenant_id: uuid.UUID) -> Tenant:
@@ -30,16 +35,87 @@ def list_users(db: Session, tenant_id: uuid.UUID) -> list[User]:
     return list(db.scalars(select(User).where(User.tenant_id == tenant_id).order_by(User.created_at)))
 
 
-def add_user(db: Session, tenant_id: uuid.UUID, email: str, name: str, role: str) -> User:
-    if role not in ("owner", "staff"):
-        raise ValueError("role must be owner or staff")
+BUILT_IN_ROLES = ("owner", "staff")
+RESERVED_ROLE_NAMES = ("owner", "account owner", "staff", "front desk", "support")
+MAX_ROLES = 20
+
+
+def _role_fields(db: Session, tenant_id: uuid.UUID, role: str, role_id: uuid.UUID | None) -> dict:
+    """What to store for a user. A custom role must belong to the same clinic."""
+    if role in BUILT_IN_ROLES:
+        return {"role": role, "custom_role_id": None}
+    if role != "custom" or role_id is None:
+        raise ValueError("Choose a role")
+    custom = db.get(Role, role_id)
+    if custom is None or custom.tenant_id != tenant_id:
+        raise ValueError("Role not found")
+    return {"role": "custom", "custom_role_id": custom.id}
+
+
+def add_user(db: Session, tenant_id: uuid.UUID, email: str, name: str, role: str,
+             role_id: uuid.UUID | None = None) -> User:
+    fields = _role_fields(db, tenant_id, role, role_id)
     email = email.lower().strip()
     if get_user_by_email(db, email):
         raise ValueError("user already exists")
-    u = User(tenant_id=tenant_id, email=email, name=name, role=role)
+    u = User(tenant_id=tenant_id, email=email, name=name, **fields)
     db.add(u)
     db.flush()
     return u
+
+
+def list_roles(db: Session, tenant_id: uuid.UUID) -> list[Role]:
+    return list(db.scalars(select(Role).where(Role.tenant_id == tenant_id).order_by(Role.name)))
+
+
+def _role_values(db: Session, tenant_id: uuid.UUID, name: str, permissions: list[str], own_id=None) -> tuple[str, list]:
+    name = " ".join(name.split())
+    if not 1 <= len(name) <= 60:
+        raise TeamError("A role name must be 1 to 60 characters")
+    if name.lower() in RESERVED_ROLE_NAMES:
+        raise TeamError("This role name is already used")
+    if any(r.id != own_id and r.name.lower() == name.lower() for r in list_roles(db, tenant_id)):
+        raise TeamError("This role name is already used")
+    try:
+        chosen = perm.expand(permissions)
+    except ValueError as exc:
+        raise TeamError(str(exc)) from None
+    if not chosen:
+        raise TeamError("Choose at least one permission")
+    return name, chosen
+
+
+def get_role(db: Session, tenant_id: uuid.UUID, role_id: uuid.UUID) -> Role:
+    r = db.get(Role, role_id)
+    if r is None or r.tenant_id != tenant_id:
+        raise LookupError("role not found")
+    return r
+
+
+def create_role(db: Session, tenant_id: uuid.UUID, name: str, permissions: list[str]) -> Role:
+    if len(list_roles(db, tenant_id)) >= MAX_ROLES:
+        raise TeamError("A clinic can have at most 20 roles of its own")
+    name, chosen = _role_values(db, tenant_id, name, permissions)
+    r = Role(tenant_id=tenant_id, name=name, permissions=chosen)
+    db.add(r)
+    db.flush()
+    return r
+
+
+def update_role(db: Session, tenant_id: uuid.UUID, role_id: uuid.UUID, name: str, permissions: list[str]) -> Role:
+    r = get_role(db, tenant_id, role_id)
+    r.name, r.permissions = _role_values(db, tenant_id, name, permissions, own_id=r.id)
+    db.flush()
+    return r
+
+
+def delete_role(db: Session, tenant_id: uuid.UUID, role_id: uuid.UUID) -> Role:
+    r = get_role(db, tenant_id, role_id)
+    if any(u.custom_role_id == r.id for u in list_users(db, tenant_id)):
+        raise TeamError("People still have this role. Give them another role first")
+    db.delete(r)
+    db.flush()
+    return r
 
 
 def create_tenant_with_owner(db: Session, name: str, location: str, owner_email: str, owner_name: str) -> Tenant:
@@ -65,15 +141,19 @@ def _owner_count(db: Session, tenant_id: uuid.UUID) -> int:
     return len([u for u in list_users(db, tenant_id) if u.role == "owner"])
 
 
-def change_role(db: Session, tenant_id: uuid.UUID, user_id: uuid.UUID, role: str) -> User:
-    if role not in ("owner", "staff"):
-        raise TeamError("Role must be owner or staff")
+def change_role(db: Session, tenant_id: uuid.UUID, user_id: uuid.UUID, role: str,
+                role_id: uuid.UUID | None = None) -> User:
+    try:
+        fields = _role_fields(db, tenant_id, role, role_id)
+    except ValueError as exc:
+        raise TeamError(str(exc)) from None
     u = db.get(User, user_id)
     if u is None or u.tenant_id != tenant_id:
         raise LookupError("user not found")
     if u.role == "owner" and role != "owner" and _owner_count(db, tenant_id) <= 1:
         raise TeamError("A clinic needs at least one owner")
-    u.role = role
+    u.role, u.custom_role_id = fields["role"], fields["custom_role_id"]
+    db.flush()
     return u
 
 

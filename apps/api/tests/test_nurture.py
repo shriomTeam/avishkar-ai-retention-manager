@@ -276,7 +276,7 @@ def _client(db, tenant):
     from fastapi.testclient import TestClient
 
     from app.core.db import get_db
-    from app.core.security import Principal, current_principal, require_owner
+    from app.core.security import Principal, current_principal
     from app.main import create_app
     from app.modules.tenancy import list_users
 
@@ -285,7 +285,6 @@ def _client(db, tenant):
     app = create_app()
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[current_principal] = lambda: principal
-    app.dependency_overrides[require_owner] = lambda: principal
     return TestClient(app)
 
 
@@ -516,7 +515,7 @@ def test_cycle_steps_are_approved_on_nurture_and_never_shown_in_today(db, paris)
     from fastapi.testclient import TestClient
 
     from app.core.db import get_db
-    from app.core.security import Principal, current_principal, require_owner
+    from app.core.security import Principal, current_principal
     from app.main import create_app
     from app.modules.tenancy import list_users
 
@@ -531,7 +530,6 @@ def test_cycle_steps_are_approved_on_nurture_and_never_shown_in_today(db, paris)
     app = create_app()
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[current_principal] = lambda: principal
-    app.dependency_overrides[require_owner] = lambda: principal
     body = TestClient(app).get("/api/today").json()
     assert [c for c in body["cards"] if c["kind"] in actions.NURTURE_KINDS] == []
     assert body["counts"]["today"] == len([c for c in body["cards"]])

@@ -3,21 +3,31 @@
 Separate sign-in and cookie from the clinic app. Access is a fixed list of Google emails (PLATFORM_ADMIN_EMAILS).
 """
 
+import logging
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from google.auth.transport import requests as g_requests
 from google.oauth2 import id_token
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core import mfa, sessions
 from app.core.config import get_settings
 from app.core.db import get_db
-from app.core.security import ADMIN_COOKIE_NAME, admin_emails, create_admin_token, current_admin
+from app.core.security import (
+    ADMIN_COOKIE_NAME,
+    admin_emails,
+    create_admin_token,
+    current_admin,
+    current_admin_session,
+    end_session,
+)
 from app.modules import audit, connectors, patients, tenancy
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+log = logging.getLogger(__name__)
 
 
 class GoogleLogin(BaseModel):
@@ -26,6 +36,11 @@ class GoogleLogin(BaseModel):
 
 class DevLogin(BaseModel):
     email: str
+
+
+class MfaCode(BaseModel):
+    ticket: str = Field(max_length=8000)
+    code: str = Field(min_length=6, max_length=10)
 
 
 class ClinicIn(BaseModel):
@@ -53,14 +68,15 @@ class UserIn(BaseModel):
     role: str = "owner"
 
 
-def _sign_in(response: Response, email: str) -> None:
+def _sign_in(db: Session, response: Response, email: str) -> None:
     s = get_settings()
-    response.set_cookie(ADMIN_COOKIE_NAME, create_admin_token(email), httponly=True, secure=s.cookie_secure,
+    log.info("platform admin signed in")  # no email in logs
+    response.set_cookie(ADMIN_COOKIE_NAME, create_admin_token(db, email), httponly=True, secure=s.cookie_secure,
                         samesite="lax", max_age=s.admin_session_hours * 3600, path="/")
 
 
 @router.post("/auth/google")
-def login_google(body: GoogleLogin, response: Response):
+def login_google(body: GoogleLogin, response: Response, db: Session = Depends(get_db)):
     s = get_settings()
     if s.auth_mode != "google" or not s.google_client_id:
         raise HTTPException(400, "Google login is not configured")
@@ -70,25 +86,44 @@ def login_google(body: GoogleLogin, response: Response):
         raise HTTPException(401, "Google token is not valid") from None
     email = str(claims.get("email", "")).lower()
     if not claims.get("email_verified") or email not in admin_emails():
+        log.warning("platform admin sign-in rejected")
         raise HTTPException(403, "This email is not a platform admin")
-    _sign_in(response, email)
+    if s.mfa_required:
+        return {"mfa": mfa.begin(body.credential, email, "admin")}
+    _sign_in(db, response, email)
+    return {"ok": True}
+
+
+@router.post("/auth/mfa")
+def login_mfa(body: MfaCode, response: Response, db: Session = Depends(get_db)):
+    email = mfa.finish(body.ticket, body.code, "admin")
+    if email not in admin_emails():
+        raise HTTPException(403, "This email is not a platform admin")
+    _sign_in(db, response, email)
     return {"ok": True}
 
 
 @router.post("/auth/dev-login")
-def login_dev(body: DevLogin, response: Response):
+def login_dev(body: DevLogin, response: Response, db: Session = Depends(get_db)):
     """Local development only."""
     if get_settings().auth_mode != "dev":
         raise HTTPException(404)
     if body.email.strip().lower() not in admin_emails():
         raise HTTPException(403, "This email is not a platform admin")
-    _sign_in(response, body.email.strip().lower())
+    _sign_in(db, response, body.email.strip().lower())
     return {"ok": True}
 
 
 @router.post("/auth/logout")
-def logout(response: Response):
+def logout(request: Request, response: Response, db: Session = Depends(get_db)):
+    end_session(db, request.cookies.get(ADMIN_COOKIE_NAME))
     response.delete_cookie(ADMIN_COOKIE_NAME, path="/")
+    return {"ok": True}
+
+
+@router.post("/auth/activity")
+def activity(session: sessions.LoginSession = Depends(current_admin_session), db: Session = Depends(get_db)):
+    sessions.touch(db, session.id)
     return {"ok": True}
 
 
