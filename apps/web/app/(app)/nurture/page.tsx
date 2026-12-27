@@ -215,7 +215,7 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
           <article key={r.id} className={`note nurture__note${STAGE_NOTE[r.stage] ?? ""}`}>
             <div className="note__top">
               <div className="note__identity">
-                <div className="note__name">{r.name}</div>
+                <div className="note__name"><Link href={`/patients/${r.patient_id}`} className="name-link">{r.name}</Link></div>
                 <div className="note__context nurture__contact">
                   <i className={`ti ti-message${r.contact.sms ? "" : "-off"}`} title={r.contact.sms ? t("Can receive texts") : t("No text consent or number")} />
                   <i className={`ti ti-mail${r.contact.email ? "" : "-off"}`} title={r.contact.email ? t("Can receive emails") : t("No email consent or address")} />

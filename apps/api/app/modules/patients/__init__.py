@@ -12,6 +12,7 @@ from app.modules.patients.models import (
     Suppression,
 )
 from app.modules.patients.service import (
+    BOOKING_CHANNELS,
     Features,
     apply_assessment,
     count_opted_in_sms,
@@ -32,6 +33,7 @@ from app.modules.patients.service import (
     mark_email_opted_out,
     mark_sms_opted_in,
     mark_sms_opted_out,
+    normalize_booking_channel,
     normalize_gender,
     normalize_phone,
     normalize_us_phone,
@@ -41,6 +43,7 @@ from app.modules.patients.service import (
     save_snapshot,
     segment_counts,
     services_sold,
+    set_booking_channel,
     snapshot_before,
     suppress,
     suppressed_patients,
@@ -56,6 +59,7 @@ from app.modules.patients.service import (
 )
 
 __all__ = [
+    "BOOKING_CHANNELS", "normalize_booking_channel", "set_booking_channel",
     "genders_known", "normalize_gender", "practitioners", "services_sold", "visit_facts",
     "Appointment", "Patient", "PatientPackage", "RiskSnapshot", "Features", "apply_assessment", "grant_consent", "known_external_ids",
     "count_opted_in_sms", "find_patient_by_email", "find_patient_by_external", "find_patient_by_phone", "get_patient", "get_patients",

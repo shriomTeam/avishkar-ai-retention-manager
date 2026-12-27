@@ -27,7 +27,7 @@ from app.modules.connectors.base import (
     SaleLineDTO,
 )
 from app.modules.connectors.xlsx_ingest import best_sheet
-from app.modules.patients import normalize_gender, normalize_phone
+from app.modules.patients import normalize_booking_channel, normalize_gender, normalize_phone
 
 MAX_ROWS = 50_000
 _NORM = re.compile(r"[^a-z0-9]")
@@ -131,6 +131,9 @@ GENERIC_COLUMNS: dict[str, tuple[str, ...]] = {
     "booked_at": ("bookedon", "bookingdate", "createdon", "creationdate", "createdat",
                   "datedeprisederdv", "datedereservation", "datedecreation", "creele", "datedeprise"),
     "booked_time": ("heuredeprisederdv", "heuredereservation", "heuredecreation"),
+    "booking_channel": ("bookingchannel", "bookingsource", "bookedvia", "canaldereservation", "canalreservation",
+                        "originedurdv", "originedelareservation", "sourcedereservation", "reservevia",
+                        "moyendereservation", "canal"),
     "attended": ("venu", "venue", "present", "presente", "honore", "honoree", "attended", "showedup"),
     "status": ("status", "appointmentstatus", "statut", "etat", "statutrdv", "statutdurdv"),
     "price": ("price", "amount", "serviceprice", "total", "prixprestation", "prix", "tarif", "montant", "prixttc",
@@ -467,6 +470,7 @@ class GenericCsvIngestor:
                 and norm(self.col(row, "attended")) not in ATTENDED_YES | ATTENDED_NO,
                 price=self.parse_money(self.col(row, "price")),
                 invoice_external_id=self.col(row, "invoice_id") or None,
+                booking_channel=normalize_booking_channel(self.col(row, "booking_channel")),
                 guest=self.guest_from_row(row, guest),  # lets one file create the clients it mentions
             ))
 

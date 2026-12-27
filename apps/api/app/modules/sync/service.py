@@ -98,6 +98,7 @@ def sync_connection(db: Session, conn: Connection, now: datetime | None = None) 
                  "sales": s["sales"], "staff": s["staff"], "services": s["services"], "inventory": s["inventory"]}
         if warnings:
             stats["warnings"] = warnings
+        norm.record_history()
         patients.recompute_stats(db, conn.tenant_id, now)
         mark_synced(conn, stats=stats)
         audit.record(db, conn.tenant_id, "sync", f"{conn.provider} sync finished: {stats['guests']} patients, "
@@ -157,6 +158,7 @@ def _apply_stored(db: Session, conn: Connection, row: IngestEvent, receiver=None
             else:
                 norm = Normalizer(db, conn.tenant_id, conn.provider)
                 norm.apply(events)
+                norm.record_history()
                 patients.recompute_stats(db, conn.tenant_id, patient_ids=norm.touched)
                 row.stats, row.status, row.error = dict(norm.stats), "processed", None
     except Exception as exc:  # noqa: BLE001 - keep the event for replay
@@ -215,6 +217,7 @@ def ingest_csv(db: Session, tenant_id: uuid.UUID, provider: str, entity: str, da
                    if p.external_id not in known}
         if fields and patients.grant_consent(db, tenant_id, new_ids, fields):
             stats["consent_confirmed"] = len(new_ids)
+    norm.record_history()  # after the consent step, so a change it makes is included
     digest = hashlib.sha256(data).hexdigest()
     db.add(IngestEvent(tenant_id=tenant_id, connection_id=connection_id, provider=provider, pipe="csv",
                        dedupe_key=f"csv:{tenant_id}:{entity}:{digest}:{uuid.uuid4().hex[:8]}",

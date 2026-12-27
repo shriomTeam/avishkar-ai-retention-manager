@@ -99,7 +99,7 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
       <div className="conv__head">
         <button className="table__btn table__btn--ghost conv__back" onClick={onBack}><i className="ti ti-arrow-left" /> {t("Back")}</button>
         <div>
-          <div className="conv__title">{patient.name}</div>
+          <div className="conv__title"><Link href={`/patients/${patient.id}`} className="name-link">{patient.name}</Link></div>
           <div className="conv__meta">
             <ChannelIcon channel={viaEmail ? "email" : "sms"} />{" "}
             {viaEmail ? (patient.email ?? t("No email")) : (patient.phone ?? t("No phone"))}

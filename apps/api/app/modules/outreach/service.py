@@ -256,8 +256,11 @@ def record_inbound_sms(db: Session, to_number: str, from_number: str, body: str,
                   provider="twilio", provider_message_id=provider_message_id, status="received")
     db.add(msg)
     db.flush()
+    audit.history(db, tenant.id, patient.id, "reply", key=f"reply:{msg.id}", meta={"message_id": str(msg.id)})
 
     command = ai_agent.keyword_intent(body)
+    if command:
+        msg.sentiment = "neutral"  # STOP, START and HELP are commands, not opinions
     if command == "opt_out":
         patients.mark_sms_opted_out(db, patient.id)
         msg.status = "processed"
@@ -293,8 +296,12 @@ def _send_help(db: Session, tenant: Tenant, patient) -> None:
         log.warning("help reply failed: %s", exc)
         emit("send_failed", tenant_id=tenant.id, channel="sms", error=exc)
         pid, status, name = None, "failed", "twilio"
-    db.add(Message(tenant_id=tenant.id, patient_id=patient.id, channel="sms", direction="out", body=text, provider=name,
-                   provider_message_id=pid, status=status))
+    msg = Message(tenant_id=tenant.id, patient_id=patient.id, channel="sms", direction="out", body=text, provider=name,
+                  provider_message_id=pid, status=status)
+    db.add(msg)
+    db.flush()
+    if status == "sent":
+        audit.history(db, tenant.id, patient.id, "help_text_sent", meta={"message_id": str(msg.id)})
     audit.record(db, tenant.id, "reply_received", f"{patient.full_name} - asked for help, help text sent", status="replied",
                  actor_type="system", patient_id=patient.id)
 
@@ -401,6 +408,7 @@ def process_inbound(db: Session, message_id: uuid.UUID, again: bool = False) -> 
 
     analysis = ai_agent.classify_reply(body)
     if not again:
+        msg.sentiment = analysis.sentiment
         actions.mark_replied(db, tenant.id, patient.id)
         audit.record(db, tenant.id, "reply_received", f"{patient.full_name} - reply received ({analysis.intent.replace('_', ' ')})",
                      status="replied", actor_type="patient", patient_id=patient.id, meta={"sentiment": analysis.sentiment})
@@ -471,11 +479,34 @@ def update_delivery(db: Session, provider_message_id: str, status: str, error: s
     if rank.get(status, 0) <= rank.get(msg.status, 0) and status != "failed":
         return True
     msg.status, msg.error, msg.updated_at = status, (error or None), datetime.now(timezone.utc)
+    if status == "delivered":
+        audit.history(db, msg.tenant_id, msg.patient_id, "delivered", key=f"delivered:{msg.id}",
+                      action_id=msg.action_id, meta={"message_id": str(msg.id)})
     if status == "failed":
         emit("delivery_failed", tenant_id=msg.tenant_id, ref=msg.id, channel=msg.channel, error=error)
         audit.record(db, msg.tenant_id, "delivery_failed", "Message could not be delivered", status="escalated",
                      patient_id=msg.patient_id, action_id=msg.action_id, meta={"error": (error or "")[:100]})
     return True
+
+
+SENTIMENTS = ("positive", "neutral", "negative")
+
+
+def set_sentiment(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, message_id: uuid.UUID, sentiment: str,
+                  user_email: str) -> None:
+    """Staff correct how a reply was read."""
+    if sentiment not in SENTIMENTS:
+        raise ValueError("Unknown sentiment")
+    msg = db.get(Message, message_id)
+    if msg is None or msg.tenant_id != tenant_id or msg.patient_id != patient_id or msg.direction != "in":
+        raise LookupError("reply not found")
+    if msg.sentiment == sentiment:
+        return
+    audit.record(db, tenant_id, "sentiment_corrected", f"Reply marked as {sentiment}", actor_type="user",
+                 actor_id=user_email, patient_id=patient_id,
+                 meta={"message_id": str(msg.id), "from": msg.sentiment, "to": sentiment})
+    msg.sentiment = sentiment
+    db.flush()
 
 
 def record_email_unsubscribe(db: Session, provider_message_id: str) -> None:

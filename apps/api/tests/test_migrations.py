@@ -57,3 +57,33 @@ def test_audit_log_is_append_only(migrated_url):
     for stmt in ("update retention.audit_events set summary='changed'", "delete from retention.audit_events"):
         with pytest.raises(DBAPIError), eng.begin() as c:
             c.execute(text(stmt))
+
+
+def test_timeline_is_filled_from_existing_rows(migrated_url):
+    from sqlalchemy import text
+
+    cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+    eng = create_engine(migrated_url)
+    command.downgrade(cfg, "a1b2c3d4e5f7")
+    with eng.begin() as c:
+        run = lambda sql, **p: c.execute(text(sql), p)  # noqa: E731
+        t = run("insert into retention.tenants (id,name,location,timezone,settings,created_at) "
+                "values (gen_random_uuid(),'old','','UTC','{}',now()) returning id").scalar()
+        p = run("insert into retention.patients (id,tenant_id,source,external_id,first_name,last_name,sms_opt_in,"
+                "email_opt_in,sms_opted_out_at,visit_count,ltv,segment,risk_score,signals,created_at) values "
+                "(gen_random_uuid(),:t,'x','1','A','B',false,false,now(),0,0,'new',0,'[]',now()) returning id", t=t).scalar()
+        for ext, status in (("1", "closed"), ("2", "cancelled"), ("3", "booked")):
+            run("insert into retention.appointments (id,tenant_id,patient_id,source,external_id,service_name,start_at,"
+                "status) values (gen_random_uuid(),:t,:p,'x',:e,'s',now(),:s)", t=t, p=p, e=ext, s=status)
+        run("insert into retention.messages (id,tenant_id,patient_id,channel,direction,body,provider,status,created_at) "
+            "values (gen_random_uuid(),:t,:p,'sms','in','hi','x','processed',now() - interval '1 minute')", t=t, p=p)
+        run("insert into retention.audit_events (tenant_id,ts,actor_type,event_type,status,summary,patient_id,meta) "
+            "values (:t,now(),'patient','reply_received','replied','s',:p,'{\"sentiment\": \"positive\"}')", t=t, p=p)
+    command.upgrade(cfg, "head")
+    with eng.connect() as c:
+        kinds = sorted(c.execute(text("select event_type from retention.audit_events where patient_id = :p "
+                                      "and event_type <> 'reply_received'"), {"p": p}).scalars())
+        sentiment = c.execute(text("select sentiment from retention.messages where patient_id = :p"), {"p": p}).scalar()
+    assert kinds == ["booked", "booking_cancelled", "opt_out", "reply", "visit"]
+    assert sentiment == "positive"

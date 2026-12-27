@@ -426,7 +426,7 @@ def _skip(db: Session, a: Action, user_email: str, reason: str | None) -> None:
     a.skip_reason = reason
     why = f" ({reason.replace('_', ' ')})" if reason else ""
     audit.record(db, a.tenant_id, "skip", f"{_name(db, a)} - action skipped{why}", actor_type="user", actor_id=user_email,
-                 patient_id=a.patient_id, action_id=a.id)
+                 patient_id=a.patient_id, action_id=a.id, meta={"reason": reason})
 
 
 def restore(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email: str) -> None:
@@ -460,13 +460,15 @@ def mark_called(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_em
     if a.kind == "nurture_call" and outcome == "no_answer":  # the call card stays open to try again
         a.attempts, a.attempted_at, a.call_outcome = (a.attempts or 0) + 1, now, outcome
         audit.record(db, tenant_id, "call_attempt", f"{_name(db, a)} - called, no answer (try {a.attempts})",
-                     status="done", actor_type="user", actor_id=user_email, patient_id=a.patient_id, action_id=a.id)
+                     status="done", actor_type="user", actor_id=user_email, patient_id=a.patient_id, action_id=a.id,
+                     meta={"outcome": outcome})
         return a
     if a.kind == "outreach":
         if outcome == "no_answer":  # no one was reached: the patient stays on Today and the card shows the attempt
             a.attempts, a.attempted_at, a.call_outcome = (a.attempts or 0) + 1, now, outcome
             audit.record(db, tenant_id, "call_attempt", f"{_name(db, a)} - called, no answer (try {a.attempts})",
-                         status="done", actor_type="user", actor_id=user_email, patient_id=a.patient_id, action_id=a.id)
+                         status="done", actor_type="user", actor_id=user_email, patient_id=a.patient_id, action_id=a.id,
+                         meta={"outcome": outcome})
             return a
         if outcome in ("wrong_number", "not_interested"):  # leaves Today and does not come back by itself
             a.call_outcome = outcome
@@ -480,7 +482,8 @@ def mark_called(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_em
         a.booked_at = now
     what = "flagged for the next visit" if a.channel == "in_person" else f"call completed ({outcome.replace('_', ' ')})"
     audit.record(db, tenant_id, "call_done", f"{_name(db, a)} - {what}",
-                 status="sent", actor_type="user", actor_id=user_email, patient_id=a.patient_id, action_id=a.id)
+                 status="sent", actor_type="user", actor_id=user_email, patient_id=a.patient_id, action_id=a.id,
+                 meta={"outcome": outcome})
     return a
 
 

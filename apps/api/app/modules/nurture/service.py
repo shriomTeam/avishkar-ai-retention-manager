@@ -282,7 +282,8 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
             service_category=get(row, "category")[:200] or None,
             start_at=start, booked_at=importer.to_utc(bd, bt, tz) if bd else None,
             status=importer.visit_status(get(row, "status"), start, now), status_inferred=not get(row, "status"),
-            price=importer.parse_money(get(row, "price")), invoice_external_id=None))
+            price=importer.parse_money(get(row, "price")), invoice_external_id=None,
+            booking_channel=patients.normalize_booking_channel(get(row, "booking_channel"))))
         skey = importer.norm(service)[:200]
         s = services.setdefault(skey, {"name": service[:300], "category": get(row, "category")[:300] or None, "visits": 0})
         s["visits"] += 1
@@ -303,6 +304,7 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
             no_column=frozenset(k for k, v in said.items() if v is None and existing))))
     for v in visits:
         norm.apply_one(CanonicalEvent.upsert(v))
+    norm.record_history()
     patients.recompute_stats(db, tenant.id, now=now, patient_ids=norm.touched)
 
     new_services = learn_services(db, tenant, services)

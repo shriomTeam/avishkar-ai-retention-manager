@@ -11,6 +11,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.db import Base
+from app.modules import audit
 from app.modules.patients.models import (
     Appointment,
     CatalogService,
@@ -79,6 +80,35 @@ def normalize_gender(raw: str | None) -> str | None:
     """"Femme" -> "f", "Mr" -> "m". None for anything else: it is never guessed."""
     text = unicodedata.normalize("NFKD", raw or "").encode("ascii", "ignore").decode().lower().strip(" .")
     return next((g for g, words in _GENDER.items() if text in words), None)
+
+
+BOOKING_CHANNELS = ("whatsapp", "telephone", "planity", "unknown")
+_CHANNEL_WORDS = {"whatsapp": "whatsapp", "wa": "whatsapp", "planity": "planity", "telephone": "telephone",
+                  "tel": "telephone", "phone": "telephone", "appel": "telephone", "appeltelephonique": "telephone",
+                  "partelephone": "telephone"}
+
+
+def normalize_booking_channel(raw: str | None) -> str | None:
+    """"Téléphone" -> "telephone". None for anything else: staff pick it, it is never guessed."""
+    text = unicodedata.normalize("NFKD", raw or "").encode("ascii", "ignore").decode().lower()
+    return _CHANNEL_WORDS.get("".join(ch for ch in text if ch.isalnum()))
+
+
+def set_booking_channel(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, appointment_id: uuid.UUID,
+                        channel: str, user_email: str) -> None:
+    """Staff say how a booking was made."""
+    if channel not in BOOKING_CHANNELS:
+        raise ValueError("Unknown booking channel")
+    a = db.get(Appointment, appointment_id)
+    if a is None or a.tenant_id != tenant_id or a.patient_id != patient_id:
+        raise LookupError("appointment not found")
+    if a.booking_channel == channel:
+        return
+    audit.record(db, tenant_id, "booking_channel_set", f"Booking channel set to {channel}", actor_type="user",
+                 actor_id=user_email, patient_id=patient_id,
+                 meta={"appointment_id": str(a.id), "from": a.booking_channel, "to": channel})
+    a.booking_channel, a.booking_channel_by = channel, "staff"
+    db.flush()
 
 
 # ---------- writes used by sync ----------
@@ -197,14 +227,24 @@ def deactivate_record(db: Session, entity: str, tenant_id: uuid.UUID, source: st
     return res.rowcount > 0
 
 
+def _set_consent(db: Session, patient_id: uuid.UUID, channel: str, out: bool) -> None:
+    """The patient's own choice (STOP, START, unsubscribe). A change goes on the timeline; a repeat does not."""
+    column = Patient.sms_opted_out_at if channel == "sms" else Patient.email_opted_out_at
+    row = db.execute(select(Patient.tenant_id, column).where(Patient.id == patient_id)).one_or_none()
+    if row is None:
+        return
+    values = {f"{channel}_opt_in": not out, column.key: datetime.now(timezone.utc) if out else None}
+    db.execute(update(Patient).where(Patient.id == patient_id).values(**values))
+    if (row[1] is None) == out:
+        audit.history(db, row[0], patient_id, "opt_out" if out else "opt_in", meta={"channel": channel})
+
+
 def mark_sms_opted_out(db: Session, patient_id: uuid.UUID) -> None:
-    db.execute(update(Patient).where(Patient.id == patient_id).values(
-        sms_opt_in=False, sms_opted_out_at=datetime.now(timezone.utc)))
+    _set_consent(db, patient_id, "sms", out=True)
 
 
 def mark_sms_opted_in(db: Session, patient_id: uuid.UUID) -> None:
-    db.execute(update(Patient).where(Patient.id == patient_id).values(
-        sms_opt_in=True, sms_opted_out_at=None))
+    _set_consent(db, patient_id, "sms", out=False)
 
 
 def _sales_by_patient(db: Session, tenant_id: uuid.UUID, patient_ids=None) -> dict[uuid.UUID, list[Sale]]:
@@ -422,13 +462,12 @@ def find_patient_by_external(db: Session, tenant_id: uuid.UUID, source: str, ext
 
 
 def mark_email_opted_out(db: Session, patient_id: uuid.UUID) -> None:
-    db.execute(update(Patient).where(Patient.id == patient_id).values(
-        email_opt_in=False, email_opted_out_at=datetime.now(timezone.utc)))
+    _set_consent(db, patient_id, "email", out=True)
 
 
 def mark_email_opted_in(db: Session, patient_id: uuid.UUID) -> None:
     """The patient chose to get email again (not a sync or an import)."""
-    db.execute(update(Patient).where(Patient.id == patient_id).values(email_opt_in=True, email_opted_out_at=None))
+    _set_consent(db, patient_id, "email", out=False)
 
 
 # ---------- for choosing a message ----------

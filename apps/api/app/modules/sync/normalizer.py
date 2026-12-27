@@ -21,6 +21,7 @@ from app.modules.connectors import (
     ServiceDTO,
     StaffDTO,
 )
+from app.modules.sync.history import History
 
 log = logging.getLogger(__name__)
 
@@ -43,6 +44,11 @@ class Normalizer:
         self.stats: Counter[str] = Counter()
         self.touched: set[uuid.UUID] = set()  # patients whose derived stats must be recomputed
         self._patients: dict[str, object] = {}
+        self.history = History(db, tenant_id, source, via="file" if keep_blanks else "platform")
+
+    def record_history(self) -> None:
+        """Call once after the last event: what changed goes on each patient's timeline."""
+        self.history.record()
 
     def forget_cache(self) -> None:
         self._patients.clear()
@@ -54,6 +60,8 @@ class Normalizer:
 
     def apply_one(self, e: CanonicalEvent) -> None:
         if e.op == "delete":
+            if e.entity == "appointment":
+                self.history.see_appointment(e.external_id)
             if patients.deactivate_record(self.db, e.entity, self.tenant_id, self.source, e.external_id):
                 self.stats[f"{e.entity}_deleted"] += 1
             return
@@ -74,6 +82,7 @@ class Normalizer:
     # ----- entities -----
 
     def _client(self, g: GuestDTO):
+        self.history.see_client(g.external_id)
         p = patients.upsert_patient(
             self.db, self.tenant_id, self.source, g.external_id,
             **self._given(first_name=g.first_name, last_name=g.last_name, email=g.email,
@@ -91,6 +100,7 @@ class Normalizer:
         an appointment file) before falling back to an empty placeholder."""
         if not external_id:
             return None
+        self.history.see_client(external_id)
         p = self._patients.get(external_id) or patients.find_patient_by_external(
             self.db, self.tenant_id, self.source, external_id)
         if p is None and self.resolve_client:
@@ -112,8 +122,11 @@ class Normalizer:
         fields = self._given(service_name=a.service_name, service_category=a.service_category,
                              provider_name=a.provider_name, start_at=a.start_at, booked_at=a.booked_at,
                              status=a.status, price=a.price)
+        self.history.see_appointment(a.external_id)
+        known = patients.find_appointment_by_external(self.db, self.tenant_id, self.source, a.external_id)
+        if a.booking_channel and (known is None or known.booking_channel_by != "staff"):
+            fields.update(booking_channel=a.booking_channel, booking_channel_by="file")
         if self.keep_blanks and a.status_inferred:
-            known = patients.find_appointment_by_external(self.db, self.tenant_id, self.source, a.external_id)
             if known is not None and known.status != "booked":
                 del fields["status"]  # a guess must not undo a cancellation, a no-show or a visit
         patients.upsert_appointment(self.db, self.tenant_id, self.source, a.external_id, patient_id=p.id, **fields)

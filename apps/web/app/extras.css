@@ -597,3 +597,6 @@ a.nav__item { text-decoration: none; }
 .crit__more { font-size: 14px; font-weight: 600; margin: 22px 0 0; }
 .crit__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 14px; }
 @media (max-width: 560px) { .crit__grid { grid-template-columns: 1fr; } }
+
+.name-link { color: inherit; text-decoration: none; }
+.name-link:hover { text-decoration: underline; }

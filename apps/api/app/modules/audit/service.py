@@ -4,6 +4,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.modules.audit.models import AuditEvent
@@ -14,6 +15,15 @@ GROUPS = {
     "sent": ["message_sent", "email_sent", "call_done"],
     "replies": ["reply_received"],
     "escalations": ["escalation", "blocked"],
+}
+
+# Events that only build a patient's timeline. The Audit log leaves them out: one upload writes thousands.
+HISTORY_ONLY = {
+    "reply": "Reply received", "delivered": "Message delivered", "help_text_sent": "Help text sent",
+    "opt_out": "Opted out", "opt_in": "Opted back in",
+    "record_added": "Client added", "record_changed": "Client details changed",
+    "booked": "Booking", "booking_changed": "Booking changed", "booking_cancelled": "Booking cancelled",
+    "no_show": "Did not come", "visit": "Visit",
 }
 
 
@@ -39,10 +49,28 @@ def record(
     return ev
 
 
+def history(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, event_type: str, *, key: str | None = None,
+            at: datetime | None = None, action_id: uuid.UUID | None = None, meta: dict | None = None) -> None:
+    """Add one timeline event. `meta` holds ids and field names only: never a name, a contact detail, a value from
+    a file or message text. With a `key`, writing the same fact again does nothing."""
+    values = {"tenant_id": tenant_id, "patient_id": patient_id, "event_type": event_type, "action_id": action_id,
+              "actor_type": "system", "summary": HISTORY_ONLY[event_type], "dedupe_key": key, "meta": meta or {}}
+    if at is not None:
+        values["ts"] = at
+    db.execute(insert(AuditEvent).values(**values).on_conflict_do_nothing(constraint="uq_audit_events_dedupe"))
+
+
+def for_patient(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, types: list[str], limit: int = 500) -> list[AuditEvent]:
+    return list(db.scalars(select(AuditEvent).where(
+        AuditEvent.tenant_id == tenant_id, AuditEvent.patient_id == patient_id, AuditEvent.event_type.in_(types))
+        .order_by(AuditEvent.ts.desc(), AuditEvent.id.desc()).limit(limit)))
+
+
 def query(db: Session, tenant_id: uuid.UUID, group: str | None = None, days: int = 7, limit: int = 200) -> list[AuditEvent]:
     stmt = select(AuditEvent).where(
         AuditEvent.tenant_id == tenant_id,
         AuditEvent.ts >= datetime.now(timezone.utc) - timedelta(days=days),
+        AuditEvent.event_type.not_in(list(HISTORY_ONLY)),
     )
     if group in GROUPS:
         stmt = stmt.where(AuditEvent.event_type.in_(GROUPS[group]))

@@ -288,7 +288,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
             onChange={(e) => onCheck(e.target.checked)} aria-label={t("Select {name}", { name: c.patient.name })} />
         )}
         <div className="note__identity">
-          <div className="note__name">{c.patient.name}</div>
+          <div className="note__name"><Link href={`/patients/${c.patient.id}`} className="name-link">{c.patient.name}</Link></div>
           <div className="note__context">{show(c.context)}</div>
         </div>
         <span className={`note__badge badge--${c.badge.type}`}>{ts(c.badge.label)}</span>

@@ -87,6 +87,8 @@ class Appointment(Base):
     booked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(16))  # booked | closed | no_show | cancelled | other
     price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    booking_channel: Mapped[str | None] = mapped_column(String(16))  # whatsapp | telephone | planity | unknown
+    booking_channel_by: Mapped[str | None] = mapped_column(String(8))  # file | staff (a file never replaces a staff pick)
     # When the row first reached us. Empty for rows older than this column.
     first_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

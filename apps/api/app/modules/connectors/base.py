@@ -55,6 +55,7 @@ class AppointmentDTO:
     guest: GuestDTO | None = None  # client details from the same file row; used only if the client is unknown
     service_category: str | None = None  # the export's service category (Planity: "Categorie prestation")
     status_inferred: bool = False  # the source did not say; `status` was guessed from the date
+    booking_channel: str | None = None  # whatsapp | telephone | planity, only when the file says so
 
 
 @dataclass
