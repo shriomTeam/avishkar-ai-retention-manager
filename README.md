@@ -22,6 +22,18 @@ To stop a later file or sync bringing the person back, keyed hashes of their sou
 
 Not covered: database backups, copies held by Twilio, SendGrid or the booking platform, exports already downloaded and application logs. Audit entries hold patient ids only; the name is looked up when the log is shown.
 
+## Reports
+
+**Monthly report** (Reports page): grouped by the month of the message or call, in the clinic's time zone. Contacted means a text or email sent or delivered, or a call where the patient was reached. Estimated revenue uses the appointment price, then the catalog price, else the booking is counted as "no price". Visit-day sales are sales to the same patient on the day of the visit. The two are never added. A month is "still updating" until the attribution window after its last day has closed.
+
+**WhatsApp cost**: there is no WhatsApp integration. When a message with channel `whatsapp` is delivered, the clinic's rate for its country and category is stored on it; without one it is unpriced. No rates are built in.
+
+A made-up clinic with known figures, for checking by hand (local only):
+
+```
+docker compose run --rm -e APP_MODE=job -e JOB=sample-reports api python -m app.entrypoint
+```
+
 ## How the system works
 
 ```
