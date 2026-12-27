@@ -98,6 +98,7 @@ def me(p: Principal = Depends(current_principal), db: Session = Depends(get_db))
     return {
         "user": {"id": str(p.user_id), "email": p.email, "name": u.name if u else "", "role": p.role},
         "tenant": {"id": str(t.id), "name": t.name, "location": t.location, "timezone": t.timezone,
+                   "currency": service.currency(t),
                    "demo": service.demo_mode(t),  # the app shows a banner while demo mode is on
                    "quiet_hours_off": service.quiet_hours_off(t)},  # and while quiet hours are off
     }
@@ -164,6 +165,7 @@ class SettingsBody(BaseModel):
     booking_url: str = Field(default="", max_length=300)
     review_url: str = Field(default="", max_length=300)
     language: Literal["en", "fr"] | None = None  # language of patient messages. None = leave as it is
+    currency: Literal["USD", "EUR", "GBP", "CHF", "CAD"] | None = None  # of prices and sales. None = leave as it is
     # Test switch: do not hold texts for quiet hours. None = leave as it is.
     quiet_hours_off: bool | None = None
     # Demo / test mode. None = leave as it is.
@@ -229,6 +231,8 @@ def put_settings(body: SettingsBody, p: Principal = Depends(require_owner), db: 
     rules = {k: getattr(body, k) for k in service.RULE_SETTINGS if getattr(body, k) is not None} | {"booking_url": body.booking_url, "review_url": body.review_url}
     if body.language is not None:
         rules |= {"language": body.language}
+    if body.currency is not None:
+        rules |= {"currency": body.currency}
     if body.quiet_hours_off is not None:
         rules |= {"quiet_hours_off": body.quiet_hours_off}
     if body.demo_mode is not None:

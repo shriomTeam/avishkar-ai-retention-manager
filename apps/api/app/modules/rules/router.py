@@ -8,7 +8,7 @@ from app.core.db import get_db
 from app.core.security import Principal, current_principal
 from app.modules import actions, patients, reports
 from app.modules.rules.service import run_rules
-from app.modules.tenancy import get_tenant, tenant_setting
+from app.modules.tenancy import get_tenant, money_text, tenant_setting
 
 router = APIRouter(tags=["intelligence"])
 
@@ -38,7 +38,7 @@ def at_risk(level: str | None = None, p: Principal = Depends(current_principal),
             "critical": {"value": counts["critical"], "delta": _delta(counts["critical"], before and before["critical"])},
             "high": {"value": counts["high"], "delta": _delta(counts["high"], before and before["high"])},
             "watch": {"value": counts["watch"], "delta": _delta(counts["watch"], before and before["watch"])},
-            "recovered": {"value": rec, "text": f"+${rev:,.0f} revenue"},
+            "recovered": {"value": rec, "text": f"+{money_text(get_tenant(db, p.tenant_id), rev)} revenue"},
         },
         "rows": [{
             "patient_id": str(r.id), "name": r.full_name,
@@ -72,7 +72,7 @@ def dormant(bucket: str | None = None, p: Principal = Depends(current_principal)
             "estimate": {"value": float(estimate), "text": "next 90 days (estimate)"},
             "in_outreach": {"value": in_outreach,
                             "text": f"{round(100 * in_outreach / counts['dormant'])}% of dormant" if counts["dormant"] else "—"},
-            "recovered": {"value": rec, "text": f"+${rev:,.0f} revenue"},
+            "recovered": {"value": rec, "text": f"+{money_text(get_tenant(db, p.tenant_id), rev)} revenue"},
         },
         "rows": [{
             "patient_id": str(r.id), "name": r.full_name,

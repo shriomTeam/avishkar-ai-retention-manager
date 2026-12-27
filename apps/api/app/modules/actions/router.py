@@ -12,7 +12,7 @@ from app.core.security import Principal, current_principal
 from app.modules import outreach, patients, reports, rules, templates
 from app.modules.actions import service
 from app.modules.actions.models import Action
-from app.modules.tenancy import get_tenant, tenant_setting
+from app.modules.tenancy import get_tenant, money_text, tenant_setting
 
 router = APIRouter(tags=["actions"])
 
@@ -209,7 +209,7 @@ def today(view: str = "today", p: Principal = Depends(current_principal), db: Se
     return {
         "heading": f"{n} patient{'s' if n != 1 else ''} need{'' if n != 1 else 's'} you today",
         "sub": f"{local_now:%A}, {local_now.day} {local_now:%B} · {counts['contacted']} contacted · "
-               f"{yesterday_n} completed yesterday · ${week_rev:,.0f} recovered this week",
+               f"{yesterday_n} completed yesterday · {money_text(tenant, week_rev)} recovered this week",
         "counts": counts,
         "cards": [_card(a, by_id.get(a.patient_id)) for a in rows],
         "footer": {"completed_today": done_n, "bookings_revenue": float(reports.revenue_between(db, p.tenant_id, day_start, day_end)[0])},

@@ -1,5 +1,8 @@
 "use client";
+import { useState } from "react";
 import { useApi, money } from "@/lib/api";
+import { useMe } from "@/components/me";
+import { MonthlyReport } from "@/components/monthly-report";
 import { Crumb, Empty, ErrorState, Loading, Metric } from "@/components/ui";
 import { tr, useT } from "@/lib/i18n";
 
@@ -32,6 +35,10 @@ export default function ReportsPage() {
   const m = data?.metrics;
   const max = Math.max(1, ...(data?.weekly_bookings ?? []).map((b) => b.value));
   const dRev = m ? m.revenue_recovered - m.revenue_recovered_prev : 0;
+  // The month starts as the current one on the clinic's clock.
+  const zone = useMe()?.tenant.timezone;
+  const thisMonth = new Date().toLocaleDateString("sv-SE", { timeZone: zone }).slice(0, 7);
+  const [month, setMonth] = useState(thisMonth);
 
   return (
     <section className="page page--active">
@@ -88,6 +95,13 @@ export default function ReportsPage() {
           </div>
         </>
       )}
+
+      <h2 className="h2">{t("Monthly report")}</h2>
+      <div className="sub">{t("Counted by the month of the message or call, on the clinic's clock. Each patient counts once.")}</div>
+      <label className="field" style={{ maxWidth: 220 }}>{t("Month")}
+        <input className="input" type="month" value={month} max={thisMonth} onChange={(e) => e.target.value && setMonth(e.target.value)} />
+      </label>
+      <MonthlyReport month={month} />
     </section>
   );
 }

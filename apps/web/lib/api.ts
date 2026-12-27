@@ -66,8 +66,12 @@ export function useApi<T>(path: string | null) {
   return { data, error, loading, reload: load };
 }
 
+let currency = "USD";  // the clinic's, set by the app layout before the pages render
+export const setCurrency = (code: string | undefined) => { currency = code || "USD"; };
+
 export const money = (n: number) =>
-  currentLang() === "fr" ? `${Math.round(n).toLocaleString("fr-FR")} $` : `$${Math.round(n).toLocaleString("en-US")}`;
+  Math.round(n).toLocaleString(currentLang() === "fr" ? "fr-FR" : "en-US",
+    { style: "currency", currency, currencyDisplay: "narrowSymbol", maximumFractionDigits: 0, minimumFractionDigits: 0 });
 
 export function ago(iso: string | null | undefined): string {
   if (!iso) return tr("never");

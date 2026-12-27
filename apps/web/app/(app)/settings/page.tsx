@@ -11,7 +11,7 @@ type S = {
   name: string; location: string; timezone: string; sms_from_number: string | null; hipaa_baa_signed_on: string | null;
   dormant_days: number; attribution_days: number; today_digest_size: number; max_messages_per_patient_per_7d: number;
   booking_url: string; review_url: string; limits: Record<string, [number, number]>;
-  demo_mode: boolean; demo_phone: string; demo_email: string; quiet_hours_off: boolean; language: "en" | "fr";
+  demo_mode: boolean; demo_phone: string; demo_email: string; quiet_hours_off: boolean; language: "en" | "fr"; currency: string;
 };
 
 const RULES: { key: keyof S; label: string; help: string }[] = [
@@ -78,6 +78,12 @@ export default function SettingsPage() {
               <span className="table__sub" style={{ textTransform: "none", letterSpacing: 0, display: "block", marginTop: 4 }}>
                 {t("Every time zone is in the list: type a city or a region to find it. Text messages go out only between 9:00 and 21:00 in this time zone.")}
               </span>
+            </label>
+            <label className="field">{t("Currency")}
+              <select className="input" disabled={!isOwner} value={f.currency} onChange={(e) => set("currency", e.target.value)}>
+                {["USD", "EUR", "GBP", "CHF", "CAD"].map((c) => <option key={c} value={c}>{c}</option>)}
+              </select>
+              <span className="table__sub">{t("The currency of your prices and sales. Amounts are relabelled, not converted.")}</span>
             </label>
             <label className="field">{t("Message language")}
               <select className="input" disabled={!isOwner} value={f.language} onChange={(e) => set("language", e.target.value as S["language"])}>
