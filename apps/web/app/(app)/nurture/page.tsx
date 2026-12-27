@@ -10,7 +10,7 @@ import { EditWhy, NOTHING_SAID, type Said, saidBody } from "@/components/edit-wh
 import { HowMade, type Made } from "@/components/how-made";
 import { locale, T, useT } from "@/lib/i18n";
 
-type Step = { step: string; name: string; at: string; action_id: string | null; status: string; channel: string | null; draft: string | null; subject: string | null; script?: string | null; outcome?: string | null; attempts?: number; note?: string | null; made?: Made | null };
+type Step = { step: string; name: string; at: string; action_id: string | null; status: string; channel: string | null; draft: string | null; takes_feedback?: boolean; subject: string | null; script?: string | null; outcome?: string | null; attempts?: number; note?: string | null; made?: Made | null };
 type Row = {
   id: string; patient_id: string; name: string; contact: { sms: boolean; email: boolean; phone: boolean };
   family: string; service: string; last_visit: string; interval_days: number; due_on: string; days_until_due: number;
@@ -268,9 +268,9 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
                 {pending.subject && !isCall && <div className="nurture__subject">{mt(pending.subject)}</div>}
                 {edit ? (
                   <>
-                    <textarea className="note__edit" value={edit.text} maxLength={1000} autoFocus
+                    <textarea className="note__edit" value={edit.text} maxLength={pending.channel === "email" ? 3000 : 1000} autoFocus
                       onChange={(e) => setEditing({ ...edit, text: e.target.value })} aria-label={t("Edit message")} />
-                    {pending.draft && edit.text.trim() !== pending.draft.trim() && <EditWhy value={edit.said} onChange={(said) => setEditing({ ...edit, said })} />}
+                    {pending.takes_feedback && edit.text.trim() !== (pending.draft ?? "").trim() && <EditWhy value={edit.said} onChange={(said) => setEditing({ ...edit, said })} />}
                   </>
                 ) : (
                   <>

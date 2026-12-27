@@ -59,7 +59,7 @@ class Choices(BaseModel):
 
 
 class CriteriaBody(Choices):
-    name: str = Field("", max_length=80)  # for the clinic's own team: never sent to the AI or to a patient
+    name: str = Field("", max_length=80)  # for the admin's own use: never sent to the AI or to a patient
 
 
 class NameBody(BaseModel):
@@ -102,7 +102,7 @@ def _write_again(db: Session, ids: list[uuid.UUID]) -> None:
 
 
 def _log(db: Session, p: Scope, what: str) -> None:
-    audit.record(db, p.tenant_id, "message_template", f"Avishkar {what}", actor_type="user", actor_id=f"platform admin {p.email}")
+    audit.record(db, p.tenant_id, "message_template", f"Avishkar {what}", actor_type="user", actor_id=service.ADMIN + p.email)
 
 
 def _where(db: Session, t: MessageTemplate) -> str:
@@ -115,7 +115,7 @@ def _out(t: MessageTemplate, sent: int = 0, feedback: dict | None = None) -> dic
     return {"id": str(t.id), "version": t.version, "purpose": t.purpose, "channel": t.channel, "language": t.language,
             "segment_key": t.segment_key, "subject": t.subject, "body": t.body, "required_slots": t.required_slots,
             "status": t.status, "source": t.source, "created_by": t.created_by, "created_at": t.created_at.isoformat(),
-            "reviewed_by": t.reviewed_by, "reject_reason": t.reject_reason, "sent": sent,
+            "reviewed_by": (t.reviewed_by or "").removeprefix(service.ADMIN) or None, "approved_by": service.approved_by(t) if t.status == "approved" else None, "reject_reason": t.reject_reason, "sent": sent,
             "feedback": feedback or {}}
 
 
@@ -126,7 +126,7 @@ def _job(j: TemplateJob, kept: list[MessageTemplate] = ()) -> dict:
 
 
 def _change(f, t: MessageTemplate, criteria_id: str | None) -> dict:
-    """A message staff changed before sending: our wording and theirs, both with places instead of the patient's details."""
+    """A message staff changed before approving it: our wording and theirs, both with places instead of the patient's details."""
     return {"id": str(f.id), "template": _out(t), "criteria_id": criteria_id, "reason": f.reason, "subject": f.subject, "body": f.body,
             "at": f.created_at.isoformat()}
 
@@ -194,7 +194,9 @@ def open_criteria(criteria_id: uuid.UUID, p: Scope = Depends(scope), db: Session
 
 @router.post("/criteria/{criteria_id}/rename")
 def rename_criteria(criteria_id: uuid.UUID, body: NameBody, p: Scope = Depends(scope), db: Session = Depends(get_db)):
-    return {"name": _do(service.rename_criteria, db, p.tenant_id, criteria_id, body.name).name}
+    c = _do(service.rename_criteria, db, p.tenant_id, criteria_id, body.name)
+    _log(db, p, f"renamed message criteria ({c.purpose}, {service.readable(db, p.tenant_id, c.segment_key)})")
+    return {"name": c.name}
 
 
 @router.post("/criteria/{criteria_id}/archive")
@@ -242,7 +244,7 @@ def starters(p: Scope = Depends(scope), db: Session = Depends(get_db)):
 
 @router.post("/{template_id}/approve")
 def approve(template_id: uuid.UUID, p: Scope = Depends(scope), db: Session = Depends(get_db)):
-    ids = _do(service.approve, db, p.tenant_id, template_id, p.email)
+    ids = _do(service.approve, db, p.tenant_id, template_id, service.ADMIN + p.email)
     _log(db, p, f"approved {_where(db, db.get(MessageTemplate, template_id))}")
     _write_again(db, ids)
     return {"ok": True, "cards_written_again": len(ids)}

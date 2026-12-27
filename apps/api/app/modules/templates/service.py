@@ -44,6 +44,13 @@ REPEATABLE = ("thanks", "reminder", "followup")
 NO_TEMPLATE = "no_template"
 
 
+ADMIN = "platform admin "  # goes before the email in reviewed_by. Without it, someone at the clinic approved: owners did until templates moved to admin
+
+
+def approved_by(t: MessageTemplate) -> str:
+    return "avishkar" if (t.reviewed_by or "").startswith(ADMIN) else "clinic"
+
+
 class TemplateError(Exception):
     """A rule was broken. The API shows the text as a 409."""
 
@@ -102,6 +109,11 @@ def slot_values(tenant: Tenant, patient, visit: _Visit, now: datetime) -> dict[s
     }
 
 
+def _opening(language: str) -> str:
+    """How our messages start. The clinic's own greeting word takes its place on each card."""
+    return "Bonjour {first_name}," if language == "fr" else "Hi {first_name},"
+
+
 def fill(text: str, values: dict[str, str | None]) -> str:
     """Put the values in, in one pass: a value that itself looks like a slot is left as plain text."""
     return re.sub(r"\{([a-z_]+)\}", lambda m: values.get(m.group(1)) or m.group(0), text)
@@ -111,13 +123,13 @@ def _finish(tpl: MessageTemplate, c: "_Context", voice: "brand.BrandVoice") -> d
     """The finished text for one patient, with the clinic's own greeting and email sign-off."""
     values, clinic, body = c.values, c.tenant.name, tpl.body
     f = segments.parse_key(tpl.level, tpl.segment_key)
-    opening = "Bonjour {first_name}," if tpl.language == "fr" else "Hi {first_name},"
+    opening = _opening(tpl.language)
     if body.startswith(opening):
         body = f"{brand.greeting_word(voice, tpl.language)} {{first_name}}," + body[len(opening):]
     slots = checks.slots_in(tpl.subject, tpl.body)
     out = {"body": fill(body, values), "template_id": str(tpl.id), "level": tpl.level,
            # For "How this message was made" on the card: the criteria that matched and what our code put in.
-           "made": {"segment_key": tpl.segment_key, "source": "ai" if tpl.job_id else tpl.source,
+           "made": {"segment_key": tpl.segment_key, "source": tpl.source if tpl.source == "ai" or not tpl.job_id else "ai_changed", "approved_by": approved_by(tpl),
                     "names": {f[k]: c.visit.names.get(f[k], "") for k in ("service", "group", "staff") if k in f},
                     "details": {s: values.get(s) or "" for s in slots}}}
     if tpl.channel == "email":
@@ -415,7 +427,7 @@ def add_starters(db: Session, tenant_id: uuid.UUID, language: str, by: str) -> i
 
 
 def approve(db: Session, tenant_id: uuid.UUID, template_id: uuid.UUID, by: str) -> list[uuid.UUID]:
-    """The clinic signs off. An older approved version of the same template is retired. Returns cards to write again."""
+    """Sign off: `by` is an admin (see ADMIN). An older approved version of the same template is retired. Returns cards to write again."""
     t = get_template(db, tenant_id, template_id)
     if t.status != "in_review":
         raise TemplateError("This message was approved, rejected or replaced already. Reload the page")
@@ -448,6 +460,10 @@ def edit(db: Session, tenant_id: uuid.UUID, template_id: uuid.UUID, *, subject: 
     if t.status not in ("in_review", "approved"):
         raise TemplateError("This message was approved, rejected or replaced already. Reload the page")
     subject, body = (subject or "").strip() or None, (body or "").strip()
+    # Wording taken over from a card starts with the clinic's greeting of today. Kept, it would not follow a later change.
+    greeting = f"{brand.greeting_word(brand.get_voice(db, tenant_id), t.language)} {{first_name}},"
+    if body.startswith(greeting):
+        body = _opening(t.language) + body[len(greeting):]
     if (subject, body) == (t.subject, t.body):
         raise TemplateError("The text is the same")
     others = [o.body for o in _siblings(db, tenant_id, t.purpose, t.channel, t.language, t.level, t.segment_key) if o.family_id != t.family_id]
@@ -802,7 +818,7 @@ def in_review(db: Session, tenant_id: uuid.UUID, language: str) -> list[MessageT
 
 
 def staff_changes(db: Session, tenant_id: uuid.UUID, language: str, c: TemplateCriteria | None = None, limit: int = 50) -> list:
-    """What the clinic's people changed before sending, newest first: (feedback, the template they started from)."""
+    """What the clinic's people changed before approving, newest first: (feedback, the template they started from)."""
     f, m = actions.MessageFeedback, MessageTemplate
     q = select(f, m).join(m, m.id == f.template_id).where(f.tenant_id == tenant_id, m.tenant_id == tenant_id, m.language == language, f.decision == "edited")
     if c is not None:

@@ -124,6 +124,7 @@ const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^Take out "(.+)": a message may not name a prescription medicine$/, (m) => `Retirez « ${m[1]} » : un message ne peut pas nommer un médicament sur ordonnance`],
   [/^Names a prescription medicine: (.+)$/, (m) => `Nomme un médicament sur ordonnance : ${m[1]}`],
   [/^Unknown detail: (.+)$/, (m) => `Détail inconnu : ${m[1]}`],
+  [/^Message must be 1 to (\d+) characters$/, (m) => `Le message doit compter de 1 à ${m[1]} caractères`],
   [/^Longer than (\d+) characters$/, (m) => `Dépasse ${m[1]} caractères`],
   [/^The subject must be one line of at most (\d+) characters$/, (m) => `L'objet doit tenir sur une ligne de ${m[1]} caractères au plus`],
   // Bulk email messages

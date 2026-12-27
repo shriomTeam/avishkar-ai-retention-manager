@@ -165,12 +165,14 @@ its own criteria, messages and AI requests (`tenant_id` on every table); nothing
 app has no page for them. Every change is in the clinic's audit log. Messages are in the clinic's language.
 
 - **Who approves what.** The admin approves the wording once, per template. The clinic's people then approve, change, swap or
-  skip the finished message on each patient card (Today and Nurture). Nothing is sent without that.
-- **Feedback.** Each of those decisions is kept against the template (`message_feedback`): approved as written, changed first,
-  or swapped for another, with an optional reason. The admin sees the counts on each message, and the reasons under
+  skip the finished message on each patient card (Today and Nurture). Nothing is sent without that. Templates that clinic
+  owners approved before this moved to admin stay in use: the card and the admin page then say the clinic approved them.
+- **Feedback.** What they do is kept against the template (`message_feedback`): approved as written, changed first (with an
+  optional reason), or swapped for another. A skip is not kept there. The admin sees the counts on each message, and the reasons under
   **Feedback from the clinic**. The changed wording is stored there only when staff tick **Share my new text with Avishkar**
   (off by default); then **Use this wording** saves it as a new version to approve. `actions.without_details` first puts the
-  places back (`{first_name}`...) and takes out the patient's name, email addresses, links and long numbers. It cannot find a
+  places back (`{first_name}`...) and takes out the patient's name, email addresses, long numbers and every link that is not exactly the
+  clinic's own booking or review link. It cannot find a
   misspelled name or health details, which is why sharing is a choice. A text marked as personal is never stored there, also
   when the card is approved again after a failed send. Feedback never goes to the AI.
 - **No patient data goes to an AI.** `ai_agent.draft_templates` takes one closed type (`TemplateSpec`: purpose, channel,

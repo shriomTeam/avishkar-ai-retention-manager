@@ -16,6 +16,9 @@ S = "retention"
 
 
 def upgrade() -> None:
+    # Clinic owners named their criteria on a page that said "Only your team sees the name". Avishkar's admins see this page
+    # now, so those names go. The page then describes the conditions. A downgrade cannot bring them back.
+    op.execute("update retention.template_criteria set name = '' where name <> ''")
     op.create_table(
         "message_feedback",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),

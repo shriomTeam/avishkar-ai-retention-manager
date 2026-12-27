@@ -10,7 +10,8 @@ from app.core.config import get_settings
 
 SCHEMA = "retention"
 
-engine = create_engine(get_settings().database_url, pool_pre_ping=True, pool_size=5, max_overflow=5)
+engine = create_engine(get_settings().database_url, pool_pre_ping=True, pool_size=5, max_overflow=5,
+                       hide_parameters=True)  # an error must not write a patient's message to the logs
 SessionLocal = sessionmaker(engine, expire_on_commit=False)
 
 

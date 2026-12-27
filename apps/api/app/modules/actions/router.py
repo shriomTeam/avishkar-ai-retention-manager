@@ -23,7 +23,7 @@ VIEWS = ("today", "contacted", "booked", "skipped")
 
 
 class ApproveBody(BaseModel):
-    body: str | None = Field(None, max_length=1000)
+    body: str | None = Field(None, max_length=service.EMAIL_LIMIT)  # a text is shorter: see service.approve
     subject: str | None = Field(None, max_length=200)
     why: Literal["tone", "length", "wrong", "personal", "other"] | None = None  # why staff changed the text, for Avishkar
     share: bool = False  # staff let Avishkar read the new text
@@ -89,7 +89,7 @@ def _card(a: Action, p) -> dict:
         "preview": preview, "subject": a.draft_subject, "call_script": a.call_script,
         "primary_label": ("Flag at check-in" if a.channel == "in_person" else "Mark as called") if is_call else "Approve & send",
         "secondary_label": "Script" if is_call else "Edit",
-        "ready": a.draft_body is not None, "ai_fallback": a.ai_fallback, "edited": a.edited,
+        "ready": a.draft_body is not None, "ai_fallback": a.ai_fallback, "edited": a.edited, "takes_feedback": service.takes_feedback(a),
         "block_reason": a.block_reason,
         # The Today score and why this patient is on the list.
         "score": a.score, "reason": a.reason, "attempts": a.attempts or 0,

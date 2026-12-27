@@ -13,7 +13,7 @@ type Card = {
   badge: { label: string; type: string }; action: string; channel: "sms" | "email" | "call" | "in_person"; status: string; kind: string;
   preview: { type: "message" | "context"; label?: string; text: string };
   subject: string | null; call_script: string | null; primary_label: string; secondary_label: string;
-  ready: boolean; edited: boolean; block_reason: string | null;
+  ready: boolean; edited: boolean; takes_feedback: boolean; block_reason: string | null;
   score: number | null; reason: string; attempts: number; attempted_at: string | null; contacted_at: string | null;
   booked_at: string | null; skip_reason: string | null; call_outcome: string | null;
   channels: { key: "sms" | "email" | "call"; label: string; available: boolean; reason: string | null }[];
@@ -346,8 +346,8 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
       ) : editing ? (
         <div className="note__preview note__preview--plain">
           <span className="note__preview-label">{t("Edit {what}:", { what: NAMES[messages[0] ?? "sms"] })}</span>
-          <textarea className="note__edit" value={text} maxLength={1000} onChange={(e) => setText(e.target.value)} aria-label={t("Edit message")} />
-          {c.ready && text.trim() !== own.trim() && <EditWhy value={said} onChange={setSaid} />}
+          <textarea className="note__edit" value={text} maxLength={c.channel === "email" ? 3000 : 1000} onChange={(e) => setText(e.target.value)} aria-label={t("Edit message")} />
+          {c.takes_feedback && text.trim() !== own.trim() && <EditWhy value={said} onChange={setSaid} />}
         </div>
       ) : c.previews?.length ? (
         <div className="note__drafts">
@@ -396,7 +396,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
               <button className="note__btn note__btn--secondary" onClick={() => setShowScript((s) => !s)} disabled={busy}>{t("Script")}</button>
             )
           ) : (
-            <button className="note__btn note__btn--secondary" onClick={() => setEditing((e) => !e)} disabled={busy}>
+            <button className="note__btn note__btn--secondary" onClick={() => { setText(own); setSaid(NOTHING_SAID); setEditing((e) => !e); }} disabled={busy}>
               {editing ? t("Cancel") : c.ready || isTask ? t("Edit") : t("Write your own")}</button>
           )}
           <button className="note__btn note__btn--secondary" disabled={busy} aria-label={t("Skip {name}", { name: c.patient.name })}
