@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.events import emit, reported
 from app.core.tasks import enqueue
-from app.modules import actions, ai_agent, audit, brand, patients, templates
+from app.modules import actions, ai_agent, audit, brand, patients, templates, whatsapp
 from app.modules.outreach import email_config
 from app.modules.outreach.models import Message
 from app.modules.outreach.providers import ProviderError, get_email_provider, get_sms_provider
@@ -480,6 +480,7 @@ def update_delivery(db: Session, provider_message_id: str, status: str, error: s
         return True
     msg.status, msg.error, msg.updated_at = status, (error or None), datetime.now(timezone.utc)
     if status == "delivered":
+        whatsapp.price_delivered(db, msg, msg.updated_at)
         audit.history(db, msg.tenant_id, msg.patient_id, "delivered", key=f"delivered:{msg.id}",
                       action_id=msg.action_id, meta={"message_id": str(msg.id)})
     if status == "failed":

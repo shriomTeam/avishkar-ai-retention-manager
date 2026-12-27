@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useApi, money } from "@/lib/api";
 import { useMe } from "@/components/me";
 import { MonthlyReport } from "@/components/monthly-report";
+import { WhatsAppCost } from "@/components/whatsapp-cost";
 import { Crumb, Empty, ErrorState, Loading, Metric } from "@/components/ui";
 import { tr, useT } from "@/lib/i18n";
 
@@ -102,6 +103,7 @@ export default function ReportsPage() {
         <input className="input" type="month" value={month} max={thisMonth} onChange={(e) => e.target.value && setMonth(e.target.value)} />
       </label>
       <MonthlyReport month={month} />
+      <WhatsAppCost month={month} />
     </section>
   );
 }
