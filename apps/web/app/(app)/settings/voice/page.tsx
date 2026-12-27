@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { api, ago, useApi } from "@/lib/api";
 import { useToast } from "@/components/toast";
-import { useMe } from "@/components/me";
+import { useCan, useMe } from "@/components/me";
 import { ErrorState, Loading, SectionHead } from "@/components/ui";
 import { T, locale, tr, useT } from "@/lib/i18n";
 
@@ -49,7 +49,7 @@ export default function BrandVoicePage() {
   const { t, tx } = useT();
   const { data, error, reload } = useApi<Record_>("/brand-voice");
   const me = useMe();
-  const isOwner = me?.user.role === "owner";
+  const isOwner = useCan()("templates.manage");
   const clinic = me?.tenant.name ?? t("your clinic");
   const toast = useToast();
   const [v, setV] = useState<Voice | null>(null);
@@ -84,7 +84,7 @@ export default function BrandVoicePage() {
     <div className="bv">
       <SectionHead
         title={t("Brand voice")}
-        sub={tx("Your greeting and email sign-off go on every message {clinic} sends. The texts themselves come from the message templates your clinic approved, so the other parts are saved but do <em>not</em> change them today.", { em: (s) => <em>{s}</em> }, { clinic })}
+        sub={tx("Your greeting and email sign-off go on every message {clinic} sends. The texts themselves come from approved templates, so the other parts are saved but do <em>not</em> change them today.", { em: (s) => <em>{s}</em> }, { clinic })}
         actions={data.version > 0
           ? <span className="bv-version" title={data.updated_by}><i className="ti ti-history" aria-hidden="true" /> {t("Version {n}", { n: data.version })} · {ago(data.updated_at)}</span>
           : <span className="bv-version bv-version--new"><i className="ti ti-sparkles" aria-hidden="true" /> {t("Not set up yet")}</span>}
@@ -239,7 +239,7 @@ export default function BrandVoicePage() {
           <button type="button" className="cta-btn" disabled={busy || !dirty} onClick={save}>{busy ? t("Saving…") : t("Save voice")}</button>
         </div>
       )}
-      {!isOwner && <p className="bv-hint bv-hint--block" style={{ marginTop: 16 }}>{t("Only owners can change the brand voice.")}</p>}
+      {!isOwner && <p className="bv-hint bv-hint--block" style={{ marginTop: 16 }}>{t("Your role cannot change the brand voice.")}</p>}
     </div>
   );
 }
@@ -437,7 +437,7 @@ function PreviewPanel({ voice, canRun, clinic }: { voice: Voice; canRun: boolean
         </button>
       )}
       {out && (
-        <p className="bv-hint bv-hint--block">{t("A sample with your greeting and sign-off. Real messages come from the message templates your clinic approved.")}</p>
+        <p className="bv-hint bv-hint--block">{t("A sample with your greeting and sign-off. Real messages come from approved templates.")}</p>
       )}
     </div>
   );

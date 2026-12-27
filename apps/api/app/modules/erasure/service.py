@@ -9,7 +9,7 @@ from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.modules import audit, patients
-from app.modules.actions import Action, Outbox
+from app.modules.actions import Action, MessageFeedback, Outbox
 from app.modules.connectors import Connection
 from app.modules.nurture import NurtureJourney
 from app.modules.outreach import Message
@@ -86,6 +86,9 @@ def _anonymise_one(db: Session, p: patients.Patient, user_email: str) -> None:
     if actions:
         db.execute(update(Outbox).where(Outbox.action_id.in_([a.id for a in actions]))
                    .values(status="dispatched", last_error=None))
+        # Wording staff shared with the platform was written to this person. What they decided, and why, stays.
+        db.execute(update(MessageFeedback).where(MessageFeedback.action_id.in_([a.id for a in actions]))
+                   .values(subject=None, body=None))
 
     db.execute(update(Message).where(Message.tenant_id == p.tenant_id, Message.patient_id == p.id)
                .values(body="", subject=None, error=None, provider_message_id=None))

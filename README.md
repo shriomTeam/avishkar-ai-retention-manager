@@ -1,6 +1,6 @@
 # Avishkar AI Retention Manager
 
-A web application for medical spas. It reads patient data from the spa's booking system (PMS), finds patients who are at risk or dormant, picks a message template that the clinic has approved, fills in the patient's details with its own code, and lets staff approve it. No patient data is sent to an AI (see "Message templates"). After approval, the system sends the SMS or email and tracks the result.
+A web application for medical spas. It reads patient data from the spa's booking system (PMS), finds patients who are at risk or dormant, picks a message template that was approved for the clinic, fills in the patient's details with its own code, and lets staff approve it. No patient data is sent to an AI (see "Message templates"). After approval, the system sends the SMS or email and tracks the result.
 
 The design comes from `inputs/avishkar-full-demo.html` (UI) and `inputs/retention-manager-mvp-straight.html` (architecture).
 
@@ -16,7 +16,7 @@ docker compose run --rm -e APP_MODE=job -e JOB=attribution api python -m app.ent
 
 ## Anonymising a patient (GDPR)
 
-An owner can anonymise a patient from the patient page. It cannot be undone. Name, email, phone, gender, message texts, drafts, call notes and source IDs are removed, open cards are withdrawn and the patient is blocked from contact. Visit dates, services, amounts, statuses and channels stay under the same internal id, so reports do not change. Other records of the same person (same name and email or phone) go with it. The clinic's stored webhook payloads and cached translations are cleared.
+An owner can anonymise a patient from the patient page. It cannot be undone. Name, email, phone, gender, message texts, drafts, call notes and source IDs are removed, open cards are withdrawn and the patient is blocked from contact. Visit dates, services, amounts, statuses and channels stay under the same internal id, so reports do not change. Other records of the same person (same name and email or phone) go with it. The clinic's stored webhook payloads and cached translations are cleared, and so is message wording staff had shared with the platform.
 
 To stop a later file or sync bringing the person back, keyed hashes of their source ID, name, email and phone are kept (`erased_identities`). A row matching the ID, or the name with the email or phone, is skipped. A row matching only the email or phone is imported as do not contact. The hashes use `SECRETS_KEY`: changing that key ends the matching. They are still personal data, so have the legal basis for keeping them confirmed.
 
@@ -65,14 +65,14 @@ Each folder in `apps/api/app/modules/` is one module. It owns its tables, its lo
 
 | Module | Job |
 |---|---|
-| `tenancy` | Clinics, users, roles (owner, staff), Google sign-in, team and settings |
+| `tenancy` | Clinics, users, roles and permissions, Google sign-in, team and settings |
 | `audit` | Append-only audit log, CSV and PDF export |
 | `connectors` | Platform registry (all roadmap platforms), the three pipe contracts, Zenoti pipes. Connections page |
 | `patients` | Canonical tables: patients, appointments, packages, sales, staff, services, inventory |
 | `sync` | Ingestion layer: runs API poll, webhook and CSV pipes through one normalizer into `patients` |
 | `rules` | Risk score, at-risk and dormant lists, creates actions |
 | `ai_agent` | Gemini: template drafts for a category, import columns, service intervals. Never patient data |
-| `templates` | Each clinic's own messages: criteria, approval, selection, filling the slots |
+| `templates` | Each clinic's own messages, managed in the admin panel: criteria, approval, selection, filling the slots |
 | `actions` | Approve, edit, skip, call tasks, transactional outbox |
 | `outreach` | Consent checks, SMS and email sending, replies, delivery status |
 | `webhooks` | Twilio and SendGrid callbacks (signature checked) |
@@ -143,7 +143,7 @@ docker compose run --rm -e APP_MODE=job -e JOB=sync api python -m app.entrypoint
 docker compose run --rm -e APP_MODE=job -e JOB=rules api python -m app.entrypoint
 ```
 
-The cards have no message until templates are approved: sign in as `owner@radiance.test`, open **Message templates** (http://localhost:3000/templates), press **Add starter messages** and approve them under **Waiting for approval**. Waiting cards fill in as you approve.
+The cards have no message until templates are approved: sign in to http://localhost:3000/admin as `admin@radiance.test`, open the message templates of the clinic, press **Add starter messages** and approve them under **Waiting for approval**. Waiting cards fill in as you approve.
 
 To fill At-risk, Dormant and Reports with test data, run the local-only demo job after a sync. It writes eight weeks of past outreach (sent messages, replies, skips) right before real bookings in the mock data, so the normal attribution code fills Reports. Then it runs the rules job and adds two weeks of risk snapshots. Running it again replaces the demo rows. Nothing is sent.
 
@@ -161,7 +161,16 @@ docker compose run --rm --build test
 
 ## What a clinic owner can do in the app
 
-- **Team:** add staff by Google email, change roles, remove people (they lose access at once). A clinic always keeps at least one owner.
+- **Team:** add people by Google email, change roles, remove people (they lose access at once). A clinic always keeps at least one owner.
+  **Owner** can do everything. **Front desk** can see patients, approve, send and reply to one patient at a time, mark
+  "do not contact", and read reports and the activity log. It cannot send in bulk or download the log. An owner can also
+  make **their own roles** by ticking permissions (`app/core/permissions.py`). Anonymising a patient and setting WhatsApp rates are for owners only. The monthly report and WhatsApp cost need the reports permission; correcting a reply's sentiment or a booking channel needs the permission to send. Only owners manage the team and roles, so
+  a custom role can never give itself more rights. Every API route has a permission; `tests/test_permissions.py` fails
+  if a new route has none.
+- **Two-step sign-in:** with `MFA_REQUIRED=true`, a Google sign-in also needs a code from an authenticator app
+  (clinic, platform admin and monitor). Set-up steps: [infra/README.md](infra/README.md).
+- **Sign-in sessions:** you are signed out after 15 minutes with no input (`SESSION_IDLE_MINUTES`), and after 12 hours in
+  any case. Pages that refresh by themselves do not count as input. Log out ends the session on the server.
 - **Settings:** clinic name, time zone, SMS number, booking link, BAA date, and the four rule limits (dormant days, new actions a day, patients in Today, messages for each patient in 7 days).
   **Dormant after (days)** also decides who reaches Today: a patient whose last visit is more recent than that is never on the list, whatever they score. Changing it takes effect on the next page load.
 - **Connections:** connect Zenoti, see sync status (running, last sync, errors, counts), press **Sync now**.
@@ -178,13 +187,24 @@ You (the Avishkar team) create clinics here. Clinic staff cannot open it.
 
 One email belongs to one clinic. Removing an email from `PLATFORM_ADMIN_EMAILS` ends that admin's access on the next request.
 
-## Message templates (`/templates`)
+## Message templates (admin, one set per clinic)
 
-Every text and email a clinic sends comes from its own approved messages, or is typed by its own staff. Each clinic has its
-own criteria, messages and AI requests (`tenant_id` on all three tables); nothing is shared between clinics and there is no
-page for them in the admin panel. Account owners write, approve and archive; staff can look. Every change is in the audit log.
-Messages are in the clinic's language.
+Every text and email a clinic sends comes from templates approved for that clinic, or is typed by its own staff. A platform
+admin manages them: open `/admin` and follow the link in the clinic's row (`/admin/clinics/{id}/templates`). Each clinic has
+its own criteria, messages and AI requests (`tenant_id` on every table); nothing is shared between clinics, and the clinic
+app has no page for them. Every change is in the clinic's audit log. Messages are in the clinic's language.
 
+- **Who approves what.** The admin approves the wording once, per template. The clinic's people then approve, change, swap or
+  skip the finished message on each patient card (Today and Nurture). Nothing is sent without that. Templates that clinic
+  owners approved before this moved to admin stay in use: the card and the admin page then say the clinic approved them.
+- **Feedback.** What they do is kept against the template (`message_feedback`): approved as written, changed first (with an
+  optional reason), or swapped for another. A skip is not kept there. The admin sees the counts on each message, and the reasons under
+  **Feedback from the clinic**. The changed wording is stored there only when staff tick **Share my new text with Avishkar**
+  (off by default); then **Use this wording** saves it as a new version to approve. `actions.without_details` first puts the
+  places back (`{first_name}`...) and takes out the patient's name, email addresses, long numbers and every link that is not exactly the
+  clinic's own booking or review link. It cannot find a
+  misspelled name or health details, which is why sharing is a choice. A text marked as personal is never stored there, also
+  when the card is approved again after a failed send. Feedback never goes to the AI.
 - **No patient data goes to an AI.** `ai_agent.draft_templates` takes one closed type (`TemplateSpec`: purpose, channel,
   language, category or treatment, time since the visit, number of visits, missed the last appointment, slots). There is no free text in it, an
   unknown field raises, and each request is stored and shown on the page. `tests/test_no_patient_data_to_ai.py` runs the
@@ -201,7 +221,7 @@ Messages are in the clinic's language.
   (`/jobs/{id}/run`). The page shows what the AI was told, the fixed rules it gets, every version it wrote, and which ones
   our checks dropped and why. Patient cards say how their message was made: the criteria that matched, where the
   wording comes from and the details our code put in.
-- **A new clinic** has no messages, so its cards stay empty until the owner adds the starters and approves them.
+- **A new clinic** has no messages, so its cards stay empty until an admin adds the starters and approves them.
 - **Limits.** 6 live versions of one message, and 50 AI requests a day for one clinic.
 - **Approval.** Starters, AI drafts and texts written by hand wait under **Waiting for approval** and on their criteria's
   page. Only an approved message is used. An edit makes a new version to approve; the old one stays in use until then.

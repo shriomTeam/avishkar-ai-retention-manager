@@ -4,8 +4,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.core import permissions as perm
 from app.core.db import get_db
-from app.core.security import Principal, require_owner
+from app.core.security import Principal, require
 from app.modules import patients
 from app.modules.erasure import service
 
@@ -26,7 +27,7 @@ def _patient(db: Session, p: Principal, patient_id: uuid.UUID) -> patients.Patie
 
 
 @router.get("/{patient_id}/anonymise")
-def preview(patient_id: uuid.UUID, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def preview(patient_id: uuid.UUID, p: Principal = Depends(require(perm.PATIENTS_ANONYMISE)), db: Session = Depends(get_db)):
     """What the confirmation step shows."""
     same, shared = service.preview(db, _patient(db, p, patient_id))
     names = lambda rows: [{"id": str(r.id), "name": r.full_name} for r in rows]  # noqa: E731
@@ -34,7 +35,7 @@ def preview(patient_id: uuid.UUID, p: Principal = Depends(require_owner), db: Se
 
 
 @router.post("/{patient_id}/anonymise")
-def anonymise(patient_id: uuid.UUID, body: AnonymiseBody, p: Principal = Depends(require_owner),
+def anonymise(patient_id: uuid.UUID, body: AnonymiseBody, p: Principal = Depends(require(perm.PATIENTS_ANONYMISE)),
               db: Session = Depends(get_db)):
     patient = _patient(db, p, patient_id)
     if not body.confirm:

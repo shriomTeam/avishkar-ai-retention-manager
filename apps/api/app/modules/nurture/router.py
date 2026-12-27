@@ -7,8 +7,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.core import permissions as perm
 from app.core.db import get_db
-from app.core.security import Principal, current_principal, require_owner
+from app.core.security import Principal, require
 from app.modules import actions, audit
 from app.modules.nurture import service
 from app.modules.tenancy import get_tenant
@@ -26,14 +27,14 @@ def _handle(fn, *args, **kwargs):
 
 
 @router.get("")
-def page(stage: str | None = None, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+def page(stage: str | None = None, p: Principal = Depends(require(perm.PATIENTS_VIEW)), db: Session = Depends(get_db)):
     if stage not in (None, "action", "today", *service.STAGES):
         raise HTTPException(400, "Unknown stage")
     return service.overview(db, get_tenant(db, p.tenant_id), stage)
 
 
 @router.post("/run")
-def run(p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+def run(p: Principal = Depends(require(perm.MESSAGES_SEND)), db: Session = Depends(get_db)):
     """Create today's steps now (the daily job does the same). The AI writes each draft; staff approve them."""
     ids = service.run_nurture(db, get_tenant(db, p.tenant_id))
     db.commit()
@@ -42,7 +43,7 @@ def run(p: Principal = Depends(current_principal), db: Session = Depends(get_db)
 
 
 @router.get("/services")
-def services(p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+def services(p: Principal = Depends(require(perm.PATIENTS_VIEW)), db: Session = Depends(get_db)):
     return {"services": service.list_services(db, p.tenant_id)}
 
 
@@ -55,7 +56,7 @@ class ServiceUpdate(BaseModel):
 
 
 @router.put("/services/{service_id}")
-def update_service(service_id: uuid.UUID, body: ServiceUpdate, p: Principal = Depends(require_owner),
+def update_service(service_id: uuid.UUID, body: ServiceUpdate, p: Principal = Depends(require(perm.TEMPLATES_MANAGE)),
                    db: Session = Depends(get_db)):
     values = body.model_dump(exclude_unset=True)
     if values.pop("no_reminder", False):
@@ -68,7 +69,7 @@ def update_service(service_id: uuid.UUID, body: ServiceUpdate, p: Principal = De
 
 
 @router.post("/services/suggest")
-def suggest(p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def suggest(p: Principal = Depends(require(perm.TEMPLATES_MANAGE)), db: Session = Depends(get_db)):
     """Ask the AI again for every interval staff did not set by hand."""
     return service.suggest_again(db, get_tenant(db, p.tenant_id))
 
@@ -89,7 +90,7 @@ class WorkflowBody(BaseModel):
 
 
 @router.put("/workflow")
-def save_workflow(body: WorkflowBody, p: Principal = Depends(require_owner), db: Session = Depends(get_db)):
+def save_workflow(body: WorkflowBody, p: Principal = Depends(require(perm.TEMPLATES_MANAGE)), db: Session = Depends(get_db)):
     tenant = get_tenant(db, p.tenant_id)
     cfg = _handle(service.save_workflow, db, tenant, body.model_dump(exclude_none=True))
     service.refresh_journeys(db, tenant)
@@ -103,7 +104,7 @@ class PauseBody(BaseModel):
 
 
 @router.post("/journeys/{journey_id}/prepare")
-def prepare(journey_id: uuid.UUID, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+def prepare(journey_id: uuid.UUID, p: Principal = Depends(require(perm.MESSAGES_SEND)), db: Session = Depends(get_db)):
     """The card's Prepare button: create this client's next step now (message or call), as a draft to approve."""
     ids = service.run_nurture(db, get_tenant(db, p.tenant_id), only=journey_id)
     if not ids:
@@ -114,6 +115,6 @@ def prepare(journey_id: uuid.UUID, p: Principal = Depends(current_principal), db
 
 
 @router.post("/journeys/{journey_id}/pause")
-def pause(journey_id: uuid.UUID, body: PauseBody, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+def pause(journey_id: uuid.UUID, body: PauseBody, p: Principal = Depends(require(perm.MESSAGES_SEND)), db: Session = Depends(get_db)):
     _handle(service.set_paused, db, get_tenant(db, p.tenant_id), journey_id, body.paused)
     return {"ok": True}

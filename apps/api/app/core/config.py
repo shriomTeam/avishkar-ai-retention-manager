@@ -16,8 +16,12 @@ class Settings(BaseSettings):
     # Auth
     auth_mode: Literal["dev", "google"] = "dev"
     google_client_id: str = ""
+    # Two-step sign-in (authenticator app) through Google Identity Platform. Applies when auth_mode is "google".
+    mfa_required: bool = False
+    identity_api_key: str = ""
     session_secret: str = "dev-session-secret-change-me"
-    session_hours: int = 12
+    session_hours: int = 12  # longest life of a sign-in
+    session_idle_minutes: int = 15  # signed out after this long with no input from the person
     # Platform admins (you, not clinics). Comma-separated Google emails allowed to open /admin.
     platform_admin_emails: str = ""
     admin_session_hours: int = 8

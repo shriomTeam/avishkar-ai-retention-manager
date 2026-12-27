@@ -1,5 +1,6 @@
 """Anonymising: identifiers gone everywhere, figures unchanged, and no later import brings the person back."""
 
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -206,3 +207,16 @@ def test_audit_entries_hold_no_name_and_show_the_current_one(db, tenant, client,
     _anonymise(client, p)
     assert shown()[0].startswith("Anonymised patient - ")
     assert "Zelda" not in client.get("/api/audit/export.csv").text
+
+
+def test_wording_shared_with_the_platform_goes_too(db, tenant, client):
+    _up(db, tenant, CLIENTS)
+    p = _zelda(db, tenant)
+    a = actions.create_action(db, p, "reactivation", source="manual", channel="sms", cooldown_days=0)
+    db.add(actions.MessageFeedback(tenant_id=tenant.id, action_id=a.id, template_id=uuid.uuid4(), decision="edited",
+                                   reason="tone", subject="Hello", body="See you after your secret note"))
+    db.flush()
+    _anonymise(client, p)
+    db.expire_all()
+    row = db.scalar(select(actions.MessageFeedback).where(actions.MessageFeedback.action_id == a.id))
+    assert (row.decision, row.reason, row.subject, row.body) == ("edited", "tone", None, None)

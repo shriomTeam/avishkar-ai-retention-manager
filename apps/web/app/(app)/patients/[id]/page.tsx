@@ -1,7 +1,7 @@
 "use client";
 import { use, useState } from "react";
 import { api, post, useApi } from "@/lib/api";
-import { useMe } from "@/components/me";
+import { useCan } from "@/components/me";
 import { Crumb, Empty, ErrorState, Loading, Modal } from "@/components/ui";
 import { useToast } from "@/components/toast";
 import { locale, T, useT } from "@/lib/i18n";
@@ -57,7 +57,9 @@ export default function PatientPage({ params }: { params: Promise<{ id: string }
   const { data, error, loading, reload } = useApi<Data>(`/patients/${id}/timeline`);
   const [busy, setBusy] = useState(false);
   const [erasing, setErasing] = useState(false);
-  const owner = useMe()?.user.role === "owner";
+  const can = useCan();
+  const mayAnonymise = can("patients.anonymise");
+  const mayEdit = can("messages.send");
 
   const save = async (path: string, body: object) => {
     setBusy(true);
@@ -106,7 +108,7 @@ export default function PatientPage({ params }: { params: Promise<{ id: string }
           patient.email_opted_out ? t("Opted out of email") : null].filter(Boolean).join(" · ")}
       </div>
 
-      {owner && !patient.anonymised && (
+      {mayAnonymise && !patient.anonymised && (
         <button className="table__btn table__btn--ghost" onClick={() => setErasing(true)}>{t("Anonymise patient…")}</button>
       )}
       {erasing && <Anonymise id={id} name={patient.name} onClose={() => setErasing(false)}
@@ -124,7 +126,7 @@ export default function PatientPage({ params }: { params: Promise<{ id: string }
                 <td>{date(a.start_at)}</td>
                 <td>{named(STATUSES, a.status)}</td>
                 <td>
-                  <select value={a.booking_channel ?? ""} disabled={busy} aria-label={t("Booking channel")}
+                  <select value={a.booking_channel ?? ""} disabled={busy || !mayEdit} aria-label={t("Booking channel")}
                     onChange={(e) => save(`appointments/${a.id}/booking-channel`, { channel: e.target.value })}>
                     {!a.booking_channel && <option value="">{t("Not set")}</option>}
                     {Object.entries(BOOKING_CHANNELS).map(([k, v]) => <option key={k} value={k}>{t(v)}</option>)}
@@ -150,7 +152,7 @@ export default function PatientPage({ params }: { params: Promise<{ id: string }
                 </td>
                 <td style={{ verticalAlign: "top" }}>
                   {e.type === "reply" && e.message_id && (
-                    <select value={e.sentiment ?? ""} disabled={busy} aria-label={t("Sentiment")}
+                    <select value={e.sentiment ?? ""} disabled={busy || !mayEdit} aria-label={t("Sentiment")}
                       onChange={(x) => save(`replies/${e.message_id}/sentiment`, { sentiment: x.target.value })}>
                       {!e.sentiment && <option value="">{t("Not set")}</option>}
                       {Object.entries(SENTIMENTS).map(([k, v]) => <option key={k} value={k}>{t(v)}</option>)}

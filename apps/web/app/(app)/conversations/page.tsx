@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useCan } from "@/components/me";
 import { ApiError, post, useApi } from "@/lib/api";
 import { Crumb, Empty, ErrorState, Loading } from "@/components/ui";
 import { useToast } from "@/components/toast";
@@ -80,6 +81,7 @@ export default function ConversationsPage() {
 }
 
 function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => void; onBack: () => void }) {
+  const canSend = useCan()("messages.send");
   const { t, tn, ts, mt } = useT();
   const { data, error, reload } = useApi<Thread>(`/conversations/${id}`);
   const end = useRef<HTMLDivElement>(null);
@@ -119,10 +121,12 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
             </div>
           </div>
         ))}
-        {data.pending.map((d) => <Draft key={d.id} d={d} patientId={id} waiting={data.waiting} autoReply={data.auto_reply} agent={data.auto_reply_available} onDone={refresh} />)}
+        {canSend && data.pending.map((d) => <Draft key={d.id} d={d} patientId={id} waiting={data.waiting} autoReply={data.auto_reply} agent={data.auto_reply_available} onDone={refresh} />)}
         <div ref={end} />
       </div>
-      {data.auto_reply && !data.pending.some((d) => !d.can_send) ? (
+      {!canSend ? (
+        <div className="conv__hint" role="status">{t("Your role can read messages but not send them.")}</div>
+      ) : data.auto_reply && !data.pending.some((d) => !d.can_send) ? (
         <div className="conv__hint conv__hint--auto" role="status">
           <i className="ti ti-sparkles" /> {t("Auto-reply is on. The AI agent answers this patient's texts by itself, so there is no message box.")}
           {" "}<Link href="/settings/connections">{t("Turn it off in Settings › Connections")}</Link> {t("to write your own texts and approve drafts.")}

@@ -1,7 +1,8 @@
 "use client";
-import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { useState } from "react";
 import { post, useApi, ago } from "@/lib/api";
+import { AdminShell } from "@/components/admin-shell";
 import { useToast } from "@/components/toast";
 import { Empty, ErrorState, Loading, Modal } from "@/components/ui";
 import { timeZones } from "@/lib/timezones";
@@ -10,33 +11,27 @@ type User = { id: string; email: string; name: string; role: string };
 type Clinic = {
   id: string; name: string; location: string; timezone: string; sms_from_number: string | null; created_at: string;
   users: User[]; patients: number;
+  messages: { in_use: number; in_review: number; waiting_cards: number };
   connections: { provider: string; center: string; state: string; last_synced_at: string | null }[];
 };
 
 export default function AdminPage() {
-  const router = useRouter();
-  const { data: me, error: meError } = useApi<{ email: string }>("/admin/me");
-  const { data, error, loading, reload } = useApi<Clinic[]>(me ? "/admin/clinics" : null);
+  return <AdminShell><Clinics /></AdminShell>;
+}
+
+function Clinics() {
+  const { data, error, loading, reload } = useApi<Clinic[]>("/admin/clinics");
   const [creating, setCreating] = useState(false);
   const [addingTo, setAddingTo] = useState<Clinic | null>(null);
   const toast = useToast();
-
-  const signOut = async () => { await post("/admin/auth/logout"); router.push("/admin/login"); };
-  if (meError) return <div className="login"><div className="login__card"><div className="state state--error">{meError}</div></div></div>;
-  if (!me) return <div className="login" aria-busy="true"><div className="skeleton" style={{ width: 220, height: 24 }} /></div>;
 
   const signInUrl = typeof window !== "undefined" ? `${window.location.origin}/login` : "/login";
 
   return (
     <>
-      <div className="topbar" style={{ display: "flex", justifyContent: "space-between" }}>
-        <div className="brand" style={{ padding: 0 }}><div className="brand__mark">∞</div><div className="brand__name">avishkar · platform admin</div></div>
-        <button className="conn__btn" onClick={signOut}>{me.email} · Sign out</button>
-      </div>
-      <main className="main">
         <section className="page page--active" style={{ margin: "0 auto" }}>
           <h1 className="h1">Clinics</h1>
-          <div className="sub">Create a clinic and its first owner. The owner then signs in with Google at <strong>{signInUrl}</strong> and starts setup (Connections, Settings, Team).</div>
+          <div className="sub">Create a clinic and its first owner. The owner then signs in with Google at <strong>{signInUrl}</strong> and starts setup (Connections, Settings, Team). Each clinic has its own message templates: open them from its row.</div>
           <div className="chips"><button className="chip chip--active" onClick={() => setCreating(true)}>+ Create clinic</button></div>
 
           {error ? <ErrorState message={error} onRetry={reload} /> : loading && !data ? <Loading rows={3} height={56} /> : !data || data.length === 0 ? (
@@ -44,7 +39,7 @@ export default function AdminPage() {
           ) : (
             <div className="table-wrap">
               <table className="table">
-                <thead><tr><th>Clinic</th><th>People</th><th>Patients</th><th>PMS sync</th><th>SMS number</th><th></th></tr></thead>
+                <thead><tr><th>Clinic</th><th>People</th><th>Patients</th><th>PMS sync</th><th>SMS number</th><th>Message templates</th><th></th></tr></thead>
                 <tbody>
                   {data.map((c) => (
                     <tr key={c.id}>
@@ -59,6 +54,10 @@ export default function AdminPage() {
                         ))}
                       </td>
                       <td style={{ fontSize: 13 }}>{c.sms_from_number ?? <span className="table__sub">not set</span>}</td>
+                      <td style={{ fontSize: 13 }}>
+                        <Link href={`/admin/clinics/${c.id}/templates`} aria-label={`Message templates for ${c.name}`}>{c.messages.in_use} in use{c.messages.in_review > 0 && `, ${c.messages.in_review} to approve`}</Link>
+                        {c.messages.waiting_cards > 0 && <div className="table__sub">{c.messages.waiting_cards} patient {c.messages.waiting_cards === 1 ? "card has" : "cards have"} no message</div>}
+                      </td>
                       <td><button className="table__btn table__btn--ghost" onClick={() => setAddingTo(c)}>Add user</button></td>
                     </tr>
                   ))}
@@ -67,7 +66,6 @@ export default function AdminPage() {
             </div>
           )}
         </section>
-      </main>
 
       {creating && <CreateModal signInUrl={signInUrl} onClose={() => setCreating(false)}
         onDone={(msg) => { setCreating(false); toast(msg); void reload(); }} />}

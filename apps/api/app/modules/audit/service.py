@@ -43,7 +43,7 @@ def record(
     """Write one audit event in the caller's transaction. Never log phone, email or message bodies in meta."""
     ev = AuditEvent(
         tenant_id=tenant_id, event_type=event_type, summary=summary, status=status,
-        actor_type=actor_type, actor_id=actor_id, patient_id=patient_id, action_id=action_id, meta=meta or {},
+        actor_type=actor_type, actor_id=actor_id and actor_id[:64], patient_id=patient_id, action_id=action_id, meta=meta or {},
     )
     db.add(ev)
     return ev

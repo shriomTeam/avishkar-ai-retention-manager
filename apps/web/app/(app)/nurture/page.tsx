@@ -2,14 +2,15 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { api, post, useApi } from "@/lib/api";
-import { useMe } from "@/components/me";
+import { useCan } from "@/components/me";
 import { useToast } from "@/components/toast";
 import { Crumb, Empty, ErrorState, Loading, Metric, Modal } from "@/components/ui";
 import { ClientFileModal } from "@/components/client-file-upload";
+import { EditWhy, NOTHING_SAID, type Said, saidBody } from "@/components/edit-why";
 import { HowMade, type Made } from "@/components/how-made";
 import { locale, T, useT } from "@/lib/i18n";
 
-type Step = { step: string; name: string; at: string; action_id: string | null; status: string; channel: string | null; draft: string | null; subject: string | null; script?: string | null; outcome?: string | null; attempts?: number; note?: string | null; made?: Made | null };
+type Step = { step: string; name: string; at: string; action_id: string | null; status: string; channel: string | null; draft: string | null; takes_feedback?: boolean; subject: string | null; script?: string | null; outcome?: string | null; attempts?: number; note?: string | null; made?: Made | null };
 type Row = {
   id: string; patient_id: string; name: string; contact: { sms: boolean; email: boolean; phone: boolean };
   family: string; service: string; last_visit: string; interval_days: number; due_on: string; days_until_due: number;
@@ -57,8 +58,9 @@ function useDate() {
 
 export default function NurturePage() {
   const { t, tn } = useT();
-  const me = useMe();
-  const owner = me?.user.role === "owner";
+  const can = useCan();
+  const owner = can("templates.manage");
+  const canImport = can("data.import");
   const [tab, setTab] = useState<"clients" | "services" | "workflow">("clients");
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>("today");
   const { data, error, loading, reload } = useApi<Page>(`/nurture${filter === "all" ? "" : `?stage=${filter}`}`);
@@ -96,11 +98,11 @@ export default function NurturePage() {
           <div className="sub">{t("Keep every client on their treatment cycle with steps you choose. By default: a thank-you after each visit, a reminder before the next session is due, then a follow-up and a call from the front desk. Every morning the app finds who is due a step and prepares a draft for you to approve.")}</div>
         </div>
         <div className="nurture__actions">
-          {owner && <button className="table__btn table__btn--ghost" onClick={() => setImporting(true)}><i className="ti ti-upload" /> {t("Import client file")}</button>}
-          <button className="table__btn" onClick={run} disabled={running || !!empty}
+          {canImport && <button className="table__btn table__btn--ghost" onClick={() => setImporting(true)}><i className="ti ti-upload" /> {t("Import client file")}</button>}
+          {can("messages.send") && <button className="table__btn" onClick={run} disabled={running || !!empty}
             title={t("Checks every client and prepares today's thank-yous, reminders and calls as drafts to approve. This also runs every morning by itself.")}>
             <i className="ti ti-sparkles" /> {running ? t("Checking…") : t("Find who to contact today")}
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -117,7 +119,7 @@ export default function NurturePage() {
           <div>
             <div className="card__title">{t("Start with your client file")}</div>
             <p>{t("Export your appointments from your booking software (Planity, Fresha, Zenoti or a spreadsheet) as Excel or CSV, in French or English. The same upload fills Dormant patients and Nurture, and is also in Settings > Connections.")}</p>
-            {owner ? <button className="table__btn" onClick={() => setImporting(true)}>{t("Import client file")}</button> : <p>{t("Ask the account owner to import it.")}</p>}
+            {canImport ? <button className="table__btn" onClick={() => setImporting(true)}>{t("Import client file")}</button> : <p>{t("Ask the account owner to import it.")}</p>}
           </div>
         </div>
       ) : (
@@ -159,8 +161,9 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
   const { t, tn, mt } = useT();
   const fmt = useDate();
   const toast = useToast();
+  const canSend = useCan()("messages.send");
   const [busy, setBusy] = useState<string | null>(null);
-  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);  // the card whose draft is open for changes
+  const [editing, setEditing] = useState<{ id: string; text: string; said: Said } | null>(null);  // the card whose draft is open for changes
   const [open, setOpen] = useState<Set<string>>(new Set());  // cards showing their whole draft or script
   const toggleOpen = (id: string) => setOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const [logging, setLogging] = useState<{ row: Row; actionId: string; note: string } | null>(null);  // the call being logged
@@ -247,7 +250,7 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
             {pending && (
               <div className={`note__preview${isCall ? " note__preview--plain" : ""}`}>
                 <span className="note__preview-label">{isCall ? t("Call script") : `${t(pending.name)} · ${pending.channel === "email" ? t("Email") : t("Text message")}`}</span>
-                {!isCall && pending.status === "awaiting_approval" && pending.action_id && (
+                {canSend && !isCall && pending.status === "awaiting_approval" && pending.action_id && (
                   <div className="nurture__channels" role="group" aria-label={t("Send as")}>
                     {(["sms", "email"] as const).map((ch) => {
                       const allowed = ch === "sms" ? r.contact.sms : r.contact.email;
@@ -264,11 +267,14 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
                 )}
                 {pending.subject && !isCall && <div className="nurture__subject">{mt(pending.subject)}</div>}
                 {edit ? (
-                  <textarea className="note__edit" value={edit.text} maxLength={1000} autoFocus
-                    onChange={(e) => setEditing({ id: r.id, text: e.target.value })} aria-label={t("Edit message")} />
+                  <>
+                    <textarea className="note__edit" value={edit.text} maxLength={pending.channel === "email" ? 3000 : 1000} autoFocus
+                      onChange={(e) => setEditing({ ...edit, text: e.target.value })} aria-label={t("Edit message")} />
+                    {pending.takes_feedback && edit.text.trim() !== (pending.draft ?? "").trim() && <EditWhy value={edit.said} onChange={(said) => setEditing({ ...edit, said })} />}
+                  </>
                 ) : (
                   <>
-                    <div className={`nurture__clamp${open.has(r.id) ? " nurture__clamp--open" : ""}`}>{text ? (isCall ? mt(text) : <>&ldquo;{mt(text)}&rdquo;</>) : pending.status === "pending_ai" ? t("Preparing the message…") : <span className="note__none">{t("No approved message fits yet. Write your own, or skip.")} <Link href="/templates">{t("Set up messages")}</Link></span>}</div>
+                    <div className={`nurture__clamp${open.has(r.id) ? " nurture__clamp--open" : ""}`}>{text ? (isCall ? mt(text) : <>&ldquo;{mt(text)}&rdquo;</>) : pending.status === "pending_ai" ? t("Preparing the message…") : <span className="note__none">{t("No approved message fits yet. Write your own, or skip.")}</span>}</div>
                     {text && text.length > 140 && (  // about four lines on a card
                       <button type="button" className="nurture__more" aria-expanded={open.has(r.id)} onClick={() => toggleOpen(r.id)}>
                         {open.has(r.id) ? t("Show less") : t("Show more")}</button>
@@ -280,20 +286,20 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
                 {isCall && pending.note && <div className="nurture__callnote">{t("Note: {text}", { text: pending.note })}</div>}
               </div>
             )}
-            <div className="note__buttons">
+            {canSend && <div className="note__buttons">
               {pending && pending.action_id && (isCall
                 ? <button className="note__btn note__btn--primary" disabled={busy === r.id || pending.status !== "awaiting_approval"}
                     onClick={() => setLogging({ row: r, actionId: pending.action_id!, note: pending.note ?? "" })}>{t("Log the call")}</button>
                 : <button className="note__btn note__btn--primary" disabled={busy === r.id || (edit ? !edit.text.trim() : !pending.draft)}
                     onClick={() => act(r.id, `/actions/${pending.action_id}/approve`, t("Approved. It will be sent within the sending rules."),
-                      edit ? { body: edit.text } : undefined)}>{t("Approve & send")}</button>)}
+                      edit ? { body: edit.text, ...saidBody(edit.said) } : undefined)}>{t("Approve & send")}</button>)}
               {pending && pending.action_id && (
                 <button className="note__btn note__btn--secondary" disabled={busy === r.id}
                   onClick={() => act(r.id, `/actions/${pending.action_id}/skip`, t("Skipped"))}>{t("Skip")}</button>
               )}
               {pending && pending.action_id && !isCall && pending.status === "awaiting_approval" && (
                 <button className="note__btn note__btn--secondary" disabled={busy === r.id}
-                  onClick={() => setEditing(edit ? null : { id: r.id, text: pending.draft ?? "" })}>{edit ? t("Cancel") : pending.draft ? t("Edit") : t("Write your own")}</button>
+                  onClick={() => setEditing(edit ? null : { id: r.id, text: pending.draft ?? "", said: NOTHING_SAID })}>{edit ? t("Cancel") : pending.draft ? t("Edit") : t("Write your own")}</button>
               )}
               {!pending && r.prepare_step && (
                 <button className="note__btn note__btn--primary" disabled={busy === r.id} onClick={() => prepare(r)}
@@ -301,7 +307,7 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
                   {plan.find((s) => s.id === r.prepare_step)?.action === "call" ? t("Prepare the call") : t("Prepare the message")}</button>
               )}
               <PauseButton id={r.id} paused={r.paused} onDone={reload} />
-            </div>
+            </div>}
           </article>
         );
       })}

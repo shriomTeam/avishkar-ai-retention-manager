@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -7,8 +8,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core import permissions as perm
 from app.core.db import get_db
-from app.core.security import Principal, current_principal
+from app.core.security import Principal, require
 from app.modules import outreach, patients, reports, rules, templates
 from app.modules.actions import service
 from app.modules.actions.models import Action
@@ -21,8 +23,10 @@ VIEWS = ("today", "contacted", "booked", "skipped")
 
 
 class ApproveBody(BaseModel):
-    body: str | None = Field(None, max_length=1000)
+    body: str | None = Field(None, max_length=service.EMAIL_LIMIT)  # a text is shorter: see service.approve
     subject: str | None = Field(None, max_length=200)
+    why: Literal["tone", "length", "wrong", "personal", "other"] | None = None  # why staff changed the text, for Avishkar
+    share: bool = False  # staff let Avishkar read the new text
 
 
 class BulkBody(BaseModel):
@@ -85,7 +89,7 @@ def _card(a: Action, p) -> dict:
         "preview": preview, "subject": a.draft_subject, "call_script": a.call_script,
         "primary_label": ("Flag at check-in" if a.channel == "in_person" else "Mark as called") if is_call else "Approve & send",
         "secondary_label": "Script" if is_call else "Edit",
-        "ready": a.draft_body is not None, "ai_fallback": a.ai_fallback, "edited": a.edited,
+        "ready": a.draft_body is not None, "ai_fallback": a.ai_fallback, "edited": a.edited, "takes_feedback": service.takes_feedback(a),
         "block_reason": a.block_reason,
         # The Today score and why this patient is on the list.
         "score": a.score, "reason": a.reason, "attempts": a.attempts or 0,
@@ -167,7 +171,7 @@ def _one_per_patient(rows) -> list[Action]:
 
 
 @router.get("/today")
-def today(view: str = "today", p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+def today(view: str = "today", p: Principal = Depends(require(perm.PATIENTS_VIEW)), db: Session = Depends(get_db)):
     if view not in VIEWS:
         raise HTTPException(400, "Unknown view")
     tenant = get_tenant(db, p.tenant_id)
@@ -239,21 +243,21 @@ def _set(db: Session, p: Principal, action_id: uuid.UUID, channels: list[str]) -
 
 
 @router.post("/actions/{action_id}/channels")
-def change_channels(action_id: uuid.UUID, body: ChannelsBody, p: Principal = Depends(current_principal),
+def change_channels(action_id: uuid.UUID, body: ChannelsBody, p: Principal = Depends(require(perm.MESSAGES_SEND)),
                     db: Session = Depends(get_db)):
     """Staff ticked any mix of Text, Email and Call. Instant: each version is already on the card."""
     return _set(db, p, action_id, body.channels)
 
 
 @router.post("/actions/{action_id}/channel")
-def change_channel(action_id: uuid.UUID, body: ChannelBody, p: Principal = Depends(current_principal),
+def change_channel(action_id: uuid.UUID, body: ChannelBody, p: Principal = Depends(require(perm.MESSAGES_SEND)),
                    db: Session = Depends(get_db)):
     """One channel only."""
     return _set(db, p, action_id, [body.channel])
 
 
 @router.post("/actions/{action_id}/rewrite")
-def rewrite(action_id: uuid.UUID, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+def rewrite(action_id: uuid.UUID, p: Principal = Depends(require(perm.MESSAGES_SEND)), db: Session = Depends(get_db)):
     """Another approved message for this patient, on every channel. No AI: the next one that fits is picked."""
     a = _handle(service.get_action_for_tenant, db, p.tenant_id, action_id)
     if a.status != "awaiting_approval":
@@ -263,7 +267,7 @@ def rewrite(action_id: uuid.UUID, p: Principal = Depends(current_principal), db:
 
 
 @router.post("/actions/bulk-send")
-def bulk_send(body: BulkSendBody, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+def bulk_send(body: BulkSendBody, p: Principal = Depends(require(perm.MESSAGES_BULK_SEND)), db: Session = Depends(get_db)):
     """Send everyone waiting (or the ticked cards) as text or as email. No consent, no send."""
     if body.channel == "email":
         problem = outreach.email_setup_problem(get_tenant(db, p.tenant_id))
@@ -277,17 +281,17 @@ def bulk_send(body: BulkSendBody, p: Principal = Depends(current_principal), db:
 
 
 @router.post("/actions/{action_id}/approve")
-def approve(action_id: uuid.UUID, body: ApproveBody | None = None, p: Principal = Depends(current_principal),
+def approve(action_id: uuid.UUID, body: ApproveBody | None = None, p: Principal = Depends(require(perm.MESSAGES_SEND)),
             db: Session = Depends(get_db)):
     body = body or ApproveBody()
-    result = _handle(service.send_card, db, p.tenant_id, action_id, p.email, body.body, body.subject)
+    result = _handle(service.send_card, db, p.tenant_id, action_id, p.email, body.body, body.subject, body.why, body.share)
     db.commit()  # approvals and outbox rows are one transaction; then hand off
     service.dispatch_outbox(db)
     return {"ok": True, **result}
 
 
 @router.post("/actions/approve-bulk")
-def approve_bulk(body: BulkBody, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+def approve_bulk(body: BulkBody, p: Principal = Depends(require(perm.MESSAGES_BULK_SEND)), db: Session = Depends(get_db)):
     ok, failed = 0, []
     for aid in body.ids:
         try:
@@ -302,21 +306,21 @@ def approve_bulk(body: BulkBody, p: Principal = Depends(current_principal), db: 
 
 
 @router.post("/actions/{action_id}/skip")
-def skip(action_id: uuid.UUID, body: SkipBody | None = None, p: Principal = Depends(current_principal),
+def skip(action_id: uuid.UUID, body: SkipBody | None = None, p: Principal = Depends(require(perm.MESSAGES_SEND)),
          db: Session = Depends(get_db)):
     _handle(service.skip, db, p.tenant_id, action_id, p.email, (body or SkipBody()).reason)
     return {"ok": True}
 
 
 @router.post("/actions/{action_id}/restore")
-def restore(action_id: uuid.UUID, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+def restore(action_id: uuid.UUID, p: Principal = Depends(require(perm.MESSAGES_SEND)), db: Session = Depends(get_db)):
     """Take a patient off the Skipped list. They can be chosen for Today again."""
     _handle(service.restore, db, p.tenant_id, action_id, p.email)
     return {"ok": True}
 
 
 @router.post("/actions/{action_id}/called")
-def called(action_id: uuid.UUID, body: CalledBody | None = None, p: Principal = Depends(current_principal),
+def called(action_id: uuid.UUID, body: CalledBody | None = None, p: Principal = Depends(require(perm.MESSAGES_SEND)),
            db: Session = Depends(get_db)):
     body = body or CalledBody()
     _handle(service.mark_called, db, p.tenant_id, action_id, p.email, body.outcome, body.note)
@@ -324,7 +328,7 @@ def called(action_id: uuid.UUID, body: CalledBody | None = None, p: Principal = 
 
 
 @router.post("/actions/manual", status_code=201)
-def manual(body: ManualBody, p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+def manual(body: ManualBody, p: Principal = Depends(require(perm.MESSAGES_SEND)), db: Session = Depends(get_db)):
     """'Add to Today' and 'Start outreach' buttons."""
     if body.kind not in service.KIND_LABELS:
         raise HTTPException(400, "Unknown action kind")

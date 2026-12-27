@@ -84,3 +84,16 @@ variable "slack_webhook_url" {
   default   = ""
   sensitive = true
 }
+
+variable "mfa_required" {
+  description = "Ask for an authenticator-app code after Google sign-in. Needs the Google provider in Identity Platform and identity_api_key."
+  type        = bool
+  default     = false
+}
+
+variable "identity_api_key" {
+  description = "API key for the Identity Toolkit API (GitHub secret IDENTITY_API_KEY)."
+  type        = string
+  default     = ""
+  sensitive   = true
+}

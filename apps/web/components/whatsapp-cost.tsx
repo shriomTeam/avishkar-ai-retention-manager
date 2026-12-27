@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { api, useApi } from "@/lib/api";
-import { useMe } from "@/components/me";
+import { useCan, useMe } from "@/components/me";
 import { useToast } from "@/components/toast";
 import { Empty, ErrorState, Loading } from "@/components/ui";
 import { locale, T, useT } from "@/lib/i18n";
@@ -65,7 +65,7 @@ function Rates() {
   const { t } = useT();
   const toast = useToast();
   const me = useMe();
-  const owner = me?.user.role === "owner";
+  const canEdit = useCan()("whatsapp.rates");
   const { data, reload } = useApi<Rate[]>("/whatsapp/rates");
   const [form, setForm] = useState({ country: "", category: "marketing", price: "" });
   const [currency, setCurrency] = useState(me?.tenant.currency ?? "USD");
@@ -87,13 +87,13 @@ function Rates() {
               <tr key={r.id}>
                 <td className="table__name">{r.country}</td><td data-label={t("Category")}>{t(CATEGORIES[r.category] ?? r.category)}</td>
                 <td data-label={t("Price")}>{amount(r.price, r.currency)}</td>
-                <td>{owner && <button className="table__btn table__btn--ghost" onClick={() => run(() => api(`/whatsapp/rates/${r.id}`, { method: "DELETE" }))}>{t("Remove")}</button>}</td>
+                <td>{canEdit && <button className="table__btn table__btn--ghost" onClick={() => run(() => api(`/whatsapp/rates/${r.id}`, { method: "DELETE" }))}>{t("Remove")}</button>}</td>
               </tr>
             ))}
           </tbody>
         </table></div>
       )}
-      {owner && (
+      {canEdit && (
         <form onSubmit={(e) => { e.preventDefault(); run(() => api("/whatsapp/rates", { method: "PUT", body: JSON.stringify({ ...form, currency }) })); }}
  className="report-form">
           <label className="field">{t("Country code (FR, BE…)")}<input className="input" value={form.country} maxLength={2} required pattern="[A-Za-z]{2}" onChange={(e) => setForm({ ...form, country: e.target.value })} /></label>
