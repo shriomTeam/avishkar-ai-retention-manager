@@ -44,6 +44,7 @@ class Normalizer:
         self.stats: Counter[str] = Counter()
         self.touched: set[uuid.UUID] = set()  # patients whose derived stats must be recomputed
         self._patients: dict[str, object] = {}
+        self._erased: set[str] = set()  # this platform's ids for anonymised people
         self.history = History(db, tenant_id, source, via="file" if keep_blanks else "platform")
 
     def record_history(self) -> None:
@@ -81,7 +82,23 @@ class Normalizer:
 
     # ----- entities -----
 
+    def _refuse(self, external_id: str) -> None:
+        if external_id not in self._erased:
+            self._erased.add(external_id)
+            self.stats["anonymised_skipped"] += 1
+
     def _client(self, g: GuestDTO):
+        """Returns None for an anonymised person: nothing about them is saved."""
+        if g.external_id in self._erased:
+            return None
+        known = patients.find_patient_by_external(self.db, self.tenant_id, self.source, g.external_id)
+        match = None
+        if known is None or not (known.email or known.phone):  # someone new to us, or not identified until now
+            match = patients.erased_match(self.db, self.tenant_id, self.source, g.external_id, g.first_name,
+                                          g.last_name, g.email, g.phone)
+        if match == "same":
+            self._refuse(g.external_id)
+            return None
         self.history.see_client(g.external_id)
         p = patients.upsert_patient(
             self.db, self.tenant_id, self.source, g.external_id,
@@ -90,6 +107,9 @@ class Normalizer:
             **{k: v for k, v in (("sms_opt_in", g.sms_opt_in), ("email_opt_in", g.email_opt_in)) if k not in g.no_column},
             **({"gender": g.gender} if g.gender else {}),  # a file without it must not wipe what we know
         )
+        if match == "contact" and not patients.suppression(self.db, p.id):
+            patients.suppress(self.db, p, "clinic_flag", "shares contact with an anonymised patient")
+            self.stats["do_not_contact"] += 1
         self._patients[g.external_id] = p
         self.touched.add(p.id)
         self.stats["clients"] += 1
@@ -98,7 +118,7 @@ class Normalizer:
     def patient_for(self, external_id: str | None, fallback: GuestDTO | None = None):
         """Find the patient. If missing, create it from `fallback` (client details found on the same row of
         an appointment file) before falling back to an empty placeholder."""
-        if not external_id:
+        if not external_id or external_id in self._erased:
             return None
         self.history.see_client(external_id)
         p = self._patients.get(external_id) or patients.find_patient_by_external(
@@ -109,6 +129,9 @@ class Normalizer:
                 return self._client(dto)
         if p is None and fallback is not None:
             return self._client(fallback)
+        if p is None and patients.erased_match(self.db, self.tenant_id, self.source, external_id) == "same":
+            self._refuse(external_id)
+            return None
         if p is None:  # placeholder; a later client event or sync fills in the name and consent
             p = patients.upsert_patient(self.db, self.tenant_id, self.source, external_id)
             self.stats["placeholder_clients"] += 1
@@ -117,6 +140,8 @@ class Normalizer:
 
     def _appointment(self, a: AppointmentDTO):
         p = self.patient_for(a.guest_external_id, a.guest)
+        if p is None and a.guest_external_id in self._erased:
+            return
         if a.guest and a.guest.gender:  # the client may be known from an earlier file that did not say
             p.gender = a.guest.gender
         fields = self._given(service_name=a.service_name, service_category=a.service_category,
@@ -135,6 +160,8 @@ class Normalizer:
 
     def _sale(self, s: SaleDTO):
         p = self.patient_for(s.guest_external_id)
+        if p is None and s.guest_external_id in self._erased:
+            return
         patients.upsert_sale(
             self.db, self.tenant_id, self.source, s.external_id, **self._given(patient_id=p.id if p else None),
             number=s.number, sold_at=s.sold_at, total=s.total, status=s.status,

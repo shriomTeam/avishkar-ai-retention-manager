@@ -317,7 +317,7 @@ def iter_features(db: Session, tenant_id: uuid.UUID, now: datetime | None = None
     sales = _sales_by_patient(db, tenant_id)
 
     out: list[Features] = []
-    for p in db.scalars(select(Patient).where(Patient.tenant_id == tenant_id)):
+    for p in db.scalars(select(Patient).where(Patient.tenant_id == tenant_id, Patient.anonymised_at.is_(None))):
         past = [a for a in appts.get(p.id, []) if a.start_at <= now]
         misses = 0
         for a in reversed(past):  # newest first: count the unbroken run of no-shows and cancellations
@@ -390,7 +390,7 @@ def list_segment(db: Session, tenant_id: uuid.UUID, segment: str, *, level: str 
                  min_days: int | None = None, max_days: int | None = None, now: datetime | None = None,
                  limit: int = 200) -> list[Patient]:
     now = now or datetime.now(timezone.utc)
-    stmt = select(Patient).where(Patient.tenant_id == tenant_id, Patient.segment == segment)
+    stmt = select(Patient).where(Patient.tenant_id == tenant_id, Patient.segment == segment, Patient.anonymised_at.is_(None))
     if level:
         stmt = stmt.where(Patient.risk_level == level)
     if min_days is not None:
@@ -405,7 +405,7 @@ def query_segment(db: Session, tenant_id: uuid.UUID, segment: str, *, search: st
                   ids: list[uuid.UUID] | None = None, offset: int = 0, limit: int | None = None) -> tuple[list[Patient], int]:
     """Everyone in a segment (no 200 cap), highest spend first, with an optional name or email search and paging.
     Returns the page and the total that match."""
-    stmt = select(Patient).where(Patient.tenant_id == tenant_id, Patient.segment == segment)
+    stmt = select(Patient).where(Patient.tenant_id == tenant_id, Patient.segment == segment, Patient.anonymised_at.is_(None))
     if ids is not None:
         stmt = stmt.where(Patient.id.in_(ids))
     if search and search.strip():
@@ -421,7 +421,8 @@ def query_segment(db: Session, tenant_id: uuid.UUID, segment: str, *, search: st
 
 def segment_counts(db: Session, tenant_id: uuid.UUID) -> dict:
     rows = db.execute(select(Patient.segment, Patient.risk_level, func.count(), func.coalesce(func.sum(Patient.ltv), 0))
-                      .where(Patient.tenant_id == tenant_id).group_by(Patient.segment, Patient.risk_level)).all()
+                      .where(Patient.tenant_id == tenant_id, Patient.anonymised_at.is_(None))
+                      .group_by(Patient.segment, Patient.risk_level)).all()
     total = sum(r[2] for r in rows)
     out = {"total": total, "critical": 0, "high": 0, "watch": 0, "dormant": 0, "dormant_ltv": Decimal(0)}
     for seg, level, n, ltv in rows:
@@ -535,6 +536,18 @@ def practitioners(db: Session, tenant_id: uuid.UUID) -> list[str]:
 
 def genders_known(db: Session, tenant_id: uuid.UUID) -> bool:
     return db.scalar(select(Patient.id).where(Patient.tenant_id == tenant_id, Patient.gender.is_not(None)).limit(1)) is not None
+
+
+# ---------- anonymising ----------
+
+def wipe_identity(db: Session, p: Patient, by: str) -> None:
+    """Remove who this is from the patient row and block every contact. Figures (visits, spend, dates) stay."""
+    p.first_name, p.last_name, p.email, p.phone, p.gender = "", "", None, None, None
+    p.external_id = f"erased:{p.id}"
+    p.sms_opt_in = p.email_opt_in = False
+    p.source_updated_at, p.signals, p.risk_score, p.risk_level, p.predicted_lapse_days = None, [], 0, None, None
+    p.anonymised_at = datetime.now(timezone.utc)
+    suppress(db, p, "erasure", by)
 
 
 # ---------- do not contact ----------

@@ -77,12 +77,19 @@ def query(db: Session, tenant_id: uuid.UUID, group: str | None = None, days: int
     return list(db.scalars(stmt.order_by(AuditEvent.ts.desc()).limit(limit)))
 
 
-def to_csv(events: list[AuditEvent]) -> str:
+def display(e: AuditEvent, names: dict) -> str:
+    """Entries hold the patient's id only. The name is put in front when the log is read, so it follows a rename
+    and disappears when the patient is anonymised."""
+    name = names.get(e.patient_id)
+    return f"{name} - {e.summary}" if name else e.summary
+
+
+def to_csv(events: list[AuditEvent], names: dict | None = None) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["timestamp_utc", "event_type", "status", "actor_type", "actor_id", "summary"])
     for e in events:
-        w.writerow([e.ts.isoformat(), e.event_type, e.status, e.actor_type, e.actor_id or "", _csv_safe(e.summary)])
+        w.writerow([e.ts.isoformat(), e.event_type, e.status, e.actor_type, e.actor_id or "", _csv_safe(display(e, names or {}))])
     return buf.getvalue()
 
 
@@ -91,7 +98,7 @@ def _csv_safe(v: str) -> str:
     return "'" + v if v[:1] in ("=", "+", "-", "@") else v
 
 
-def to_pdf(events: list[AuditEvent], title: str) -> bytes:
+def to_pdf(events: list[AuditEvent], title: str, names: dict | None = None) -> bytes:
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import getSampleStyleSheet
     from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
@@ -103,7 +110,7 @@ def to_pdf(events: list[AuditEvent], title: str) -> bytes:
     for e in events:
         rows.append([
             e.ts.strftime("%Y-%m-%d %H:%M"), e.event_type, e.status, e.actor_id or e.actor_type,
-            Paragraph(e.summary.replace("&", "&amp;").replace("<", "&lt;"), styles["BodyText"]),
+            Paragraph(display(e, names or {}).replace("&", "&amp;").replace("<", "&lt;"), styles["BodyText"]),
         ])
     table = Table(rows, colWidths=[90, 90, 60, 100, 440], repeatRows=1)
     table.setStyle(TableStyle([

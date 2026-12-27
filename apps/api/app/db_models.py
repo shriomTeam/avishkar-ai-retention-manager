@@ -10,6 +10,7 @@ from app.modules.outreach.models import Message  # noqa: F401
 from app.modules.patients.models import (  # noqa: F401
     Appointment,
     CatalogService,
+    ErasedIdentity,
     InventoryItem,
     Patient,
     PatientPackage,

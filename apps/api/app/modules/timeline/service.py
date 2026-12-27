@@ -17,7 +17,7 @@ from app.modules.patients import Appointment, Patient
 TYPES = ["message_sent", "delivered", "delivery_failed", "send_failed", "blocked", "help_text_sent", "reply",
          "call_done", "call_attempt", "skip", "opt_out", "opt_in", "do_not_contact", "record_added", "record_changed",
          "booked", "booking_changed", "booking_cancelled", "no_show", "visit", "booking_channel_set",
-         "sentiment_corrected"]
+         "sentiment_corrected", "anonymised"]
 
 
 def timeline(db: Session, patient: Patient) -> dict:
@@ -36,7 +36,7 @@ def timeline(db: Session, patient: Patient) -> dict:
     out = [_entry(e, acts.get(e.action_id), by_id, by_action, by_appointment) for e in events]
     out.sort(key=lambda x: x.pop("_order"), reverse=True)
     return {
-        "patient": {"id": str(patient.id), "name": patient.full_name, "phone": patient.phone, "email": patient.email,
+        "patient": {"id": str(patient.id), "name": patient.full_name, "anonymised": patient.anonymised_at is not None, "phone": patient.phone, "email": patient.email,
                     "sms_opted_out": patient.sms_opted_out_at is not None,
                     "email_opted_out": patient.email_opted_out_at is not None},
         "appointments": [{"id": str(a.id), "service": a.service_name, "start_at": a.start_at.isoformat(),

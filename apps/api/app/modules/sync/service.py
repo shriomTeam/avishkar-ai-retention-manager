@@ -108,7 +108,7 @@ def sync_connection(db: Session, conn: Connection, now: datetime | None = None) 
         emit("sync_failed", tenant_id=conn.tenant_id, ref=conn.id, error=exc)
         mark_synced(conn, error=str(exc))
         audit.record(db, conn.tenant_id, "sync_failed", f"{conn.provider} sync failed", status="escalated",
-                     meta={"error": str(exc)[:300]})
+                     meta={"error": type(exc).__name__})  # the message may quote patient data
     finally:
         poller.close()
     return stats
@@ -225,7 +225,7 @@ def ingest_csv(db: Session, tenant_id: uuid.UUID, provider: str, entity: str, da
                        payload={"filename": filename[:200], "bytes": len(data)},
                        processed_at=datetime.now(timezone.utc)))
     audit.record(db, tenant_id, "csv_import", f"{provider} CSV import ({entity}): "
-                 f"{sum(v for k, v in stats.items() if k != 'skipped')} rows saved, {len(skipped)} skipped",
+                 f"{sum(v for k, v in stats.items() if k not in ('skipped', 'anonymised_skipped', 'do_not_contact'))} rows saved, {len(skipped)} skipped",
                  status="sent", meta=stats)
     return {"stats": stats, "skipped": skipped[:20]}
 

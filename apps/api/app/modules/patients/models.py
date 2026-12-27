@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -49,9 +49,12 @@ class Patient(Base):
     predicted_lapse_days: Mapped[int | None] = mapped_column(Integer)
     scored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = created_col()
+    anonymised_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # identifiers wiped for good
 
     @property
     def full_name(self) -> str:
+        if self.anonymised_at:
+            return "Anonymised patient"
         return f"{self.first_name} {self.last_name}".strip() or "Unknown patient"
 
 
@@ -69,6 +72,20 @@ class Suppression(Base):
     created_by: Mapped[str] = mapped_column(String(320), default="")
     created_at: Mapped[datetime] = created_col()
     lifted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ErasedIdentity(Base):
+    """A keyed hash of one identifier of an anonymised patient (see erased.py)."""
+
+    __tablename__ = "erased_identities"
+    __table_args__ = (Index("ix_erased_identities_digest", "tenant_id", "digest"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.tenants.id"))
+    patient_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.patients.id"))
+    kind: Mapped[str] = mapped_column(String(16))  # source_id | name | email | phone
+    digest: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = created_col()
 
 
 class Appointment(Base):

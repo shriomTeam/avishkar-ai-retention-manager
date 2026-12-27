@@ -87,6 +87,8 @@ def list_conversations(filter: str = Query("all", pattern="^(all|needs_reply)$")
     out = []
     for m in latest:
         pat, pend = people.get(m.patient_id), pending.get(m.patient_id)
+        if pat and pat.anonymised_at:
+            continue
         act = actions_by_id.get(m.action_id) if m.action_id else None
         state, label = _state(m, pend, bool(act and act.kind == "reply" and act.approved_by == AUTO_REPLY_BY))
         # A patient's text with no open card is dealt with (STOP, "thanks", resolved by staff), once it has been processed.

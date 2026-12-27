@@ -1,7 +1,8 @@
 "use client";
 import { use, useState } from "react";
-import { api, useApi } from "@/lib/api";
-import { Crumb, Empty, ErrorState, Loading } from "@/components/ui";
+import { api, post, useApi } from "@/lib/api";
+import { useMe } from "@/components/me";
+import { Crumb, Empty, ErrorState, Loading, Modal } from "@/components/ui";
 import { useToast } from "@/components/toast";
 import { locale, T, useT } from "@/lib/i18n";
 
@@ -13,7 +14,7 @@ type Ev = {
   via: string | null; to: string | null; demo: boolean;
 };
 type Data = {
-  patient: { id: string; name: string; phone: string | null; email: string | null; sms_opted_out: boolean; email_opted_out: boolean };
+  patient: { id: string; name: string; anonymised: boolean; phone: string | null; email: string | null; sms_opted_out: boolean; email_opted_out: boolean };
   appointments: Appt[]; events: Ev[];
 };
 
@@ -25,6 +26,7 @@ const TITLES: Record<string, string> = {
   record_changed: T("Client details changed"), booked: T("Booking"), booking_changed: T("Booking changed"),
   booking_cancelled: T("Booking cancelled"), no_show: T("Did not come"), visit: T("Visit"),
   booking_channel_set: T("Booking channel set"), sentiment_corrected: T("Reply sentiment corrected"),
+  anonymised: T("Patient anonymised"),
 };
 const CHANNELS: Record<string, string> = {
   sms: T("Text message"), email: T("Email"), call: T("Call"), whatsapp: "WhatsApp", in_person: T("In person"),
@@ -54,6 +56,8 @@ export default function PatientPage({ params }: { params: Promise<{ id: string }
   const toast = useToast();
   const { data, error, loading, reload } = useApi<Data>(`/patients/${id}/timeline`);
   const [busy, setBusy] = useState(false);
+  const [erasing, setErasing] = useState(false);
+  const owner = useMe()?.user.role === "owner";
 
   const save = async (path: string, body: object) => {
     setBusy(true);
@@ -95,12 +99,18 @@ export default function PatientPage({ params }: { params: Promise<{ id: string }
 
   return (
     <>
-      <Crumb items={[t("Patient"), patient.name]} />
-      <h1>{patient.name}</h1>
+      <Crumb items={[t("Patient"), patient.anonymised ? t("Anonymised patient") : patient.name]} />
+      <h1>{patient.anonymised ? t("Anonymised patient") : patient.name}</h1>
       <div className="sub">
         {[patient.phone, patient.email, patient.sms_opted_out ? t("Opted out of texts") : null,
           patient.email_opted_out ? t("Opted out of email") : null].filter(Boolean).join(" · ")}
       </div>
+
+      {owner && !patient.anonymised && (
+        <button className="table__btn table__btn--ghost" onClick={() => setErasing(true)}>{t("Anonymise patient…")}</button>
+      )}
+      {erasing && <Anonymise id={id} name={patient.name} onClose={() => setErasing(false)}
+        onDone={async () => { setErasing(false); toast(t("Patient anonymised")); await reload(); }} />}
 
       {appointments.length > 0 && (
         <table className="table">
@@ -153,5 +163,42 @@ export default function PatientPage({ params }: { params: Promise<{ id: string }
         </table>
       )}
     </>
+  );
+}
+
+type Plan = { same_person: { id: string; name: string }[]; shares_contact: { id: string; name: string }[] };
+
+/** The confirmation step: says what goes, what stays and which other records are involved. */
+function Anonymise({ id, name, onClose, onDone }: { id: string; name: string; onClose: () => void; onDone: () => void }) {
+  const { t } = useT();
+  const { data, error } = useApi<Plan>(`/patients/${id}/anonymise`);
+  const [sure, setSure] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const run = async () => {
+    setBusy(true); setErr(null);
+    try { await post(`/patients/${id}/anonymise`, { confirm: true }); onDone(); }
+    catch (e) { setErr(e instanceof Error ? e.message : t("Could not do that")); setBusy(false); }
+  };
+  return (
+    <Modal title={t("Anonymise {name}?", { name })} onClose={onClose}>
+      <p>{t("Name, email, phone, message texts and notes are removed for good, and this person can no longer be contacted. Visit dates, services and amounts stay, so reports do not change.")}</p>
+      <p><strong>{t("This cannot be undone.")}</strong></p>
+      {data && data.same_person.length > 0 && (
+        <p>{t("Other records of the same person (same name and contact), anonymised too: {n}", { n: data.same_person.length })}</p>
+      )}
+      {data && data.shares_contact.length > 0 && (
+        <p>{t("Not included: these share the email or phone under another name: {names}", { names: data.shares_contact.map((r) => r.name).join(", ") })}</p>
+      )}
+      <label className="upload__consent">
+        <input type="checkbox" checked={sure} onChange={(e) => setSure(e.target.checked)} />
+        <span>{t("I understand this cannot be undone")}</span>
+      </label>
+      {(err || error) && <div className="form-error" role="alert">{err || error}</div>}
+      <div className="modal__actions">
+        <button type="button" className="conn__btn" onClick={onClose}>{t("Cancel")}</button>
+        <button type="button" className="conn__btn conn__btn--primary" disabled={!sure || busy || !data} onClick={run}>{t("Anonymise")}</button>
+      </div>
+    </Modal>
   );
 }

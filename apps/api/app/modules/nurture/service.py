@@ -311,6 +311,7 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
     journeys = refresh_journeys(db, tenant, now)
     stats = {"rows": len(table.rows), "clients": len(clients), "visits": len(visits), "skipped": len(skipped),
              "services": len(services), "new_services": new_services, "journeys": journeys}
+    stats.update({k: norm.stats[k] for k in ("anonymised_skipped", "do_not_contact") if norm.stats[k]})
     db.add(NurtureImport(tenant_id=tenant.id, filename=filename[:200], sheet=table.sheet[:200],
                          signature=importer.header_signature(table.headers), mapping=mapping,
                          options={"consent": consent, "date_order": order}, stats=stats, created_by=user_email))
@@ -491,7 +492,9 @@ def refresh_journeys(db: Session, tenant: Tenant, now: datetime | None = None) -
     last: dict[tuple, tuple] = {}  # (patient, family) -> (start, service name, interval)
     next_appt: dict[uuid.UUID, datetime] = {}
     for a in db.scalars(select(patients.Appointment).where(patients.Appointment.tenant_id == tenant.id,
-                                                           patients.Appointment.status.in_(("closed", "booked")))):
+                                                           patients.Appointment.status.in_(("closed", "booked")),
+                                                           patients.Appointment.patient_id.not_in(select(patients.Patient.id).where(
+                                                               patients.Patient.anonymised_at.is_not(None))))):
         if a.status == "booked" and a.start_at > now:
             if a.patient_id not in next_appt or a.start_at < next_appt[a.patient_id]:
                 next_appt[a.patient_id] = a.start_at
