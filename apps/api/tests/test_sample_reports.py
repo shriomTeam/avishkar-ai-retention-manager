@@ -20,7 +20,7 @@ def test_sample_clinic_figures(db):
     r = monthly.monthly(db, tenant.id, month, NOW)
     assert (r["contacted"], r["replied"], r["positive"], r["booked"], r["returned"]) == (8, 3, 1, 3, 2)
     assert (r["estimated_revenue"], r["no_price"], r["visit_day_sales"], r["visits_with_sale"], r["upcoming"]) == (210.0, 1, 150.0, 1, 1)
-    assert r["updating"] is False
+    assert r["updating"] is False and r["possible_bookings"] == 1
     by = {c["channel"]: (c["booked"], c["returned"], c["estimated_revenue"], c["no_price"], c["visit_day_sales"]) for c in r["by_channel"]}
     assert by == {"telephone": (1, 1, 120.0, 0, 150.0), "whatsapp": (1, 1, 90.0, 0, 0.0),
                   "planity": (1, 0, 0.0, 1, 0.0), "unknown": (0, 0, 0.0, 0, 0.0)}

@@ -119,6 +119,9 @@ def build(db: Session, now: datetime, owner: str = OWNER, staff: str = STAFF):
     call(gina, day(10), "left_voicemail")
     send(hugo, day(11))
     reply(hugo, day(11, 12), "negative", "Too expensive for me.")
+    patients.upsert_appointment(  # no booking date: shown as a possible booking, never counted
+        db, tenant.id, "sample", "A-S8", patient_id=hugo.id, service_name="Facial", start_at=day(22),
+        booked_at=None, status="closed", price=Decimal("70"), booking_channel=None).first_seen_at = day(14)
 
     send(jules, day(6, 11), channel="whatsapp", category="marketing")
     send(ines, day(12), channel="whatsapp", category="utility")  # no utility rate: unpriced
