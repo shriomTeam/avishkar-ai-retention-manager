@@ -3,7 +3,7 @@ import { useState } from "react";
 import { api, useApi } from "@/lib/api";
 import { useMe } from "@/components/me";
 import { useToast } from "@/components/toast";
-import { Empty, ErrorState, Loading, Metric } from "@/components/ui";
+import { Empty, ErrorState, Loading } from "@/components/ui";
 import { locale, T, useT } from "@/lib/i18n";
 
 type Sum = { messages: number; unpriced: number; costs: Record<string, number> };
@@ -17,36 +17,46 @@ const amount = (n: number, currency: string) =>
 export function WhatsAppCost({ month }: { month: string }) {
   const { t } = useT();
   const { data, error, reload } = useApi<Report>(`/whatsapp/report?month=${month}`);
-  const cost = (s: Sum) =>
-    [...Object.entries(s.costs).map(([c, n]) => amount(n, c)), s.unpriced ? t("Unpriced: {n}", { n: s.unpriced }) : null]
-      .filter(Boolean).join(" · ");
+  const money = (s: Sum) => Object.entries(s.costs).map(([c, n]) => amount(n, c)).join(" · ");
+  const unpriced = (s: Sum) => t("Unpriced: {n}", { n: s.unpriced });
+  const total = data?.total;
   return (
-    <>
-      <h2 className="h2">{t("WhatsApp cost")}</h2>
+    <div className="card report-card">
+      <div className="card__title">{t("WhatsApp cost")}</div>
       {error ? <ErrorState message={error} onRetry={reload} /> : !data ? <Loading rows={1} height={60} />
         : !data.connected ? <Empty title={t("WhatsApp not connected")} />
-        : !data.total || data.total.messages === 0 ? <Empty title={t("No WhatsApp messages delivered in this month")} />
+        : !total || total.messages === 0 ? <Empty title={t("No WhatsApp messages delivered in this month")} />
         : (
           <>
-            <div className="metrics">
-              <Metric label={t("Messages delivered this month")} value={String(data.total.messages)} />
-              <Metric label={t("Cost this month")} value={cost(data.total)} />
+            <div className="report-total">
+              <div>
+                <div className="metric__label">{t("Cost this month")}</div>
+                <div className="metric__value">{money(total) || unpriced(total)}</div>
+                {money(total) && total.unpriced > 0 && <div className="metric__note">{unpriced(total)}</div>}
+              </div>
+              <div>
+                <div className="metric__label">{t("Messages delivered this month")}</div>
+                <div className="metric__value">{total.messages}</div>
+              </div>
             </div>
-            <table className="table">
-              <thead><tr><th>{t("Day")}</th><th>{t("Messages")}</th><th>{t("Cost")}</th></tr></thead>
-              <tbody>
-                {data.days.map((d) => (
-                  <tr key={d.date}>
-                    <td>{new Date(`${d.date}T12:00:00`).toLocaleDateString(locale(), { dateStyle: "medium" })}</td>
-                    <td>{d.messages}</td><td>{cost(d)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <div className="report-scroll">
+              <table className="table report-table">
+                <thead><tr><th>{t("Day")}</th><th>{t("Messages")}</th><th>{t("Cost")}</th></tr></thead>
+                <tbody>
+                  {data.days.map((d) => (
+                    <tr key={d.date}>
+                      <td>{new Date(`${d.date}T12:00:00`).toLocaleDateString(locale(), { dateStyle: "medium" })}</td>
+                      <td>{d.messages}</td>
+                      <td>{money(d)} {d.unpriced > 0 && <span className="risk-pill badge--neutral">{unpriced(d)}</span>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </>
         )}
       <Rates />
-    </>
+    </div>
   );
 }
 
@@ -66,25 +76,26 @@ function Rates() {
     catch (e) { setErr(e instanceof Error ? e.message : t("Could not do that")); }
   };
   return (
-    <div style={{ marginTop: 16 }}>
+    <div className="report-rates">
       <div className="card__title">{t("Rates per delivered message")}</div>
       <div className="table__sub">{t("A new or changed rate applies to messages delivered from now on.")}</div>
       {data && data.length > 0 && (
-        <table className="table">
+        <div className="report-scroll"><table className="table report-table report-table--stack">
           <thead><tr><th>{t("Country")}</th><th>{t("Category")}</th><th>{t("Price")}</th><th /></tr></thead>
           <tbody>
             {data.map((r) => (
               <tr key={r.id}>
-                <td>{r.country}</td><td>{t(CATEGORIES[r.category] ?? r.category)}</td><td>{amount(r.price, r.currency)}</td>
+                <td className="table__name">{r.country}</td><td data-label={t("Category")}>{t(CATEGORIES[r.category] ?? r.category)}</td>
+                <td data-label={t("Price")}>{amount(r.price, r.currency)}</td>
                 <td>{owner && <button className="table__btn table__btn--ghost" onClick={() => run(() => api(`/whatsapp/rates/${r.id}`, { method: "DELETE" }))}>{t("Remove")}</button>}</td>
               </tr>
             ))}
           </tbody>
-        </table>
+        </table></div>
       )}
       {owner && (
         <form onSubmit={(e) => { e.preventDefault(); run(() => api("/whatsapp/rates", { method: "PUT", body: JSON.stringify({ ...form, currency }) })); }}
-          style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "end" }}>
+ className="report-form">
           <label className="field">{t("Country code (FR, BE…)")}<input className="input" value={form.country} maxLength={2} required pattern="[A-Za-z]{2}" onChange={(e) => setForm({ ...form, country: e.target.value })} /></label>
           <label className="field">{t("Category")}
             <select className="input" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>

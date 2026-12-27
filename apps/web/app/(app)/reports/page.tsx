@@ -2,10 +2,10 @@
 import { useState } from "react";
 import { useApi, money } from "@/lib/api";
 import { useMe } from "@/components/me";
-import { MonthlyReport } from "@/components/monthly-report";
+import { MonthlyReport, type Month } from "@/components/monthly-report";
 import { WhatsAppCost } from "@/components/whatsapp-cost";
 import { Crumb, Empty, ErrorState, Loading, Metric } from "@/components/ui";
-import { tr, useT } from "@/lib/i18n";
+import { locale, tr, useT } from "@/lib/i18n";
 
 type R = {
   metrics: { patients_recovered: number; patients_recovered_prev: number; revenue_recovered: number; revenue_recovered_prev: number; messages_sent: number; reply_rate: number; bookings: number; possible_bookings: number; msg_to_book_rate: number };
@@ -40,12 +40,29 @@ export default function ReportsPage() {
   const zone = useMe()?.tenant.timezone;
   const thisMonth = new Date().toLocaleDateString("sv-SE", { timeZone: zone }).slice(0, 7);
   const [month, setMonth] = useState(thisMonth);
+  const monthly = useApi<Month>(`/reports/monthly?month=${month}`);
+  const report = monthly.data?.month === month ? monthly.data : null;  // never show another month's figures
 
   return (
     <section className="page page--active">
       <Crumb items={[t("Workspace"), t("Reports")]} />
-      <h1 className="h1">{t("Reports")}</h1>
-      <div className="sub">{t("What Avishkar has recovered for you. Last 30 days.")}</div>
+      <div className="report-head">
+        <h1 className="h1">{t("Reports")}</h1>
+        <div className="report-head__controls">
+          {report?.updating && <span className="risk-pill badge--high" role="status">{t("Still updating")}</span>}
+          <input className="input" type="month" aria-label={t("Month")} value={month} max={thisMonth} onChange={(e) => e.target.value && setMonth(e.target.value)} />
+        </div>
+      </div>
+      <div className="sub">
+        {t("Counted by the month of the message or call, on the clinic's clock. Each patient counts once.")}
+        {report?.updating && ` ${t("Bookings can still count for this month until {date}.", { date: new Date(`${report.final_on}T12:00:00`).toLocaleDateString(locale(), { dateStyle: "long" }) })}`}
+      </div>
+
+      {monthly.error ? <ErrorState message={monthly.error} onRetry={monthly.reload} />
+        : report ? <MonthlyReport data={report} /> : <Loading rows={3} height={110} />}
+      <WhatsAppCost month={month} />
+
+      <h2 className="h2">{t("Last 30 days")}</h2>
 
       {error ? <ErrorState message={error} onRetry={reload} /> : loading && !data ? <Loading rows={4} height={90} /> : data && m && (
         <>
@@ -96,14 +113,6 @@ export default function ReportsPage() {
           </div>
         </>
       )}
-
-      <h2 className="h2">{t("Monthly report")}</h2>
-      <div className="sub">{t("Counted by the month of the message or call, on the clinic's clock. Each patient counts once.")}</div>
-      <label className="field" style={{ maxWidth: 220 }}>{t("Month")}
-        <input className="input" type="month" value={month} max={thisMonth} onChange={(e) => e.target.value && setMonth(e.target.value)} />
-      </label>
-      <MonthlyReport month={month} />
-      <WhatsAppCost month={month} />
     </section>
   );
 }

@@ -600,3 +600,60 @@ a.nav__item { text-decoration: none; }
 
 .name-link { color: inherit; text-decoration: none; }
 .name-link:hover { text-decoration: underline; }
+
+/* Reports page: the header controls, the stat cards, the funnel and the tables inside cards. */
+.report-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.report-head .h1 { margin: 0; }
+.report-head__controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.report-head__controls .input { width: auto; margin: 0; }
+.metrics.report-stats { grid-template-columns: 1.6fr repeat(3, minmax(0, 1fr)); margin-bottom: 10px; }
+.metric.report-stats__main { background: var(--av-primary); border-color: var(--av-primary); color: var(--av-primary-text); }
+.report-stats__main .metric__label, .report-stats__main .metric__note { color: rgba(255,255,255,.7); }
+.report-stats__main .metric__value { font-size: 46px; color: var(--av-accent); }
+.metric__note { font-size: 12px; line-height: 1.4; margin-top: 6px; color: var(--av-text-muted); }
+.report-note { font-size: 12px; color: var(--av-text-muted); margin-bottom: 24px; }
+.report-card { margin-bottom: 20px; min-width: 0; }
+.report-card .card__title { margin-bottom: 14px; }
+.funnel { list-style: none; margin: 0 0 4px; padding: 0; display: grid; gap: 10px; }
+.funnel__row { display: grid; grid-template-columns: 110px 1fr 40px; align-items: center; gap: 12px; font-size: 14px; }
+.funnel__track { height: 22px; background: var(--av-surface-2); border-radius: var(--radius-sm); overflow: hidden; }
+.funnel__fill { display: block; height: 100%; background: var(--av-primary); border-radius: var(--radius-sm); }
+.funnel__value { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.report-scroll { overflow-x: auto; border: 1px solid var(--av-border); border-radius: var(--radius-md); }
+.table.report-table { min-width: 0; }
+.table.report-table td:nth-child(3) { min-width: 0; }
+.report-muted { color: var(--av-text-muted); }
+.table.report-table--stack th { white-space: normal; vertical-align: bottom; }
+.table.report-table--stack th, .table.report-table--stack td { padding-left: 12px; padding-right: 12px; }
+.funnel + .table__sub { margin-top: 12px; }
+.report-total { display: flex; flex-wrap: wrap; gap: 16px 56px; margin-bottom: 18px; }
+.report-rates { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--av-border); }
+.report-rates > .table__sub { margin-bottom: 12px; }
+.report-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 0 12px; align-items: end; }
+.report-form .table__btn { margin-top: 14px; min-height: 42px; }
+@media (max-width: 1100px) {
+  .metrics.report-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .report-stats__main { grid-column: 1 / -1; }
+}
+@media (max-width: 600px) {
+  .metrics.report-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .report-stats .metric:nth-child(2) { grid-column: 1 / -1; }
+  .report-stats__main .metric__value { font-size: 36px; }
+  .funnel__row { grid-template-columns: 80px 1fr 24px; gap: 8px; font-size: 13px; }
+  .table.report-table th, .table.report-table td { padding-left: 10px; padding-right: 10px; }
+}
+@media (max-width: 760px) {
+  /* Each row becomes a small block with its labels, so no column is hidden off to the side. */
+  .table.report-table--stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .report-table--stack, .report-table--stack tbody, .report-table--stack tr, .report-table--stack td { display: block; }
+  .report-table--stack tr { padding: 10px 0; border-bottom: 1px solid var(--av-border); }
+  .report-table--stack tbody tr:last-child { border-bottom: none; }
+  .table.report-table--stack td { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 3px; padding-bottom: 3px; border: 0; }
+  .report-table--stack td[data-label]::before { content: attr(data-label); color: var(--av-text-muted); font-size: 13px; }
+  .report-table--stack td:empty { display: none; }
+}
+/* A week label that wraps on a phone grows downwards, not over the bar. */
+@media (max-width: 600px) {
+  .bars { height: 208px; padding-bottom: 44px; }
+  .bar__label { bottom: auto; top: calc(100% + 6px); line-height: 1.2; }
+}
