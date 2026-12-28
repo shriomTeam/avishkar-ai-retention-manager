@@ -133,7 +133,7 @@ export default function SecurityPage() {
             {t("A person who is inactive for 15 minutes is signed out, and a sign-in lasts at most 12 hours. Signing out ends the session on the server. The cookie cannot be read by page scripts.")}
           </Point>
           <Point icon="ti-building" title={t("Avishkar staff do not browse your patients")}>
-            {t("Our team uses a separate admin sign-in. It shows clinic setup, patient counts, the names of services and staff, and how often you change a message and why. It shows your new text only if you choose to share it. We then take out the patient's name, email addresses, links and phone numbers where our system finds them. It does not show patient records.")}
+            {t("Our team uses a separate admin sign-in. It shows clinic setup, patient counts, the names of services and staff, and how often you approve, change or swap a message, with the reason you give for a change. It shows your new text only if you choose to share it. We then take out the patient's name, email addresses, links and phone numbers where our system finds them. It does not show patient records.")}
           </Point>
         </Area>
 

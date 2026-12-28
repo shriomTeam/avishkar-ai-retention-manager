@@ -104,7 +104,7 @@ export default function TemplatesPage() {
       ) : tab === "feedback" ? (
         d.changes.length === 0 ? <Empty title={t("No changes yet")} text={t("When the clinic changes a message before sending it, the reason shows here, and the new text if the clinic chose to share it.")} /> : (
           <>
-            <p className="tpl__waiting">{t("The clinic changed these messages before sending them. You see the new text only when the clinic chose to share it.")}</p>
+            <p className="tpl__waiting">{t("The clinic changed these messages before approving them. You see the new text only when the clinic chose to share it.")}</p>
             <div className="notes">{d.changes.map((c) => <ChangeCard key={c.id} c={c} missing={d.missing_links} onChanged={reload} where={<Where m={c.template} id={c.criteria_id} names={d.names} />} />)}</div>
           </>
         )

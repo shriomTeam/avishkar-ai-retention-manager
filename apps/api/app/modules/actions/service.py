@@ -16,7 +16,7 @@ from app.core.tasks import enqueue
 from app.modules import audit
 from app.modules.actions.models import OPEN_STATUSES, Action, MessageFeedback, Outbox, TodayState
 from app.modules.patients import Patient
-from app.modules.tenancy import Tenant, get_tenant, whatsapp_covered_by_sms
+from app.modules.tenancy import Tenant, get_tenant, tenant_setting, whatsapp_covered_by_sms
 
 log = logging.getLogger(__name__)
 
@@ -138,6 +138,7 @@ TEMPLATE_SOURCES = ("rules", "manual", "nurture")
 TEMPLATE_POOL = "template-pool"  # Action.ai_model of a card that was filled from the template pool
 NO_MESSAGE = "No approved message for this patient yet. Write your own text, or call them."
 MESSAGE_LIMIT = 1000
+EMAIL_LIMIT = 3000  # an email template may hold 1500 characters, before the details and the sign-off
 
 
 def needs_template(action: Action) -> bool:
@@ -161,13 +162,41 @@ EDIT_REASONS = ("tone", "length", "wrong", "personal", "other")
 NAME_PARTICLES = {"de", "del", "della", "der", "des", "di", "du", "la", "las", "le", "les", "los", "van", "von", "zu"}
 
 
+# Email addresses, and anything that opens a page: with a scheme, "www.", an IP address or a plain domain, or a loose
+# "?guest=...". Each with all that follows it up to the next space. "merci.Nous" goes too: better a gap than a detail.
+_LINK = re.compile(r"\S*@\S+|\w+://\S+|www\.\S+|[?&]\w+=\S*|(?<![\w-])(?:\d{1,3}(?:\.\d{1,3}){3}[:/?#]\S*"
+                   r"|(?:[\w-]+\.)+(?:[^\W\d_]{2,}|xn--)\S*)", re.IGNORECASE)
+_LINK_END = ".,;:!?…)]}>\"'»”’"  # belongs to the sentence, not to the link
+_INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u2060\ufeff]")  # copied along from a web page, and it would split a name
+
+
+def _without_links(text: str, own: dict[str, str]) -> str:
+    """Every link goes out whole, so nothing that hangs on one (?guest=...) is left behind. Only a link that is exactly one
+    of the clinic's own (`own`: link -> its place) is turned back into its place."""
+    def swap(m: re.Match) -> str:
+        found = m.group(0)
+        link = found.rstrip(_LINK_END)
+        return own.get(found) or own.get(link, HIDDEN) + found[len(link):]
+    return _LINK.sub(swap, text)
+
+
+_LETTERS = str.maketrans("øØłŁđĐ", "oOlLdD")  # accents that Unicode does not take apart
+_PAIRS = {"oe": "(?:œ|oe)", "ae": "(?:æ|ae)", "ss": "(?:ß|ss)"}  # one letter or two
+
+
 def _plain(text: str) -> str:
     """The text without accents, letter for letter: a match here has the same position in the text itself."""
+    text = text.translate(_LETTERS)
     parts = [unicodedata.normalize("NFD", c) for c in text]
     return "".join(p[0] if len(p) > 1 and unicodedata.combining(p[1]) else c for p, c in zip(parts, text, strict=True))
 
 
-def without_details(a: Action, patient: Patient, text: str | None) -> str | None:
+def takes_feedback(a: Action) -> bool:
+    """Is a change to this card feedback on a template? Not when staff wrote the text from nothing, or answer a patient."""
+    return a.template_id is not None and needs_template(a)
+
+
+def without_details(db: Session, a: Action, patient: Patient, text: str | None) -> str | None:
     """A text staff changed, with the details we had put in turned back into places, and the patient's name, email
     addresses, links and long numbers taken out. The name is found with or without accents, whole or in part. A misspelled
     name, or anything else staff wrote about the patient, is not found: that is why staff choose to share a text."""
@@ -175,6 +204,9 @@ def without_details(a: Action, patient: Patient, text: str | None) -> str | None
         return text
     draft = (a.drafts or {}).get(a.channel) or {}
     values = {s: v for s, v in ((draft.get("made") or {}).get("details") or {}).items() if v}
+    tenant = get_tenant(db, a.tenant_id)
+    own = {v: f"{{{s}}}" for s in ("booking_link", "review_link")
+           for v in (values.pop(s, None), tenant_setting(tenant, s.replace("link", "url"))) if v}
     if patient.first_name:
         values.setdefault("first_name", patient.first_name)
     if a.channel == "email" and "\n\n" in (draft.get("body") or ""):  # our code adds the sign-off to every email
@@ -187,14 +219,15 @@ def without_details(a: Action, patient: Patient, text: str | None) -> str | None
         words = tuple(re.split(r"[\s'’-]+", _plain(unicodedata.normalize("NFC", value)).lower().strip()))
         if any(words):
             places.setdefault(words, place)
-    text = unicodedata.normalize("NFC", text)
+    text = _without_links(unicodedata.normalize("NFC", _INVISIBLE.sub("", text)), own)  # first: a link may hold a detail
     # Longest first, so a full name wins over a part of it. "Marie-Claire" also finds "Marie Claire".
     for words, place in sorted(places.items(), key=lambda x: -len(" ".join(x[0]))):
-        name = r"[\s'’-]+".join(map(re.escape, words))
-        for m in reversed(list(re.finditer(rf"(?<![\w{{]){name}(?![\w}}])", _plain(text), re.IGNORECASE))):
-            text = text[:m.start()] + place + text[m.end():]
-    text = re.sub(r"\S+@\S+\.\w+|https?://\S+", HIDDEN, text)
-    return re.sub(r"\+?\(?\d(?:[\s().-]{0,3}\d){6,}", HIDDEN, text).strip()
+        name = r"[\s'’_-]+".join(re.escape(w.replace("œ", "oe").replace("æ", "ae").replace("ß", "ss")) for w in words)
+        name = re.sub("oe|ae|ss", lambda m: _PAIRS[m.group(0)], name)
+        for m in reversed(list(re.finditer(rf"\{{[a-z_]+\}}|(?<![^\W\d_])({name})(?![^\W\d_])", _plain(text), re.IGNORECASE))):
+            if m.group(1):  # not a place that is there already
+                text = text[:m.start()] + place + text[m.end():]
+    return re.sub(r"\+?\(?\d(?:[\s()./·‑–—-]{0,3}\d){6,}", HIDDEN, text).strip()
 
 
 def record_feedback(db: Session, a: Action, decision: str, template_id: uuid.UUID | None = None, *, reason: str | None = None,
@@ -207,15 +240,16 @@ def record_feedback(db: Session, a: Action, decision: str, template_id: uuid.UUI
     if ref is None or not needs_template(a):
         return
     row = {"decision": decision, "reason": reason, "subject": None, "body": None}
+    f = MessageFeedback
+    before = db.execute(select(f.decision, f.reason, f.subject, f.body).where(f.action_id == a.id, f.template_id == ref)).first()
+    if before and before.reason == "personal":  # also when another message was on the card in between
+        row["reason"] = "personal"
     if decision == "edited":
-        f = MessageFeedback
-        before = db.execute(select(f.reason, f.subject, f.body).where(
-            f.action_id == a.id, f.template_id == ref, f.decision == "edited")).first()
-        if before and (reason is None or before.reason == "personal"):
+        if before and before.decision == "edited" and reason is None:
             row["reason"] = before.reason
         if row["reason"] != "personal" and (share or (before and before.body)):
             patient = db.get(Patient, a.patient_id)
-            new = {"subject": without_details(a, patient, a.draft_subject), "body": without_details(a, patient, a.draft_body)}
+            new = {"subject": (without_details(db, a, patient, a.draft_subject) or "")[:200] or None, "body": without_details(db, a, patient, a.draft_body)}
             if share or (new["subject"], new["body"]) == (before.subject, before.body):  # shared before, and still the same text
                 row |= new
     db.execute(insert(MessageFeedback).values(id=uuid.uuid4(), tenant_id=a.tenant_id, action_id=a.id, template_id=ref, **row)
@@ -473,8 +507,9 @@ def approve(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email:
         raise ActionError("This task is completed with 'mark as done', not sent")
     patient = db.get(Patient, a.patient_id)
     if body is not None and body.strip() != (a.draft_body or "").strip():
-        if not body.strip() or len(body) > MESSAGE_LIMIT:
-            raise ActionError(f"Message must be 1 to {MESSAGE_LIMIT} characters")
+        limit = EMAIL_LIMIT if a.channel == "email" else MESSAGE_LIMIT
+        if not body.strip() or len(body) > limit:
+            raise ActionError(f"Message must be 1 to {limit} characters")
         if a.channel == "whatsapp" and needs_template(a):
             raise ActionError("A WhatsApp message goes out exactly as approved. Pick another message, or send a text or an email to write your own")
         a.draft_body, a.edited = body.strip(), True

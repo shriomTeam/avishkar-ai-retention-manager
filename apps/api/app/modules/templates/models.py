@@ -51,7 +51,7 @@ class MessageTemplate(Base):
 
 class TemplateCriteria(Base):
     """Which patients a group of messages is for: a purpose and a segment. Every template belongs to one, by those two
-    fields. Fixed choices only, plus a name for the clinic's own team that never leaves the page."""
+    fields. Fixed choices only, plus a name that only admins see: never sent to the AI, a patient or the clinic."""
 
     __tablename__ = "template_criteria"
     __table_args__ = (UniqueConstraint("tenant_id", "purpose", "segment_key"),)

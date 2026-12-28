@@ -16,11 +16,11 @@ export type Language = "fr" | "en";
 export type Message = {
   id: string; version: number; purpose: string; channel: Channel; language: Language; segment_key: string; required_slots: string[];
   subject: string | null; body: string; status: "in_review" | "approved" | "rejected" | "retired"; source: string; created_by: string; created_at: string;
-  reviewed_by: string | null; reject_reason: string | null; sent: number; criteria_id?: string | null;
+  reviewed_by: string | null; approved_by: string | null; reject_reason: string | null; sent: number; criteria_id?: string | null;
   feedback?: { used?: number; edited?: number; swapped?: number };
   wa_status?: "pending" | "approved" | "rejected" | "paused" | "disabled" | "error" | null; wa_reason?: string | null; // WhatsApp's own answer
 };
-/** A message the clinic's people changed before sending: `template` is ours, `body` is theirs. No body: it was personal. */
+/** A message the clinic's people changed before approving it: `template` is ours, `body` is theirs. No body: it was personal or not shared. */
 export type Change = { id: string; template: Message; criteria_id: string | null; reason: string | null; subject: string | null; body: string | null; at: string };
 export type Values = Record<string, string>;
 export type Choices = {
@@ -62,7 +62,7 @@ export const TIER: Record<string, string> = { t1: T("1 visit so far"), t2: T("2 
 export const GENDER: Record<string, string> = { f: T("Women"), m: T("Men") };
 export const TIME: Record<string, string> = { weekday: T("usually comes on weekdays, before 5 pm"), evening: T("usually comes on weekday evenings"), weekend: T("usually comes at the weekend") };
 export const DETAIL: Record<string, string> = {
-  first_name: T("First name"), clinic_name: T("Clinic"), treatment_name: T("Treatment"), service_name: T("The clinic's service name"), time_since_visit: T("Time since the last visit"),
+  first_name: T("First name"), clinic_name: T("Clinic"), treatment_name: T("Treatment"), service_name: T("Service name"), time_since_visit: T("Time since the last visit"),
   injector_name: T("Practitioner"), booking_link: T("Booking link"), review_link: T("Review link"),
 };
 export const CHANNEL: Record<Channel, string> = { sms: T("Text"), email: T("Email"), whatsapp: T("WhatsApp") };
@@ -91,7 +91,7 @@ export function choicesOf(purpose: string, key: string): Choices {
 /** The conditions in words: "Facial · last visit 6 to 9 months ago". Empty when it is for any patient. */
 export function conditions(t: Tr, key: string, names: Names = {}): string {
   const c = choicesOf("", key);
-  const own = (id: string) => names[id] || t("a name that is no longer in the clinic's records");
+  const own = (id: string) => names[id] || t("a name that is no longer on file");
   return upper([c.service && own(c.service), c.group && t("All of “{name}”", { name: own(c.group) }), c.treatment && t(label(TREATMENT, c.treatment)), c.category && t(label(CATEGORY, c.category)), c.lapse_window && t(label(WINDOW, c.lapse_window)),
     c.visit_tier && t(label(TIER, c.visit_tier)), c.injector && t("practitioner on file"),
     c.staff && t("seen by {name}", { name: own(c.staff) }), c.gender && t(label(GENDER, c.gender)), c.spend && t("spent {n} or more in total", { n: c.spend.toLocaleString(locale()) }),
@@ -178,7 +178,7 @@ export function MessageCard({ m, values, where, missing, onChanged }: {
         {m.source === "ai" ? t("Drafted by AI") : m.source === "starter" ? t("Starter message") : t("Written by hand")} · {m.created_by} · {ago(m.created_at)}{m.version > 1 && ` · ${t("version {n}", { n: m.version })}`}
       </div>
       {m.reviewed_by && m.status !== "in_review" && <div className="note__context">{m.status === "rejected" ? t("Rejected by {who}", { who: m.reviewed_by })
-        : `${t("Approved by {who}", { who: m.reviewed_by })} · ${tn(m.sent, "sent {n} time", "sent {n} times")}`}</div>}
+        : `${m.approved_by === "clinic" ? t("Approved by the clinic ({who})", { who: m.reviewed_by }) : t("Approved by {who}", { who: m.reviewed_by })} · ${tn(m.sent, "sent {n} time", "sent {n} times")}`}</div>}
       {m.channel === "whatsapp" && m.status === "approved" && (
         <div className="note__context"><span className={`crit__pill${m.wa_status === "approved" ? " crit__pill--ok" : " crit__pill--wait"}`}>{t(WA[m.wa_status ?? "error"])}</span>
           {m.wa_reason && m.wa_status !== "approved" && <div>{t("Reason: {why}", { why: m.wa_reason })}</div>}
@@ -254,7 +254,7 @@ export function ChangeCard({ c, where, missing, onChanged }: { c: Change; where?
     <article className="note tpl">
       {where}
       {text(t("Our message"), m.subject, m.body)}
-      {c.body ? text(t("What the clinic sent"), c.subject, c.body) : <div className="note__context">{c.reason === "personal" ? t("The new text was personal for one patient, so it is not kept.") : t("The clinic did not share the new text.")}</div>}
+      {c.body ? text(t("The clinic's text"), c.subject, c.body) : <div className="note__context">{c.reason === "personal" ? t("The new text was personal for one patient, so it is not kept.") : t("The clinic did not share the new text.")}</div>}
       <div className="note__context">{t("Reason: {why}", { why: c.reason ? t(WHY[c.reason] ?? c.reason) : t("not given") })} · {ago(c.at)}</div>
       {c.body && (m.status === "approved" || m.status === "in_review") && (
         <div className="note__buttons" style={{ marginTop: 12 }}>

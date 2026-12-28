@@ -757,6 +757,7 @@ def overview(db: Session, tenant: Tenant, stage: str | None = None, now: datetim
                               "channel": a.channel if a else None,
                               "draft": (a.draft_body if a else None), "subject": (a.draft_subject if a else None),
                               "made": (actions.how_made(a, a.channel) if a else None),
+                              "takes_feedback": bool(a) and actions.takes_feedback(a),
                               "script": (a.call_script if a else None),
                               "outcome": (a.call_outcome if a else None), "attempts": (a.attempts if a else 0),
                               "note": ((a.meta or {}).get("call_note") if a else None)})
