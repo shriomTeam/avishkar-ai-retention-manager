@@ -19,11 +19,12 @@ CONNECTIONS_MANAGE = "connections.manage"
 SETTINGS_MANAGE = "settings.manage"
 TEAM_MANAGE = "team.manage"  # owners only, never part of a custom role
 PATIENTS_ANONYMISE = "patients.anonymise"  # owners only: it cannot be undone
+PATIENTS_EXPORT = "patients.export"  # owners only: everything held about one patient, in one file
 WHATSAPP_RATES = "whatsapp.rates"  # owners only: the prices WhatsApp costs are worked out from
 
 GRANTABLE = (PATIENTS_VIEW, MESSAGES_SEND, MESSAGES_BULK_SEND, DNC_SET, DNC_LIFT, REPORTS_VIEW, AUDIT_VIEW,
              AUDIT_EXPORT, TEMPLATES_MANAGE, DATA_IMPORT, CONNECTIONS_MANAGE, SETTINGS_MANAGE)
-OWNER = frozenset(GRANTABLE) | {TEAM_MANAGE, PATIENTS_ANONYMISE, WHATSAPP_RATES}
+OWNER = frozenset(GRANTABLE) | {TEAM_MANAGE, PATIENTS_ANONYMISE, PATIENTS_EXPORT, WHATSAPP_RATES}
 FRONT_DESK = frozenset({PATIENTS_VIEW, MESSAGES_SEND, DNC_SET, REPORTS_VIEW, AUDIT_VIEW})
 
 # A permission that is no use without another one brings it along.

@@ -57,7 +57,7 @@ def any_erased(db: Session, tenant_id: uuid.UUID) -> bool:
 def erased_match(db: Session, tenant_id: uuid.UUID, source: str, external_id: str | None, first: str | None = None,
                  last: str | None = None, email: str | None = None, phone: str | None = None) -> str | None:
     """"same": this is an anonymised person (their ID, or their name with their email or phone and neither of the two
-    different): do not import. "contact": an email or phone matches, perhaps a relative: import, but do not contact.
+    different; an ID we made from the email or phone counts only if the name does not differ): do not import. "contact": an email or phone matches, perhaps a relative: import, but do not contact.
     Else None."""
     values = _values(source, external_id, first, last, email, phone)
     digests = {_digest(tenant_id, kind, value): kind for kind, value in values.items()}
@@ -72,9 +72,13 @@ def erased_match(db: Session, tenant_id: uuid.UUID, source: str, external_id: st
         for pid, kind in db.execute(select(ErasedIdentity.patient_id, ErasedIdentity.kind).where(
                 ErasedIdentity.tenant_id == tenant_id, ErasedIdentity.patient_id.in_(list(hits)))):
             stored.setdefault(pid, set()).add(kind)
+    # A file with no id column gets an id made from the email or phone ("h:..."), which relatives share.
+    made_up = (external_id or "").startswith("h:")
     for pid, kinds in hits.items():
         # A father and son can share a name and a phone: a different email says they are two people.
         differs = (stored.get(pid, set()) & set(values) & {"email", "phone"}) - kinds
-        if "source_id" in kinds or ("name" in kinds and kinds & {"email", "phone"} and not differs):
+        other_name = "name" in values and "name" in stored.get(pid, set()) and "name" not in kinds
+        by_id = "source_id" in kinds and not (made_up and other_name)
+        if by_id or ("name" in kinds and kinds & {"email", "phone"} and not differs):
             return "same"
     return "contact" if any(kinds & {"email", "phone"} for kinds in hits.values()) else None

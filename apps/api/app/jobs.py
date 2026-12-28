@@ -1,5 +1,7 @@
-"""Cloud Run Job entry: `python -m app.jobs sync|rules|attribution|bootstrap|demo|sample-reports` (the last two are
-local only).
+"""Cloud Run Job entry: `python -m app.jobs sync|rules|scrub-log-names|attribution|bootstrap|demo|sample-reports`
+(the last two are local only).
+
+scrub-log-names removes patient names from old-style activity log entries. Every deploy runs it.
 
 attribution recalculates the credited bookings. It only reports the change unless ATTRIBUTION_APPLY=1.
 TENANT_ID limits it to one clinic."""
@@ -9,7 +11,7 @@ import os
 import sys
 import uuid
 
-from app.orchestration import run_attribution_job, run_rules_job, run_sync_job
+from app.orchestration import run_attribution_job, run_rules_job, run_scrub_log_names_job, run_sync_job
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logging.getLogger("httpx").setLevel(logging.WARNING)  # URLs carry patient ids
@@ -49,6 +51,9 @@ def main() -> int:
     if name == "rules":
         logging.info("rules done: %s new actions", run_rules_job())
         return 0
+    if name == "scrub-log-names":
+        logging.info("activity log: names removed from %s entries", run_scrub_log_names_job())
+        return 0
     if name == "attribution":
         tid = os.environ.get("TENANT_ID")
         apply = os.environ.get("ATTRIBUTION_APPLY") == "1"
@@ -66,7 +71,7 @@ def main() -> int:
         from app.demo import run as run_demo
 
         return run_demo()
-    logging.error("unknown job %r (use sync, rules, attribution, bootstrap, demo or sample-reports)", name)
+    logging.error("unknown job %r (use sync, rules, scrub-log-names, attribution, bootstrap, demo or sample-reports)", name)
     return 2
 
 

@@ -1,4 +1,6 @@
-"""Anonymising removes who the person is and what was written to or by them. It keeps what happened: dates,
+"""One patient's own requests: a copy of their data, or anonymising them.
+
+Anonymising removes who the person is and what was written to or by them. It keeps what happened: dates,
 services, amounts, statuses and channels, under the same random id, so reports give the same numbers.
 """
 
@@ -17,6 +19,35 @@ from app.modules.sync import IngestEvent
 from app.modules.translation import Translation
 
 _NOT_SENT = ("pending_ai", "awaiting_approval", "approved")
+
+
+def _rows(db: Session, model, patient: patients.Patient, *names: str) -> list[dict]:
+    found = db.scalars(select(model).where(model.tenant_id == patient.tenant_id, model.patient_id == patient.id)
+                       .order_by(model.id))
+    return [{n: getattr(row, n) for n in names} for row in found]
+
+
+def export(db: Session, patient: patients.Patient) -> dict:
+    """A copy of what is held about one patient (GDPR access request). Staff are not named in it."""
+    return {
+        "profile": {n: getattr(patient, n) for n in (
+            "first_name", "last_name", "email", "phone", "gender", "source", "external_id", "sms_opt_in",
+            "email_opt_in", "sms_opted_out_at", "email_opted_out_at", "visit_count", "last_visit_at", "next_appt_at",
+            "ltv", "main_treatment", "primary_provider", "segment", "risk_level", "signals", "created_at")},
+        "appointments": _rows(db, patients.Appointment, patient, "service_name", "provider_name", "start_at",
+                              "booked_at", "status", "price", "booking_channel"),
+        "purchases": _rows(db, patients.Sale, patient, "number", "sold_at", "total", "status", "lines"),
+        "packages": _rows(db, patients.PatientPackage, patient, "kind", "name", "sessions_remaining", "expires_at",
+                          "active"),
+        "do_not_contact": _rows(db, patients.Suppression, patient, "reason", "created_at", "lifted_at"),
+        "messages": _rows(db, Message, patient, "created_at", "channel", "direction", "subject", "body", "status",
+                          "sentiment"),
+        "cards": [{**row, "call_note": (row.pop("meta") or {}).get("call_note")} for row in _rows(
+            db, Action, patient, "created_at", "kind", "channel", "status", "context", "reason", "draft_subject",
+            "draft_body", "call_script", "sentiment", "meta")],
+        "follow_up_cycles": _rows(db, NurtureJourney, patient, "service_name", "last_visit_at", "due_on", "stage"),
+        "activity_log": [{"at": e.ts, "what": e.summary} for e in audit.all_for_patient(db, patient.tenant_id, patient.id)],
+    }
 
 
 def _conflict(a: patients.Patient, b: patients.Patient) -> bool:

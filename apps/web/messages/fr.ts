@@ -1480,6 +1480,7 @@ export const fr: Record<string, string> = {
   "Patient anonymised": "Patient anonymisé",
   "Anonymised patient": "Patient anonymisé",
   "Anonymise patient…": "Anonymiser le patient…",
+  "Download data": "Télécharger les données",
   "Anonymise {name}?": "Anonymiser {name} ?",
   "Name, email, phone, message texts and notes are removed for good, and this person can no longer be contacted. Visit dates, services and amounts stay, so reports do not change.": "Le nom, l'e-mail, le téléphone, les textes des messages et les notes sont supprimés définitivement, et cette personne ne pourra plus être contactée. Les dates de visite, les soins et les montants restent : les rapports ne changent pas.",
   "This cannot be undone.": "Cette action est irréversible.",

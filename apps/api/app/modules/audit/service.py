@@ -3,7 +3,7 @@ import io
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -41,12 +41,34 @@ def record(
     meta: dict | None = None,
 ) -> AuditEvent:
     """Write one audit event in the caller's transaction. Never log phone, email or message bodies in meta."""
+    if patient_id:
+        # " - " is what followed the name in old entries, and scrub_names removes everything before it.
+        summary = summary.replace(" - ", ": ")
     ev = AuditEvent(
         tenant_id=tenant_id, event_type=event_type, summary=summary, status=status,
         actor_type=actor_type, actor_id=actor_id and actor_id[:64], patient_id=patient_id, action_id=action_id, meta=meta or {},
     )
     db.add(ev)
     return ev
+
+
+def scrub_names(db: Session) -> int:
+    """Remove names and provider error texts from entries written the old way ("Full Name - what happened").
+
+    The migration did this once, but the old version of the app keeps running for a few minutes after it, so a deploy
+    runs it again. Safe to repeat. Returns how many entries changed. The log refuses edits, so its trigger is off for
+    this transaction only; that needs the database user that owns the table."""
+    db.execute(text("ALTER TABLE retention.audit_events DISABLE TRIGGER USER"))
+    changed = sum(db.execute(text(sql)).rowcount for sql in (
+        "UPDATE retention.audit_events SET summary = regexp_replace(summary, '^.* - ', '') "
+        "WHERE patient_id IS NOT NULL AND summary LIKE '% - %'",
+        # The new app keeps only the error's class name for a failed sync, which is left as it is.
+        "UPDATE retention.audit_events SET meta = meta - 'error' WHERE meta ? 'error' AND (event_type = "
+        "'delivery_failed' OR (event_type = 'sync_failed' AND meta->>'error' !~ '^[A-Za-z_]+$'))",
+        "UPDATE retention.audit_events SET meta = meta - 'reason' WHERE event_type = 'send_failed' AND meta ? 'reason'",
+    ))
+    db.execute(text("ALTER TABLE retention.audit_events ENABLE TRIGGER USER"))
+    return changed
 
 
 def history_values(tenant_id: uuid.UUID, patient_id: uuid.UUID, event_type: str, *, key: str | None = None,
@@ -74,6 +96,11 @@ def for_patient(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, types:
     return list(db.scalars(select(AuditEvent).where(
         AuditEvent.tenant_id == tenant_id, AuditEvent.patient_id == patient_id, AuditEvent.event_type.in_(types))
         .order_by(AuditEvent.ts.desc(), AuditEvent.id.desc()).limit(limit)))
+
+
+def all_for_patient(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID) -> list[AuditEvent]:
+    return list(db.scalars(select(AuditEvent).where(AuditEvent.tenant_id == tenant_id, AuditEvent.patient_id == patient_id)
+                           .order_by(AuditEvent.ts, AuditEvent.id)))
 
 
 def query(db: Session, tenant_id: uuid.UUID, group: str | None = None, days: int = 7, limit: int = 200) -> list[AuditEvent]:

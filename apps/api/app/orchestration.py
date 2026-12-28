@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from app.core.db import SessionLocal
 from app.core.events import emit, reported
-from app.modules import actions, nurture, reports, rules, templates
+from app.modules import actions, audit, nurture, reports, rules, templates
 from app.modules.connectors import Connection, active_connections, begin_sync
 from app.modules.sync import detect_csv, ingest_csv, sync_connection
 from app.modules.tenancy import Tenant, list_tenants
@@ -55,6 +55,13 @@ def _sync(connection_id: uuid.UUID | None) -> dict:
             totals["failed"] += 1 if conn.status == "error" else 0
             log.info("synced connection %s: %s", cid, stats)
     return totals
+
+
+def run_scrub_log_names_job() -> int:
+    with SessionLocal() as db:
+        changed = audit.scrub_names(db)
+        db.commit()
+    return changed
 
 
 def run_attribution_job(apply: bool = False, tenant_id: uuid.UUID | None = None) -> list[dict]:

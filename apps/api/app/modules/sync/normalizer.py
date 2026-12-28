@@ -134,7 +134,11 @@ class Normalizer:
             return None
         known = self._row(patients.Patient, g.external_id)
         match = None
-        if known is None or not (known.email or known.phone):  # someone new to us, or not identified until now
+        # Someone new to us, or not identified until now. An ID made from the email or phone is shared by relatives, so
+        # another name under it has to be checked too: it may be the anonymised one.
+        if known is None or not (known.email or known.phone) or (
+                g.external_id.startswith("h:") and patients.name_key(g.first_name, g.last_name)
+                not in ("", patients.name_key(known.first_name, known.last_name))):
             match = self._erased_match(g.external_id, g.first_name, g.last_name, g.email, g.phone)
         if match == "same":
             self._refuse(g.external_id)

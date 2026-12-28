@@ -408,9 +408,10 @@ class GenericCsvIngestor:
         return GuestDTO(
             external_id=key, first_name=first.strip(), last_name=last.strip(),
             email=self.col(row, "email") or None, phone=self.col(row, "phone") or None,
-            sms_opt_in=self.parse_bool(self.col(row, "sms_opt_in")),  # a blank cell means "not opted in"
+            sms_opt_in=self.parse_bool(self.col(row, "sms_opt_in")),
             email_opt_in=self.parse_bool(self.col(row, "email_opt_in")),
-            no_column=frozenset(k for k in ("sms_opt_in", "email_opt_in") if not self.has_col(row, k)),
+            # A missing column or a blank cell says nothing: a new client is not opted in, a known one keeps theirs.
+            no_column=frozenset(k for k in ("sms_opt_in", "email_opt_in") if not self.col(row, k)),
             gender=normalize_gender(self.col(row, "gender")),
         )
 

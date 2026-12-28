@@ -108,6 +108,9 @@ export default function PatientPage({ params }: { params: Promise<{ id: string }
           patient.email_opted_out ? t("Opted out of email") : null].filter(Boolean).join(" · ")}
       </div>
 
+      {can("patients.export") && !patient.anonymised && (
+        <a className="table__btn table__btn--ghost" style={{ textDecoration: "none" }} href={`/api/patients/${id}/data`}>{t("Download data")}</a>
+      )}{" "}
       {mayAnonymise && !patient.anonymised && (
         <button className="table__btn table__btn--ghost" onClick={() => setErasing(true)}>{t("Anonymise patient…")}</button>
       )}

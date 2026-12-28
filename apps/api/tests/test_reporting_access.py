@@ -21,6 +21,7 @@ NEEDS = [
     ("PUT", f"/api/patients/{X}/appointments/{X}/booking-channel", {"channel": "planity"}, perm.MESSAGES_SEND),
 ]
 OWNERS_ONLY = [
+    ("GET", f"/api/patients/{X}/data", None),
     ("GET", f"/api/patients/{X}/anonymise", None),
     ("POST", f"/api/patients/{X}/anonymise", {"confirm": True}),
     ("PUT", "/api/whatsapp/rates", {"country": "FR", "category": "marketing", "currency": "EUR", "price": "0.1"}),
@@ -55,7 +56,7 @@ def test_owners_only(db, tenant, method, path, body):
     assert _status(db, tenant, method, path, body, "owner") != 403
 
 
-@pytest.mark.parametrize("name", [perm.PATIENTS_ANONYMISE, perm.WHATSAPP_RATES])
+@pytest.mark.parametrize("name", [perm.PATIENTS_ANONYMISE, perm.PATIENTS_EXPORT, perm.WHATSAPP_RATES])
 def test_a_custom_role_cannot_be_given_them(name):
     with pytest.raises(ValueError):
         perm.expand([name])

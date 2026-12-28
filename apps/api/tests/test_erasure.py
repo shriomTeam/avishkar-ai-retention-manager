@@ -1,4 +1,5 @@
-"""Anonymising: identifiers gone everywhere, figures unchanged, and no later import brings the person back."""
+"""A patient's data requests. Anonymising: identifiers gone everywhere, figures unchanged, and no later import brings
+the person back. Downloading their data. Names left in the activity log."""
 
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -14,7 +15,7 @@ from app.main import create_app
 from app.modules import actions, audit, outreach, patients, reports
 from app.modules.actions import Action
 from app.modules.outreach import Message
-from app.modules.patients import Appointment, Patient
+from app.modules.patients import Appointment, Patient, Suppression
 from app.modules.sync import IngestEvent
 from app.modules.translation import Translation
 
@@ -249,3 +250,73 @@ def test_wording_shared_with_the_platform_goes_too(db, tenant, client):
     db.expire_all()
     row = db.scalar(select(actions.MessageFeedback).where(actions.MessageFeedback.action_id == a.id))
     assert (row.decision, row.reason, row.subject, row.body) == ("edited", "tone", None, None)
+
+
+def test_download_has_that_patient_and_nobody_else(db, tenant, client):
+    p, _ = _history(db, tenant)
+    r = client.get(f"/api/patients/{p.id}/data")
+    assert r.status_code == 200 and "attachment" in r.headers["content-disposition"]
+    d = r.json()
+    assert d["profile"]["email"] == "zelda@example.com"
+    assert d["appointments"] and d["messages"] and d["cards"] and d["activity_log"]
+    assert "Kai" not in r.text and "kai@example.com" not in r.text
+    assert any(e.event_type == "data_downloaded" for e in audit.all_for_patient(db, tenant.id, p.id))
+
+
+def test_nothing_to_download_once_anonymised(db, tenant, client):
+    p, _ = _history(db, tenant)
+    _anonymise(client, p)
+    assert client.get(f"/api/patients/{p.id}/data").status_code == 409
+
+
+# The same phone as Zelda, in files with no client id column.
+ALONE = "First Name,Last Name,Phone,SMS consent\nZelda,Quartz,+16025550100,yes\n"
+RELATIVE = "First Name,Last Name,Phone,SMS consent\nNoa,Quartz,+16025550100,yes\n"
+RELATIVE_VISIT = "First Name,Last Name,Phone,Date,Service\nNoa,Quartz,+16025550100,2026-02-01 10:00,Peel\n"
+
+
+@pytest.mark.parametrize("file", [RELATIVE, RELATIVE_VISIT])
+def test_a_relative_in_a_file_without_ids_is_imported_as_do_not_contact(db, tenant, client, file):
+    _up(db, tenant, ALONE)
+    _anonymise(client, _zelda(db, tenant))
+    _up(db, tenant, file)
+    noa = next(p for p in _people(db, tenant) if p.first_name == "Noa")
+    assert db.scalar(select(Suppression.id).where(Suppression.patient_id == noa.id, Suppression.lifted_at.is_(None)))
+    _up(db, tenant, ALONE)  # the anonymised person still stays away
+    assert not [p for p in _people(db, tenant) if p.first_name == "Zelda"]
+
+
+def test_a_blank_consent_cell_keeps_the_consent_and_no_removes_it(db, tenant):
+    _up(db, tenant, CLIENTS)
+    assert _zelda(db, tenant).sms_opt_in
+    header = "Client ID,First Name,Last Name,Email,Phone,SMS consent\n"
+    row = "Z1,Zelda,Quartz,zelda@example.com,+16025550100,"
+    _up(db, tenant, header + row + "\n" + "N1,New,Client,new@example.com,+16025550123,\n")
+    assert _zelda(db, tenant).sms_opt_in
+    assert not next(p for p in _people(db, tenant) if p.first_name == "New").sms_opt_in
+    _up(db, tenant, header + row + "no\n")
+    assert not _zelda(db, tenant).sms_opt_in
+
+
+def test_a_name_left_by_the_old_version_is_removed_and_new_entries_are_kept(db, tenant, make_patient):
+    p = make_patient()
+    # The test database has no migrations: add the block on edits as they do.
+    db.execute(text("create function retention.no_change() returns trigger as $$ begin raise exception "
+                    "'audit_events is append-only'; end $$ language plpgsql"))
+    db.execute(text("create trigger audit_events_no_change before update or delete on retention.audit_events "
+                    "for each row execute function retention.no_change()"))
+    old = audit.AuditEvent(tenant_id=tenant.id, patient_id=p.id, event_type="send_failed", status="escalated",
+                           actor_type="system", summary="Zelda Quartz - SMS approved",
+                           meta={"reason": "+1 602 555 0100 refused", "channel": "sms"})
+    db.add(old)
+    new = audit.record(db, tenant.id, "skip", "action skipped - other", patient_id=p.id)
+    db.flush()
+    assert audit.scrub_names(db) >= 1
+    db.refresh(old)
+    db.refresh(new)
+    assert old.summary == "SMS approved" and old.meta == {"channel": "sms"}
+    assert new.summary == "action skipped: other"
+    assert audit.scrub_names(db) == 0
+    with pytest.raises(Exception, match="append-only"):  # the log refuses edits again
+        old.summary = "changed"
+        db.flush()

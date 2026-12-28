@@ -1,13 +1,16 @@
+import json
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core import permissions as perm
 from app.core.db import get_db
 from app.core.security import Principal, require
-from app.modules import patients
+from app.modules import audit, patients
 from app.modules.erasure import service
 
 router = APIRouter(prefix="/patients", tags=["erasure"])
@@ -25,6 +28,17 @@ def _patient(db: Session, p: Principal, patient_id: uuid.UUID) -> patients.Patie
     if patient.anonymised_at is not None:
         raise HTTPException(409, "This patient is already anonymised")
     return patient
+
+
+@router.get("/{patient_id}/data")
+def download(patient_id: uuid.UUID, p: Principal = Depends(require(perm.PATIENTS_EXPORT)), db: Session = Depends(get_db)):
+    patient = _patient(db, p, patient_id)
+    body = json.dumps(jsonable_encoder(service.export(db, patient)), indent=2, ensure_ascii=False)
+    audit.record(db, p.tenant_id, "data_downloaded", "Patient data downloaded", actor_type="user", actor_id=p.email,
+                 patient_id=patient.id)
+    db.commit()
+    return Response(body, media_type="application/json",
+                    headers={"Content-Disposition": f'attachment; filename="patient-{patient.id}.json"'})
 
 
 @router.get("/{patient_id}/anonymise")
