@@ -6,20 +6,27 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.core.config import get_settings
 from app.core.events import emit, reported
+from app.core.message_rules import OPT_OUT_LINES
 from app.core.tasks import enqueue
 from app.modules import actions, ai_agent, audit, brand, patients, templates
 from app.modules.outreach import email_config
 from app.modules.outreach.models import Message
-from app.modules.outreach.providers import ProviderError, get_email_provider, get_sms_provider
+from app.modules.outreach.providers import (
+    ProviderError,
+    get_email_provider,
+    get_sms_provider,
+    get_whatsapp_provider,
+)
 from app.modules.tenancy import (
     Tenant,
     demo_mode,
     get_tenant,
     get_tenant_by_sms_number,
+    get_tenant_by_whatsapp_number,
     quiet_hours_off,
     tenant_lang,
     tenant_setting,
@@ -28,8 +35,11 @@ from app.modules.tenancy import (
 log = logging.getLogger(__name__)
 
 QUIET_START, QUIET_END = 9, 21  # TCPA: no texts before 8am or after 9pm local. We use a 9am to 9pm window.
-SMS_FOOTERS = {"en": " Reply STOP to opt out.", "fr": " Répondez STOP pour vous désabonner."}  # carriers look for the word STOP
+SMS_FOOTERS = OPT_OUT_LINES
 SMS_FOOTER = SMS_FOOTERS["en"]
+TEXT_CHANNELS = ("sms", "whatsapp")  # both reach the patient's phone, and patients answer on both
+CHANNEL_LABEL = {"sms": "SMS", "whatsapp": "WhatsApp", "email": "EMAIL"}
+WHATSAPP_WINDOW = timedelta(hours=24)  # after a patient writes, we may answer in our own words for this long
 
 
 def sms_footer(tenant: Tenant) -> str:
@@ -64,20 +74,46 @@ def is_valid_email(address: str | None) -> bool:
     return True
 
 
+def whatsapp_window_open(db: Session, patient_id: uuid.UUID, now: datetime) -> bool:
+    """Did the patient write to us on WhatsApp in the last 24 hours? Only then may we answer with free text."""
+    return db.scalar(select(Message.id).where(
+        Message.patient_id == patient_id, Message.channel == "whatsapp", Message.direction == "in",
+        Message.created_at > now - WHATSAPP_WINDOW).limit(1)) is not None
+
+
+# What the weekly limit counts: contacts, not messages. Everything one campaign sends a patient is one contact, and so is
+# everything approved together from one card (the text, the email and the WhatsApp message).
+CONTACT = func.coalesce(actions.Action.campaign_id, actions.Action.send_id, actions.Action.id)
+LIMIT_DAYS = timedelta(days=7)
+
+
+def _contacts(*columns):
+    """SELECT the given columns over the messages that count toward the weekly limit. Failed ones do not, and neither do answers
+    to the patient: a reply, the HELP text (the only message without a card), and what staff typed within 7 days after the
+    patient wrote. Staff writing to a patient who did not write is a contact like any other."""
+    wrote = aliased(Message)
+    answered = select(wrote.id).where(
+        wrote.patient_id == Message.patient_id, wrote.direction == "in", wrote.created_at <= Message.created_at,
+        wrote.created_at >= Message.created_at - LIMIT_DAYS).correlate(Message).exists()
+    return select(*columns).select_from(Message).join(actions.Action, actions.Action.id == Message.action_id).where(
+        Message.direction == "out", Message.status != "failed", actions.Action.kind != "reply",
+        (actions.Action.kind != "staff_message") | ~answered)
+
+
 def messaged_recently(db: Session, tenant: Tenant, patient_ids: list[uuid.UUID], now: datetime) -> set[uuid.UUID]:
     """Patients the weekly limit would block right now (same rule as the send-time check)."""
     if not patient_ids:
         return set()
     limit = int(tenant_setting(tenant, "max_messages_per_patient_per_7d"))
-    rows = db.execute(select(Message.patient_id, func.count()).where(
-        Message.patient_id.in_(patient_ids), Message.direction == "out", Message.status != "failed",
-        Message.created_at >= now - timedelta(days=7)).group_by(Message.patient_id)).all()
+    rows = db.execute(_contacts(Message.patient_id, func.count(CONTACT.distinct())).where(
+        Message.patient_id.in_(patient_ids), Message.created_at >= now - LIMIT_DAYS).group_by(Message.patient_id)).all()
     return {pid for pid, n in rows if n >= limit}
 
 
 def check_eligibility(db: Session, tenant: Tenant, patient, channel: str, now: datetime, conversational: bool = False,
-                      campaign_id: uuid.UUID | None = None) -> str | None:
-    """Return a block reason, or None when the message may go out."""
+                      contact: uuid.UUID | None = None) -> str | None:
+    """Return a block reason, or None when the message may go out. `contact` is the contact this message belongs to (see
+    CONTACT): what already went out as part of it does not stop the rest."""
     flagged = patients.suppression(db, patient.id, now)
     if flagged == "erasure" or (flagged and not conversational):  # staff may still answer a patient the clinic flagged
         return "do_not_contact"
@@ -86,6 +122,18 @@ def check_eligibility(db: Session, tenant: Tenant, patient, channel: str, now: d
             return "no_sms_consent"
         if not patient.phone:
             return "no_phone_number"
+    elif channel == "whatsapp":
+        if not tenant.whatsapp_from_number:
+            return "whatsapp_not_connected"
+        if conversational:  # the patient wrote first, so there is nothing to agree to: only a STOP and Meta's 24 hours count
+            if patient.whatsapp_opted_out_at is not None:
+                return "no_whatsapp_consent"
+            if not patient.phone:
+                return "no_phone_number"
+            if not whatsapp_window_open(db, patient.id, now):
+                return "whatsapp_window_closed"
+        elif reason := actions.whatsapp_block(patient, tenant):
+            return reason
     elif channel == "email":
         if patient.email_opted_out_at is not None or not patient.email_opt_in:
             return "no_email_consent"
@@ -96,12 +144,10 @@ def check_eligibility(db: Session, tenant: Tenant, patient, channel: str, now: d
     if conversational:
         return None  # an answer to the patient's own message does not count toward the marketing limit
     limit = int(tenant_setting(tenant, "max_messages_per_patient_per_7d"))
-    q = select(func.count()).select_from(Message).where(
-        Message.patient_id == patient.id, Message.direction == "out", Message.status != "failed",
-        Message.created_at >= now - timedelta(days=7))
-    if campaign_id is not None:  # the text and the email of one campaign count as one contact, not as two
-        q = q.where(Message.action_id.is_(None) | Message.action_id.not_in(
-            select(actions.Action.id).where(actions.Action.campaign_id == campaign_id)))
+    q = _contacts(func.count(CONTACT.distinct())).where(
+        Message.patient_id == patient.id, Message.created_at >= now - LIMIT_DAYS)
+    if contact is not None:
+        q = q.where(CONTACT != contact)
     if (db.scalar(q) or 0) >= limit:
         return "frequency_limit"
     return None
@@ -110,13 +156,13 @@ def check_eligibility(db: Session, tenant: Tenant, patient, channel: str, now: d
 def destination(tenant: Tenant, patient, channel: str) -> tuple[str | None, str]:
     """Where a message really goes, and a label to put in front of it.
 
-    Demo mode (per clinic, in Settings) sends every text and email to the clinic's demo contacts instead of
+    Demo mode (per clinic, in Settings) sends every text, WhatsApp message and email to the clinic's demo contacts instead of
     the patient. A missing demo contact means "do not send": never the real patient.
     """
     demo = demo_mode(tenant)
     if not demo["enabled"]:
-        return (patient.phone if channel == "sms" else patient.email), ""
-    to = demo["phone"] if channel == "sms" else demo["email"]
+        return (patient.phone if channel in TEXT_CHANNELS else patient.email), ""
+    to = demo["phone"] if channel in TEXT_CHANNELS else demo["email"]
     return to, f"[Demo · {patient.full_name}] "
 
 
@@ -140,7 +186,7 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
     patient = patients.get_patient(db, action.tenant_id, action.patient_id)
 
     reason = check_eligibility(db, tenant, patient, action.channel, now, conversational=action.kind == "reply",
-                               campaign_id=action.campaign_id)
+                               contact=action.campaign_id or action.send_id or action.id)
     if reason is None and action.kind in ASKS_TO_BOOK and patient.next_appt_at is not None and patient.next_appt_at > now:
         reason = "already_booked"
     key = f"action-{action.id}-{action.channel}"
@@ -158,29 +204,34 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
         return f"blocked:{reason}"
     to, demo_label = destination(tenant, patient, action.channel)
     if demo_mode(tenant)["enabled"] and not to:
-        reason = "demo_no_phone" if action.channel == "sms" else "demo_no_email"
+        reason = "demo_no_phone" if action.channel in TEXT_CHANNELS else "demo_no_email"
         actions.mark_blocked(db, action, reason)  # demo mode on but no demo contact: never fall back to the patient
         return f"blocked:{reason}"
     # Quiet hours protect patients, not the demo phone. The owner can also switch them off for tests (Settings).
     # A campaign message also waits for the morning instead of failing.
-    if (action.channel == "sms" or action.kind == "bulk_email") and not demo_label and not quiet_hours_off(tenant):
+    if (action.channel in TEXT_CHANNELS or action.kind == "bulk_email") and not demo_label and not quiet_hours_off(tenant):
         later = _quiet_until(tenant, now)
         if later:
             actions.reschedule_send(db, action, later)
-            audit.record(db, tenant.id, "rescheduled", f"{patient.full_name} - SMS held for quiet hours",
+            audit.record(db, tenant.id, "rescheduled", f"{patient.full_name} - {CHANNEL_LABEL[action.channel]} held for quiet hours",
                          status="queued", patient_id=patient.id, action_id=action.id)
             return "rescheduled"
 
     if msg is not None and msg.status in ("sent", "delivered"):
         actions.mark_sent(db, action)
         return "noop"
-    provider = get_sms_provider() if action.channel == "sms" else get_email_provider()
-    body = demo_label + (action.draft_body or "")
+    # WhatsApp: the message we start is the wording Meta approved, so not even the demo label can be added to it.
+    content = templates.whatsapp_message(db, action) if action.channel == "whatsapp" and actions.needs_template(action) else None
+    if action.channel == "whatsapp" and content is None and action.kind != "reply":
+        actions.mark_blocked(db, action, "no_approved_template")
+        return "blocked:no_approved_template"
+    provider = {"sms": get_sms_provider, "whatsapp": get_whatsapp_provider}.get(action.channel, get_email_provider)()
+    body = ("" if content else demo_label) + (action.draft_body or "")
     subject = demo_label + (action.draft_subject or (f"Un message de {tenant.name}" if tenant_lang(tenant) == "fr" else f"A note from {tenant.name}"))
     extra: dict = {}
-    if action.channel == "sms":
-        body += sms_footer(tenant)
-    else:
+    if action.channel == "sms" or content:
+        body += sms_footer(tenant)  # for WhatsApp it is part of the approved wording
+    elif action.channel == "email":
         es = email_config.email_settings(tenant)
         if action.kind == "bulk_email":
             # The campaign already wrote the whole message: the clinic's address and the unsubscribe link are in it.
@@ -200,6 +251,8 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
     try:
         if action.channel == "sms":
             pid = provider.send(to, body, tenant.sms_from_number)
+        elif action.channel == "whatsapp":
+            pid = provider.send(to, tenant.whatsapp_from_number, body=body, content=content)
         else:
             pid = provider.send(to, subject, body, es["from_name"], es["from_email"], **extra)
     except ProviderError as exc:
@@ -215,7 +268,7 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
     msg.status, msg.provider_message_id, msg.updated_at = "sent", pid, now
     actions.mark_sent(db, action)
     audit.record(db, tenant.id, "message_sent",
-                 f"{patient.full_name} - {action.channel.upper()} sent" + (" to the demo contact (demo mode)" if demo_label else ""),
+                 f"{patient.full_name} - {CHANNEL_LABEL[action.channel]} sent" + (" to the demo contact (demo mode)" if demo_label else ""),
                  status="sent", actor_type="system", patient_id=patient.id, action_id=action.id,
                  meta={"provider": provider.name})
     return "sent"
@@ -237,8 +290,16 @@ def auto_reply_enabled(tenant: Tenant) -> bool:
 
 
 def record_inbound_sms(db: Session, to_number: str, from_number: str, body: str, provider_message_id: str) -> str:
+    return _record_inbound(db, get_tenant_by_sms_number(db, to_number), "sms", from_number, body, provider_message_id)
+
+
+def record_inbound_whatsapp(db: Session, to_number: str, from_number: str, body: str, provider_message_id: str) -> str:
+    """The same for WhatsApp. Numbers come without Twilio's "whatsapp:" in front."""
+    return _record_inbound(db, get_tenant_by_whatsapp_number(db, to_number), "whatsapp", from_number, body, provider_message_id)
+
+
+def _record_inbound(db: Session, tenant: Tenant | None, channel: str, from_number: str, body: str, provider_message_id: str) -> str:
     """Save a patient's text. Commands (STOP, HELP, START) are handled here by code. Everything else is queued for the agent."""
-    tenant = get_tenant_by_sms_number(db, to_number)
     if tenant is None:
         return "unknown_number"
     if db.scalar(select(Message.id).where(Message.provider_message_id == provider_message_id)):
@@ -247,60 +308,73 @@ def record_inbound_sms(db: Session, to_number: str, from_number: str, body: str,
     demo = demo_mode(tenant)
     if demo["enabled"] and demo["phone"] and from_number == demo["phone"]:
         # Demo mode: a text from the demo phone is the reply of the patient we last texted there.
-        last = db.scalar(select(Message).where(Message.tenant_id == tenant.id, Message.channel == "sms",
+        last = db.scalar(select(Message).where(Message.tenant_id == tenant.id, Message.channel == channel,
                                                Message.direction == "out").order_by(Message.created_at.desc()).limit(1))
         patient = patients.get_patient(db, tenant.id, last.patient_id) if last else patient
     if patient is None:
         return "unknown_patient"
-    msg = Message(tenant_id=tenant.id, patient_id=patient.id, channel="sms", direction="in", body=body[:2000],
+    msg = Message(tenant_id=tenant.id, patient_id=patient.id, channel=channel, direction="in", body=body[:2000],
                   provider="twilio", provider_message_id=provider_message_id, status="received")
     db.add(msg)
     db.flush()
 
     command = ai_agent.keyword_intent(body)
     if command == "opt_out":
-        patients.mark_sms_opted_out(db, patient.id)
+        if channel == "whatsapp":
+            patients.mark_whatsapp(db, patient.id, opted_in=False)
+        else:
+            patients.mark_sms_opted_out(db, patient.id)
         msg.status = "processed"
-        audit.record(db, tenant.id, "reply_received", f"{patient.full_name} - opted out of SMS", status="replied",
+        audit.record(db, tenant.id, "reply_received", f"{patient.full_name} - opted out of {CHANNEL_LABEL[channel]}", status="replied",
                      actor_type="patient", patient_id=patient.id)
         return "opted_out"
     if command == "opt_in":
-        patients.mark_sms_opted_in(db, patient.id)
+        if channel == "whatsapp":
+            patients.mark_whatsapp(db, patient.id, opted_in=True)
+        else:
+            patients.mark_sms_opted_in(db, patient.id)
         msg.status = "processed"
-        audit.record(db, tenant.id, "reply_received", f"{patient.full_name} - opted back in to SMS", status="replied",
+        audit.record(db, tenant.id, "reply_received", f"{patient.full_name} - opted back in to {CHANNEL_LABEL[channel]}", status="replied",
                      actor_type="patient", patient_id=patient.id)
         return "opted_in"
     if command == "help":
         msg.status = "processed"
-        _send_help(db, tenant, patient)
+        _send_help(db, tenant, patient, channel)
         return "help"
 
     enqueue(get_settings().queue_ai, "/internal/inbound/process", {"message_id": str(msg.id)}, task_id=f"inbound-{msg.id}")
     return "queued"
 
 
-def _send_help(db: Session, tenant: Tenant, patient) -> None:
+def _send_free_text(tenant: Tenant, channel: str, to: str, body: str) -> tuple[str, str]:
+    """Send words nobody approved before: an answer to a patient. Returns (provider message id, provider name)."""
+    if channel == "whatsapp":
+        wa = get_whatsapp_provider()
+        return wa.send(to, tenant.whatsapp_from_number, body=body), wa.name
+    sms = get_sms_provider()
+    return sms.send(to, body, tenant.sms_from_number), sms.name
+
+
+def _send_help(db: Session, tenant: Tenant, patient, channel: str) -> None:
     """The HELP answer is required by carriers. It does not depend on the AI or on the auto-reply switch."""
     text = HELP_TEXTS[tenant_lang(tenant)].format(clinic=tenant.name)
     try:
-        provider = get_sms_provider()
-        to, label = destination(tenant, patient, "sms")
+        to, label = destination(tenant, patient, channel)
         if not to:
             raise ProviderError("demo mode is on but there is no demo phone", permanent=True)
-        pid = provider.send(to, label + text, tenant.sms_from_number)
-        status, name = "sent", provider.name
+        (pid, name), status = _send_free_text(tenant, channel, to, label + text), "sent"
     except ProviderError as exc:
         log.warning("help reply failed: %s", exc)
-        emit("send_failed", tenant_id=tenant.id, channel="sms", error=exc)
+        emit("send_failed", tenant_id=tenant.id, channel=channel, error=exc)
         pid, status, name = None, "failed", "twilio"
-    db.add(Message(tenant_id=tenant.id, patient_id=patient.id, channel="sms", direction="out", body=text, provider=name,
+    db.add(Message(tenant_id=tenant.id, patient_id=patient.id, channel=channel, direction="out", body=text, provider=name,
                    provider_message_id=pid, status=status))
     audit.record(db, tenant.id, "reply_received", f"{patient.full_name} - asked for help, help text sent", status="replied",
                  actor_type="system", patient_id=patient.id)
 
 
 def _thread(db: Session, patient_id: uuid.UUID, limit: int = 6) -> list[dict]:
-    rows = db.scalars(select(Message).where(Message.patient_id == patient_id, Message.channel == "sms")
+    rows = db.scalars(select(Message).where(Message.patient_id == patient_id, Message.channel.in_(TEXT_CHANNELS))
                       .order_by(Message.created_at.desc()).limit(limit)).all()
     return [{"from": "patient" if m.direction == "in" else "clinic", "text": m.body[:300]} for m in reversed(rows)]
 
@@ -314,9 +388,9 @@ def _auto_replies_today(db: Session, patient_id: uuid.UUID, now: datetime) -> in
 def waiting_inbound(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID) -> list[Message]:
     """The patient's texts after the clinic's last text to them: what nobody has answered yet. Oldest first."""
     last_out = db.scalar(select(func.max(Message.created_at)).where(
-        Message.tenant_id == tenant_id, Message.patient_id == patient_id, Message.channel == "sms", Message.direction == "out"))
+        Message.tenant_id == tenant_id, Message.patient_id == patient_id, Message.channel.in_(TEXT_CHANNELS), Message.direction == "out"))
     q = select(Message).where(Message.tenant_id == tenant_id, Message.patient_id == patient_id,
-                              Message.channel == "sms", Message.direction == "in").order_by(Message.created_at)
+                              Message.channel.in_(TEXT_CHANNELS), Message.direction == "in").order_by(Message.created_at)
     if last_out is not None:
         q = q.where(Message.created_at > last_out)
     return list(db.scalars(q))
@@ -347,38 +421,52 @@ class StaffTextError(Exception):
     """A staff text could not be sent. The message says why, in words a clinic person can read."""
 
 
-def send_staff_text(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, text: str, user_email: str) -> Message:
-    """Send a text that a staff member typed. It goes out now, through the same consent, quiet-hours and demo-mode rules."""
+def reply_channel(db: Session, tenant: Tenant, patient_id: uuid.UUID, now: datetime | None = None) -> str:
+    """How staff answer this patient: on WhatsApp when the patient last wrote there and Meta's 24 hours are not over, else by text."""
+    last = db.scalar(select(Message.channel).where(
+        Message.tenant_id == tenant.id, Message.patient_id == patient_id, Message.direction == "in",
+        Message.channel.in_(TEXT_CHANNELS)).order_by(Message.created_at.desc()).limit(1))
+    if last != "whatsapp" or not tenant.whatsapp_from_number or patients.get_patient(db, tenant.id, patient_id).whatsapp_opted_out_at:
+        return "sms"
+    return "whatsapp" if whatsapp_window_open(db, patient_id, now or datetime.now(timezone.utc)) else "sms"
+
+
+def send_staff_text(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, text: str, user_email: str,
+                    channel: str | None = None) -> Message:
+    """Send a text that a staff member typed. It goes out now, through the same consent, quiet-hours and demo-mode rules.
+    `channel`: what the page showed them. A message is never moved to another channel behind their back."""
     text = (text or "").strip()
     if not text or len(text) > 1000:
         raise StaffTextError("The message must be 1 to 1000 characters.")
     tenant = get_tenant(db, tenant_id)
     patient = patients.get_patient(db, tenant_id, patient_id)
     now = datetime.now(timezone.utc)
-    reason = check_eligibility(db, tenant, patient, "sms", now, conversational=True)
+    channel = channel or reply_channel(db, tenant, patient_id, now)
+    reason = check_eligibility(db, tenant, patient, channel, now, conversational=True)
+    if reason == "whatsapp_window_closed":
+        raise StaffTextError("The patient's last WhatsApp message is more than 24 hours old, so WhatsApp does not allow an answer any more. Reload the page to send a text.")
     if reason:
         raise StaffTextError(f"This patient cannot get a text ({reason.replace('_', ' ')}).")
-    to, label = destination(tenant, patient, "sms")
+    to, label = destination(tenant, patient, channel)
     if not to:
         raise StaffTextError("Demo mode is on but there is no demo phone number. Add one in Settings.")
     if not label and not quiet_hours_off(tenant) and _quiet_until(tenant, now):
         raise StaffTextError(f"Quiet hours: the clinic cannot text patients between {QUIET_END}:00 and {QUIET_START}:00. Try again later.")
-    provider = get_sms_provider()
-    body = text + sms_footer(tenant)
+    body = text + (sms_footer(tenant) if channel == "sms" else "")
     try:
-        pid = provider.send(to, label + body, tenant.sms_from_number)
+        pid, provider_name = _send_free_text(tenant, channel, to, label + body)
     except ProviderError as exc:
         log.warning("staff text failed: %s", exc)
-        emit("send_failed", tenant_id=tenant.id, channel="sms", error=exc)
+        emit("send_failed", tenant_id=tenant.id, channel=channel, error=exc)
         raise StaffTextError("The text provider refused this message. Nothing was sent.") from exc
-    action = actions.record_staff_message(db, patient, text, user_email)
-    msg = Message(tenant_id=tenant.id, patient_id=patient.id, action_id=action.id, channel="sms", direction="out", body=body,
-                  provider=provider.name, provider_message_id=pid, status="sent")
+    action = actions.record_staff_message(db, patient, text, user_email, channel)
+    msg = Message(tenant_id=tenant.id, patient_id=patient.id, action_id=action.id, channel=channel, direction="out", body=body,
+                  provider=provider_name, provider_message_id=pid, status="sent")
     db.add(msg)
     audit.record(db, tenant.id, "message_sent",
-                 f"{patient.full_name} - SMS typed and sent by staff" + (" to the demo contact (demo mode)" if label else ""),
+                 f"{patient.full_name} - {CHANNEL_LABEL[channel]} typed and sent by staff" + (" to the demo contact (demo mode)" if label else ""),
                  status="sent", actor_type="user", actor_id=user_email, patient_id=patient.id, action_id=action.id,
-                 meta={"provider": provider.name})
+                 meta={"provider": provider_name})
     db.commit()
     return msg
 
@@ -417,20 +505,20 @@ def process_inbound(db: Session, message_id: uuid.UUID, again: bool = False) -> 
             "brand_guide": brand.style_guide(brand.get_voice(db, tenant.id), tenant.name, tenant_lang(tenant)),
         })
     if draft is not None and not draft.needs_human:
-        return _reply_card(db, tenant, patient, analysis, body, draft)
+        return _reply_card(db, tenant, patient, analysis, body, draft, msg.channel)
     return _escalate(db, tenant, patient, analysis, draft, body)
 
 
-def _reply_card(db: Session, tenant: Tenant, patient, analysis, body: str, draft) -> str:
-    """An SMS reply the agent is allowed to send. With auto-reply on it goes out at once. Otherwise staff approve it."""
+def _reply_card(db: Session, tenant: Tenant, patient, analysis, body: str, draft, channel: str) -> str:
+    """A reply, on the channel the patient used, that the agent may send. With auto-reply on it goes out at once. Otherwise staff approve it."""
     now = datetime.now(timezone.utc)
-    a = actions.create_action(db, patient, "reply", source="reply", priority=90, channel="sms",
+    a = actions.create_action(db, patient, "reply", source="reply", priority=90, channel=channel,
                               context=f'Patient wrote: "{body[:160]}"')
     if a is None:
         audit.record(db, tenant.id, "reply_pending", f"{patient.full_name} - a reply is already waiting", patient_id=patient.id)
         return "recorded"
-    actions.apply_draft(db, a, action_text="SMS reply to the patient", body=draft.sms, subject=None, call_script=None,
-                        sentiment=analysis.sentiment, channel="sms", model=get_settings().gemini_model, fallback=False)
+    actions.apply_draft(db, a, action_text=f"{CHANNEL_LABEL[channel]} reply to the patient", body=draft.sms, subject=None, call_script=None,
+                        sentiment=analysis.sentiment, channel=channel, model=get_settings().gemini_model, fallback=False)
     if auto_reply_enabled(tenant) and _auto_replies_today(db, patient.id, now) < AUTO_REPLIES_PER_DAY:
         actions.approve(db, tenant.id, a.id, AUTO_REPLY_BY)
         audit.record(db, tenant.id, "auto_reply", f"{patient.full_name} - AI reply sent without approval (auto-reply is on)",

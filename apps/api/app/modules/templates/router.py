@@ -107,7 +107,8 @@ def _log(db: Session, p: Scope, what: str) -> None:
 
 def _where(db: Session, t: MessageTemplate) -> str:
     """Which message, for the audit log."""
-    return (f"{'an email' if t.channel == 'email' else 'a text'} message ({t.purpose}, "
+    kind = {"email": "an email", "whatsapp": "a WhatsApp"}.get(t.channel, "a text")
+    return (f"{kind} message ({t.purpose}, "
             f"{service.readable(db, t.tenant_id, t.segment_key)}, version {t.version})")
 
 
@@ -116,7 +117,7 @@ def _out(t: MessageTemplate, sent: int = 0, feedback: dict | None = None) -> dic
             "segment_key": t.segment_key, "subject": t.subject, "body": t.body, "required_slots": t.required_slots,
             "status": t.status, "source": t.source, "created_by": t.created_by, "created_at": t.created_at.isoformat(),
             "reviewed_by": t.reviewed_by, "reject_reason": t.reject_reason, "sent": sent,
-            "feedback": feedback or {}}
+            "feedback": feedback or {}, "wa_status": t.wa_status, "wa_reason": t.wa_reason}
 
 
 def _job(j: TemplateJob, kept: list[MessageTemplate] = ()) -> dict:
@@ -149,6 +150,7 @@ def overview(p: Scope = Depends(scope), db: Session = Depends(get_db)):
                       "messages": messages.get((c.purpose, c.segment_key), [])} for c in rows],
         "proposals": service.proposals(people, {c.segment_key for c in rows if c.purpose == "reactivation"}),
         "in_review": [{**_out(t), "criteria_id": ids.get((t.purpose, t.segment_key))} for t in service.in_review(db, tenant.id, lang)],
+        "whatsapp_stopped": [{**_out(t), "criteria_id": ids.get((t.purpose, t.segment_key))} for t in service.whatsapp_stopped(db, tenant.id, lang)],
         "waiting_cards": service.waiting_cards(db, tenant.id), "language": lang, "missing_links": service.missing_links(tenant),
         # The clinic's own services come first on the page; our general kinds are for messages that cover several of them.
         "treatments": [{"code": code, "category": i.category, "sensitive": i.sensitive} for code, i in segments.TREATMENTS.items()
@@ -189,7 +191,7 @@ def open_criteria(criteria_id: uuid.UUID, p: Scope = Depends(scope), db: Session
             "changes": [_change(f, t, str(c.id)) for f, t in service.staff_changes(db, tenant.id, lang, c)], "jobs": [_job(j, kept.get(j.id, ())) for j in jobs],
             "language": lang, "missing_links": service.missing_links(tenant), "example": service.example_values(c, tenant, own), "names": own.names,
             "ai_on": ai_agent.ai_on(patient_data=False), "ai_rules": ai_agent.TEMPLATE_SYSTEM, "max_versions": service.MAX_VERSIONS,
-            "fallback": c.segment_key == segments.UNIVERSAL}
+            "fallback": c.segment_key == segments.UNIVERSAL, "whatsapp": bool(tenant.whatsapp_from_number)}
 
 
 @router.post("/criteria/{criteria_id}/rename")
@@ -245,7 +247,17 @@ def approve(template_id: uuid.UUID, p: Scope = Depends(scope), db: Session = Dep
     ids = _do(service.approve, db, p.tenant_id, template_id, p.email)
     _log(db, p, f"approved {_where(db, db.get(MessageTemplate, template_id))}")
     _write_again(db, ids)
+    if db.get(MessageTemplate, template_id).channel == "whatsapp":  # saved first: a slow Twilio must not undo the approval
+        return ask_meta(template_id, p, db)
     return {"ok": True, "cards_written_again": len(ids)}
+
+
+@router.post("/{template_id}/whatsapp")
+def ask_meta(template_id: uuid.UUID, p: Scope = Depends(scope), db: Session = Depends(get_db)):
+    """Send an approved WhatsApp message to Meta, or look whether Meta has answered."""
+    t, ids = _do(service.register_whatsapp, db, p.tenant_id, template_id)
+    _write_again(db, ids)
+    return {"ok": True, "cards_written_again": len(ids), "wa_status": t.wa_status, "wa_reason": t.wa_reason}
 
 
 @router.post("/{template_id}/reject")

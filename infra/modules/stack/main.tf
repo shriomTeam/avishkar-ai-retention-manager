@@ -52,6 +52,7 @@ locals {
     TASKS_SERVICE_ACCOUNT = module.service_accounts.emails["tasks"]
     PUBLIC_BASE_URL       = local.api_public_url
     SMS_PROVIDER          = var.sms_provider
+    WHATSAPP_PROVIDER     = var.whatsapp_provider
     EMAIL_PROVIDER        = var.email_provider
     SENDGRID_FROM_EMAIL   = var.sendgrid_from_email
   }
@@ -183,6 +184,7 @@ module "worker" {
     QUEUE_OUTREACH        = "${local.prefix}-outreach"
     QUEUE_AI              = "${local.prefix}-ai"
     SMS_PROVIDER          = var.sms_provider
+    WHATSAPP_PROVIDER     = var.whatsapp_provider
     EMAIL_PROVIDER        = var.email_provider
     SENDGRID_FROM_EMAIL   = var.sendgrid_from_email
     PUBLIC_BASE_URL       = local.api_public_url

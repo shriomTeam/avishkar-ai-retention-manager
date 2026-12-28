@@ -141,7 +141,7 @@ docker compose run --rm --build test
   (clinic, platform admin and monitor). Set-up steps: [infra/README.md](infra/README.md).
 - **Sign-in sessions:** you are signed out after 15 minutes with no input (`SESSION_IDLE_MINUTES`), and after 12 hours in
   any case. Pages that refresh by themselves do not count as input. Log out ends the session on the server.
-- **Settings:** clinic name, time zone, SMS number, booking link, BAA date, and the four rule limits (dormant days, new actions a day, patients in Today, messages for each patient in 7 days).
+- **Settings:** clinic name, time zone, SMS number, booking link, BAA date, and the four rule limits (dormant days, new actions a day, patients in Today, messages for each patient in 7 days; messages sent together from one card or one campaign count as one, answers to a patient who wrote do not count).
   **Dormant after (days)** also decides who reaches Today: a patient whose last visit is more recent than that is never on the list, whatever they score. Changing it takes effect on the next page load.
 - **Connections:** connect Zenoti, see sync status (running, last sync, errors, counts), press **Sync now**.
 - A new **clinic** is still created by an Avishkar admin with the `bootstrap` job (see `infra/README.md`).
@@ -204,13 +204,18 @@ app has no page for them. Every change is in the clinic's audit log. Messages ar
 - **Before sending**, the worker checks again: consent, a new booking, "do not contact", an approved template, no empty
   slot, no medicine name.
 
-## Channels: SMS and email sending
+## Channels: SMS, WhatsApp and email sending
 
 Only **sending** is set up. Replies, STOP handling and delivery status webhooks are built in code but not turned on yet.
 
 - **SMS (Twilio), Connections → SMS → Configure.** The owner picks the clinic's sending number: use a free number from the shared Twilio account, or search by area code and **buy** one (the app shows Twilio's monthly price and asks for confirmation first; it never buys by accident). Clinics see only numbers whose Twilio name starts with `retention` (set `TWILIO_POOL_PREFIX=*` to show all). Set `TWILIO_MESSAGING_SERVICE_SID` if new numbers must join your A2P 10DLC Messaging Service.
 - **Email (SendGrid), Connections → Email → Configure.** The owner sets the from name, the from address (checked against your verified SendGrid domains) and the postal address. Emails are blocked until the postal address is set (CAN-SPAM). "Send test email to me" sends one sample to the owner.
-- **WhatsApp and phone call tasks** are placeholders.
+- **WhatsApp (Twilio), Connections → WhatsApp → Connect.** Off unless `WHATSAPP_PROVIDER=twilio` (it uses the same Twilio keys; in test mode every message counts as approved and nothing is delivered). To go live:
+  1. Register the clinic's number as a WhatsApp sender in Twilio, and set its incoming-message URL to `<API>/webhooks/twilio/sms`. Without it replies and STOP do not arrive.
+  2. The owner enters the number in Connections, and confirms whether text consent covers WhatsApp. If not, only patients who send START on WhatsApp can be written to.
+  3. In `/admin`, add and approve WhatsApp messages. The app sends each one to Meta and reads the answer every few minutes; only wording that Meta approved is offered on cards. Staff cannot edit it, but can pick another message or answer freely for 24 hours after the patient wrote.
+  - Meta does not deliver marketing messages to US numbers (Twilio error 63049), so every `+1` number is left out. Bulk campaigns do not use WhatsApp.
+- **Phone call tasks** have no settings.
 
 ## Nurture (treatment-cycle reminders)
 
@@ -285,6 +290,6 @@ Health, alerts and the team dashboard are a separate service in `apps/monitor` (
 
 **Compliance notes:** quiet hours use the clinic's time zone (9:00 to 21:00), not the patient's. Every SMS ends with "Reply STOP to opt out." A STOP reply is saved and a PMS sync cannot opt the patient back in. Have counsel review HIPAA (BAA with Google, Twilio, SendGrid) and TCPA before real patients receive messages.
 
-**Not built (deferred in the MVP scope):** WhatsApp, automated voice calls, predictive churn models, Growth and Upsell note types, pipes for platforms other than Zenoti (the registry and contracts are ready; Connect shows "coming soon").
+**Not built (deferred in the MVP scope):** WhatsApp in bulk campaigns, automated voice calls, predictive churn models, Growth and Upsell note types, pipes for platforms other than Zenoti (the registry and contracts are ready; Connect shows "coming soon").
 
 **UI notes:** the CSS is copied from your demo file (`apps/web/app/design.css`). Additions for mobile (menu drawer), a Skip button, modals and empty/error states are in `extras.css`.

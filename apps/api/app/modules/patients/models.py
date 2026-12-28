@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -29,6 +29,9 @@ class Patient(Base):
     email_opt_in: Mapped[bool] = mapped_column(Boolean, default=False)
     sms_opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     email_opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # unsubscribed: no sync may undo it
+    # WhatsApp has its own consent. Most clinics confirm once that text consent covers it (tenancy.whatsapp_covered_by_sms).
+    whatsapp_opt_in: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    whatsapp_opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     source_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     gender: Mapped[str | None] = mapped_column(String(1))  # f | m, only when the clinic's file says so. Never sent to the AI
 
@@ -57,7 +60,7 @@ class Patient(Base):
 
 class Suppression(Base):
     """Do not contact this patient, whatever their consent says: a flag set by the clinic, or data marked for erasure.
-    Opt-outs from a channel stay on the patient (sms_opted_out_at, email_opted_out_at)."""
+    Opt-outs from a channel stay on the patient (sms_opted_out_at, email_opted_out_at, whatsapp_opted_out_at)."""
 
     __tablename__ = "suppressions"
 

@@ -1,4 +1,4 @@
-"""Channel setup for the Connections page: SMS (Twilio number) and email (sender). Sending only."""
+"""Channel setup for the Connections page: SMS (Twilio number), WhatsApp (sender) and email (sender)."""
 
 import logging
 import uuid
@@ -12,7 +12,7 @@ from app.core import permissions as perm
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.security import Principal, current_principal, require
-from app.modules import actions, ai_agent, audit, patients, rules
+from app.modules import actions, ai_agent, audit, patients, rules, templates
 from app.modules.outreach import conversations, email_config, numbers, status, unsubscribe
 from app.modules.outreach.providers import ProviderError
 from app.modules.outreach.service import (
@@ -28,11 +28,14 @@ from app.modules.tenancy import (
     demo_mode,
     get_tenant,
     get_tenant_by_sms_number,
+    get_tenant_by_whatsapp_number,
     merge_settings,
     normalize_sms_number,
     quiet_hours_off,
     set_sms_number,
+    set_whatsapp_number,
     tenant_setting,
+    whatsapp_covered_by_sms,
 )
 
 log = logging.getLogger(__name__)
@@ -93,6 +96,7 @@ def sending_rules(p: Principal = Depends(current_principal), db: Session = Depen
         "auto_replies_per_day": AUTO_REPLIES_PER_DAY,
         "sms_footer": sms_footer(t).strip(),
         "email_ready": status.email_setup_problem(t) is None,
+        "whatsapp": bool(t.whatsapp_from_number),
         "has_review_link": bool(tenant_setting(t, "review_url")),
         "has_booking_link": bool(tenant_setting(t, "booking_url")),
     }
@@ -241,6 +245,59 @@ def sms_test(body: TestSms, p: Principal = Depends(require(perm.CONNECTIONS_MANA
     merge_settings(db, tenant, {"sms_test_number": to})
     audit.record(db, p.tenant_id, "sms_test_sent", f"{p.email} sent a test text to ***{to[-4:]}", actor_type="user", actor_id=p.email)
     return {"sent_to": to, "provider": provider}
+
+
+# ---------------- WhatsApp (Twilio) ----------------
+
+class WhatsAppBody(BaseModel):
+    number: str | None = Field(None, max_length=32)  # empty: disconnect
+    covered_by_sms: bool = False  # the owner confirms that text consent covers WhatsApp
+
+
+def _whatsapp_out(db: Session, tenant) -> dict:
+    live, n = status.whatsapp_live(), templates.whatsapp_counts(db, tenant)
+    return {
+        "mode": "twilio" if live else "mock", "number": tenant.whatsapp_from_number,
+        # False means Twilio does not know this WhatsApp sender, so every message would fail. None: we cannot tell.
+        "number_in_account": numbers.owns_whatsapp_sender(tenant.whatsapp_from_number) if live and tenant.whatsapp_from_number else None,
+        "covered_by_sms": whatsapp_covered_by_sms(tenant), "webhook_url": numbers.inbound_webhook_url(),
+        "messages_ready": n["ready"], "messages_waiting": n["waiting"],
+    }
+
+
+@router.get("/whatsapp")
+def whatsapp_status(p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    return _whatsapp_out(db, get_tenant(db, p.tenant_id))
+
+
+@router.put("/whatsapp")
+def whatsapp_save(body: WhatsAppBody, p: Principal = Depends(require(perm.CONNECTIONS_MANAGE)), db: Session = Depends(get_db)):
+    """Connect the clinic's WhatsApp sender, change what consent covers, or disconnect."""
+    tenant = get_tenant(db, p.tenant_id)
+    try:
+        number = normalize_sms_number(body.number)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    before = tenant.whatsapp_from_number
+    if number and number != before:
+        if get_tenant_by_whatsapp_number(db, number):
+            raise HTTPException(409, "This number is already used by another clinic")
+        if status.whatsapp_live() and numbers.owns_whatsapp_sender(number) is False:
+            raise HTTPException(400, "This number is not a WhatsApp sender in the Twilio account yet. Register it there first.")
+    set_whatsapp_number(db, tenant, number)
+    if number != before:
+        audit.record(db, p.tenant_id, "settings_changed",
+                     f"{p.email} connected WhatsApp ({number})" if number else f"{p.email} disconnected WhatsApp",
+                     actor_type="user", actor_id=p.email, meta={"fields": ["whatsapp_from_number"]})
+    if body.covered_by_sms != whatsapp_covered_by_sms(tenant):
+        merge_settings(db, tenant, {"whatsapp_covered_by_sms": body.covered_by_sms})
+        audit.record(db, p.tenant_id, "settings_changed",
+                     f"{p.email} confirmed that text consent covers WhatsApp" if body.covered_by_sms
+                     else f"{p.email} took back that text consent covers WhatsApp",
+                     actor_type="user", actor_id=p.email, meta={"fields": ["whatsapp_covered_by_sms"]})
+    if number and not before:
+        templates.add_whatsapp(db, tenant)  # messages Meta approved before the sender was connected
+    return _whatsapp_out(db, tenant)
 
 
 # ---------------- Email (SendGrid) ----------------

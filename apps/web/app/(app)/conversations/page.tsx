@@ -11,17 +11,17 @@ type Row = { patient_id: string; name: string; channel: string; direction: "in" 
 type Msg = { id: string; direction: "in" | "out"; channel: string; subject: string | null; text: string; at: string; status: string; error: string | null; sender: string };
 type Pending = { id: string; kind: string; channel: string; context: string; draft: string; can_send: boolean };
 type Thread = {
-  patient: { id: string; name: string; phone: string | null; email: string | null; sms_opt_in: boolean; sms_opted_out: boolean };
+  patient: { id: string; name: string; phone: string | null; email: string | null; sms_opt_in: boolean; sms_opted_out: boolean; whatsapp_opted_out: boolean };
+  reply_channel: "sms" | "whatsapp";  // WhatsApp only when the patient wrote there last, less than 24 hours ago
   auto_reply: boolean; auto_reply_available: boolean; waiting: number; messages: Msg[]; pending: Pending[];
 };
 type Filter = "all" | "needs_reply";
 
-// One icon per channel, so you can see at once whether a message came by text or by email.
+// One icon per channel, so you can see at once how a message came.
 function ChannelIcon({ channel }: { channel: string }) {
   const { t } = useT();
-  const email = channel === "email";
-  const label = email ? t("Email") : t("Text message");
-  return <i className={`ti ${email ? "ti-mail" : "ti-device-mobile"} conv__chan`} title={label} aria-label={label} />;
+  const [icon, label] = channel === "email" ? ["ti-mail", t("Email")] : channel === "whatsapp" ? ["ti-brand-whatsapp", "WhatsApp"] : ["ti-device-mobile", t("Text message")];
+  return <i className={`ti ${icon} conv__chan`} title={label} aria-label={label} />;
 }
 
 function when(iso: string) {
@@ -95,7 +95,9 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
   if (error) return <div className="conv__thread"><ErrorState message={error} onRetry={reload} /></div>;
   if (!data) return <div className="conv__thread"><Loading rows={3} height={56} /></div>;
   const { patient } = data;
-  const viaEmail = data.messages[data.messages.length - 1]?.channel === "email";  // the newest message decides which address to show
+  const newest = data.messages[data.messages.length - 1]?.channel ?? "sms";  // the newest message decides which address to show
+  const viaEmail = newest === "email";
+  const wroteOnWhatsApp = data.messages.filter((m) => m.direction === "in").at(-1)?.channel === "whatsapp";
   return (
     <div className="conv__thread">
       <div className="conv__head">
@@ -103,9 +105,9 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
         <div>
           <div className="conv__title">{patient.name}</div>
           <div className="conv__meta">
-            <ChannelIcon channel={viaEmail ? "email" : "sms"} />{" "}
+            <ChannelIcon channel={newest} />{" "}
             {viaEmail ? (patient.email ?? t("No email")) : (patient.phone ?? t("No phone"))}
-            {!viaEmail && patient.sms_opted_out ? ` · ${t("Opted out of texts")}` : ""}
+            {!viaEmail && patient.sms_opted_out ? ` · ${t("Opted out of texts")}` : ""}{patient.whatsapp_opted_out ? ` · ${t("Opted out of WhatsApp")}` : ""}
           </div>
         </div>
         {data.auto_reply && <span className="conv__auto conv__auto--on">{t("Auto-reply on")}</span>}
@@ -132,7 +134,8 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
           {" "}<Link href="/settings/connections">{t("Turn it off in Settings › Connections")}</Link> {t("to write your own texts and approve drafts.")}
         </div>
       ) : (
-        <Composer patientId={id} name={patient.name} blocked={patient.sms_opted_out || !patient.sms_opt_in || !patient.phone}
+        <Composer patientId={id} name={patient.name} channel={data.reply_channel} late={wroteOnWhatsApp && data.reply_channel === "sms" && !patient.whatsapp_opted_out}
+          blocked={data.reply_channel === "sms" && (patient.sms_opted_out || !patient.sms_opt_in || !patient.phone)}
           humanNeeded={data.auto_reply} onSent={refresh} />
       )}
     </div>
@@ -187,31 +190,33 @@ function Draft({ d, patientId, waiting, autoReply, agent, onDone }: { d: Pending
   );
 }
 
-function Composer({ patientId, name, blocked, humanNeeded, onSent }: { patientId: string; name: string; blocked: boolean; humanNeeded: boolean; onSent: () => void }) {
+function Composer({ patientId, name, channel, late, blocked, humanNeeded, onSent }: { patientId: string; name: string; channel: "sms" | "whatsapp"; late: boolean; blocked: boolean; humanNeeded: boolean; onSent: () => void }) {
   const { t } = useT();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const toast = useToast();
+  const wa = channel === "whatsapp";
   const send = async () => {
     if (busy || !text.trim()) return;
     setBusy(true); setErr(null);
-    try { await post(`/conversations/${patientId}/send`, { text: text.trim() }); setText(""); toast(t("Text sent.")); onSent(); }
-    catch (x) { setErr(x instanceof ApiError || x instanceof Error ? x.message : t("Could not send the text")); }
+    try { await post(`/conversations/${patientId}/send`, { text: text.trim(), channel }); setText(""); toast(wa ? t("WhatsApp message sent.") : t("Text sent.")); onSent(); }
+    catch (x) { setErr(x instanceof ApiError || x instanceof Error ? x.message : wa ? t("Could not send the message") : t("Could not send the text")); }
     setBusy(false);
   };
   return (
     <form className="composer" onSubmit={(e) => { e.preventDefault(); send(); }}>
+      {late && <div className="draft__help">{t("{name} wrote on WhatsApp more than 24 hours ago. WhatsApp allows free answers for 24 hours only, so this goes out as a text.", { name })}</div>}
       {blocked && <div className="form-error" role="status">{t("{name} cannot get texts (no consent or no phone number).", { name })}</div>}
       <div className="composer__row">
         <textarea className="note__edit composer__input" rows={2} value={text} maxLength={1000} disabled={blocked || busy}
-          placeholder={humanNeeded ? t("Write to {name}. The AI agent handed this chat to you.", { name }) : t("Write a text to {name}…", { name })}
+          placeholder={humanNeeded ? t("Write to {name}. The AI agent handed this chat to you.", { name }) : wa ? t("Answer {name} on WhatsApp…", { name }) : t("Write a text to {name}…", { name })}
           aria-label={t("Message to the patient")} onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }} />
         <button type="submit" className="table__btn" disabled={blocked || busy || !text.trim()}>{busy ? t("Sending…") : t("Send")}</button>
       </div>
       {err && <div className="form-error" role="alert">{err}</div>}
-      <div className="draft__help">{t("Goes out now as a text. Sending your own text closes any open reply card for this patient. Texts go out only between 9:00 and 21:00 clinic time.")}</div>
+      <div className="draft__help">{wa ? t("Goes out now on WhatsApp, because the patient wrote there. Sending your own message closes any open reply card for this patient. Messages go out only between 9:00 and 21:00 clinic time.") : t("Goes out now as a text. Sending your own text closes any open reply card for this patient. Texts go out only between 9:00 and 21:00 clinic time.")}</div>
     </form>
   );
 }

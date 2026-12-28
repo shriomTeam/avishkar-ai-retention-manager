@@ -6,6 +6,9 @@ A leaf file: it imports no module, so every module can use it.
 import re
 import unicodedata
 
+# Ends every text and WhatsApp message we start. Carriers look for the word STOP.
+OPT_OUT_LINES = {"en": " Reply STOP to opt out.", "fr": " Répondez STOP pour vous désabonner."}
+
 HIDDEN = "[…]"  # stands where a patient's detail was taken out of a text staff changed
 
 # Prescription-only medicines. Advertising them to the public is not allowed in France (ANSM), botulinum toxin included.

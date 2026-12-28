@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.core import permissions as perm
 from app.core.db import get_db
 from app.core.security import Principal, current_principal, require
-from app.modules import actions, audit, outreach, patients, sync
+from app.modules import actions, audit, outreach, patients, sync, templates
 from app.modules.connectors import service
 from app.modules.connectors.http import ConnectorError
 from app.modules.connectors.registry import PROVIDERS, get_provider
@@ -64,13 +64,13 @@ def overview(p: Principal = Depends(current_principal), db: Session = Depends(ge
             card["webhook_url"] = None
 
     sms_ok, sms_label = outreach.sms_summary(tenant)
+    wa_ok, wa_label = outreach.whatsapp_summary(tenant, templates.whatsapp_counts(db, tenant)["ready"])
     email_ok, email_label = outreach.email_summary(tenant)
     channels = [
         {"key": "sms", "name": "SMS (Twilio)", "logo": "SMS", "healthy": sms_ok, "status_label": sms_label},
         {"key": "email", "name": "Email (SendGrid)", "logo": "EML", "healthy": email_ok, "status_label": email_label},
-        # WhatsApp and phone call tasks are placeholders for now.
-        {"key": "whatsapp", "name": "WhatsApp Business", "logo": "WA", "healthy": False,
-         "status_label": "Not connected · coming soon"},
+        {"key": "whatsapp", "name": "WhatsApp Business", "logo": "WA", "healthy": wa_ok, "status_label": wa_label,
+         "connected": bool(tenant.whatsapp_from_number)},
         {"key": "call", "name": "Phone call tasks", "logo": "CAL", "healthy": True,
          "status_label": "Enabled · routes to front desk"},
     ]

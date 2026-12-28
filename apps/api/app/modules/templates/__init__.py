@@ -5,14 +5,20 @@ from app.modules.templates.models import MessageTemplate, TemplateJob
 from app.modules.templates.service import (
     TemplateError,
     add_starters,
+    add_whatsapp,
     another_version,
     approve,
     fill_missing,
+    refresh_whatsapp,
+    register_whatsapp,
     reopen_waiting,
     send_problem,
     totals,
+    whatsapp_counts,
+    whatsapp_message,
     write_action,
 )
 
 __all__ = ["MessageTemplate", "TemplateError", "TemplateJob", "add_starters", "another_version", "approve", "fill_missing", "preview_voice",
-           "reopen_waiting", "send_problem", "totals", "write_action"]
+           "reopen_waiting", "send_problem", "totals", "write_action",
+           "add_whatsapp", "refresh_whatsapp", "register_whatsapp", "whatsapp_counts", "whatsapp_message"]

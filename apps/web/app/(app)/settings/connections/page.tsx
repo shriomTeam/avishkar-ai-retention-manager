@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { ago, api, post, useApi } from "@/lib/api";
 import { useToast } from "@/components/toast";
 import { ErrorState, Loading, Modal, SectionHead } from "@/components/ui";
-import { EmailModal, SmsModal } from "@/components/channel-modals";
+import { EmailModal, SmsModal, WhatsAppModal } from "@/components/channel-modals";
 import { useCan, useMe } from "@/components/me";
 import { T, currentLang, locale, tr, useT } from "@/lib/i18n";
 import { serverText } from "@/lib/servertext";
@@ -28,14 +28,14 @@ function syncLine(c: Pms): string {
   if (s.state === "never") return tr("Connected · first sync pending");
   return tr("Connected · last sync {when}", { when: ago(s.last_synced_at) });
 }
-type Simple = { key: string; name: string; logo?: string; healthy: boolean; status_label: string };
+type Simple = { key: string; name: string; logo?: string; healthy: boolean; status_label: string; connected?: boolean };
 type Data = { pms: Pms[]; channels: Simple[]; compliance: Simple[] };
 
 export default function ConnectionsPage() {
   const { t, ts } = useT();
   const { data, error, loading, reload } = useApi<Data>("/connections");
   const [modal, setModal] = useState<Pms | null>(null);
-  const [channel, setChannel] = useState<"sms" | "email" | null>(null);
+  const [channel, setChannel] = useState<"sms" | "email" | "whatsapp" | null>(null);
   const [csvFor, setCsvFor] = useState<Pms | null>(null);
   const toast = useToast();
   const me = useMe();
@@ -57,7 +57,7 @@ export default function ConnectionsPage() {
   return (
     <>
       <SectionHead title={t("Connections")}
-        sub={t("Your booking system, and the text and email channels Avishkar sends through. Patient data syncs continuously.")} />
+        sub={t("Your booking system, and the text, WhatsApp and email channels Avishkar sends through. Patient data syncs continuously.")} />
 
       {error ? <ErrorState message={error} onRetry={reload} /> : loading && !data ? <Loading rows={6} height={76} /> : data && (
         <>
@@ -82,8 +82,7 @@ export default function ConnectionsPage() {
 
           <h3 className="h3">{t("Outreach channels")}</h3>
           <SimpleList rows={data.channels} on={(r) => {
-            if (r.key === "sms" || r.key === "email") setChannel(r.key);
-            else if (r.key === "whatsapp") toast(t("WhatsApp is coming soon."));
+            if (r.key === "sms" || r.key === "email" || r.key === "whatsapp") setChannel(r.key);
             else toast(t("Phone call tasks are on for every clinic. More settings come later."));
           }} />
           <h3 className="h3">{t("Compliance")}</h3>
@@ -93,6 +92,7 @@ export default function ConnectionsPage() {
 
       {channel === "sms" && <SmsModal owner={!!isOwner} onClose={() => setChannel(null)} onDone={() => { setChannel(null); void reload(); }} />}
       {channel === "email" && <EmailModal owner={!!isOwner} onClose={() => setChannel(null)} onDone={() => { setChannel(null); void reload(); }} />}
+      {channel === "whatsapp" && <WhatsAppModal owner={!!isOwner} onClose={() => setChannel(null)} onDone={() => { setChannel(null); void reload(); }} />}
       {csvFor && <Modal title={t("Upload a CSV or Excel export")} sub={t(UPLOAD_HELP)} onClose={() => setCsvFor(null)}>
         <CsvUpload provider={csvFor.key} entities={csvFor.csv_entities} onDone={() => void reload()} onClose={() => setCsvFor(null)} />
       </Modal>}
@@ -112,8 +112,8 @@ function SimpleList({ rows, on, btn = "Configure", check }: { rows: Simple[]; on
             <div className="conn__name">{ts(r.name)}</div>
             <div className={`conn__status${r.healthy ? " conn__status--on" : ""}`}>{r.healthy ? "● " : ""}{statusLabel(r.status_label)}</div>
           </div>
-          <button className={`conn__btn${!r.healthy && !check && r.key === "whatsapp" ? " conn__btn--primary" : ""}`} onClick={() => on(r)}>
-            {r.key === "whatsapp" ? t("Connect") : t(btn)}
+          <button className={`conn__btn${r.connected === false ? " conn__btn--primary" : ""}`} onClick={() => on(r)}>
+            {r.connected === false ? t("Connect") : t(btn)}
           </button>
         </div>
       ))}

@@ -54,6 +54,7 @@ from app.modules.actions.service import (
     today_state,
     urgency,
     use_draft,
+    whatsapp_block,
     withdraw,
     withdraw_open,
     withdraw_today_cards,
@@ -69,5 +70,5 @@ __all__ = [
     "resolve_followup", "restore", "selected_channels", "send_card", "set_channels", "skip", "skipped_patients",
     "switch_channel", "today_state", "urgency", "use_draft", "withdraw", "withdraw_untouched_legacy",
     "MESSAGE_LIMIT", "TEMPLATE_POOL", "TEMPLATE_SOURCES", "back_to_review", "has_draft", "how_made", "needs_template", "withdraw_open",
-    "MessageFeedback", "feedback_counts", "record_feedback",
+    "MessageFeedback", "feedback_counts", "record_feedback", "whatsapp_block",
 ]

@@ -20,6 +20,11 @@ variable "sms_provider" {
   default = "mock"
 }
 
+variable "whatsapp_provider" {
+  type    = string
+  default = "mock"
+}
+
 variable "email_provider" {
   type    = string
   default = "mock"

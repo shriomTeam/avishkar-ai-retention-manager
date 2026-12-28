@@ -5,6 +5,7 @@ action endpoints (/actions/{id}/approve and /actions/{id}/skip).
 """
 
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -22,6 +23,7 @@ from app.modules.outreach.service import (
     SMS_FOOTERS,
     StaffTextError,
     auto_reply_enabled,
+    reply_channel,
     resolve_conversation,
     send_staff_text,
     waiting_inbound,
@@ -110,7 +112,8 @@ def get_conversation(patient_id: uuid.UUID, p: Principal = Depends(require(perm.
     tenant = get_tenant(db, p.tenant_id)
     return {
         "patient": {"id": str(pat.id), "name": pat.full_name, "phone": pat.phone, "email": pat.email, "sms_opt_in": pat.sms_opt_in,
-                    "sms_opted_out": pat.sms_opted_out_at is not None},
+                    "sms_opted_out": pat.sms_opted_out_at is not None, "whatsapp_opted_out": pat.whatsapp_opted_out_at is not None},
+        "reply_channel": reply_channel(db, tenant, patient_id),  # what a typed answer goes out as
         "auto_reply": auto_reply_enabled(tenant), "auto_reply_available": ai_agent.patient_data_allowed(),
         "waiting": len(waiting_inbound(db, p.tenant_id, patient_id)),  # patient texts nobody has answered yet
         "messages": [{"id": str(m.id), "direction": m.direction, "channel": m.channel, "subject": m.subject, "text": _text(m),
@@ -134,6 +137,7 @@ def resolve(patient_id: uuid.UUID, p: Principal = Depends(require(perm.MESSAGES_
 
 class SendBody(BaseModel):
     text: str
+    channel: Literal["sms", "whatsapp"] | None = None  # what the page showed; None = decide now
 
 
 @router.post("/{patient_id}/send")
@@ -142,7 +146,7 @@ def send(patient_id: uuid.UUID, body: SendBody, p: Principal = Depends(require(p
     if patients.get_patients(db, p.tenant_id, [patient_id]).get(patient_id) is None:
         raise HTTPException(404, "Patient not found")
     try:
-        msg = send_staff_text(db, p.tenant_id, patient_id, body.text, p.email)
+        msg = send_staff_text(db, p.tenant_id, patient_id, body.text, p.email, body.channel)
     except StaffTextError as exc:
         raise HTTPException(409, str(exc)) from None
     return {"id": str(msg.id), "status": msg.status}

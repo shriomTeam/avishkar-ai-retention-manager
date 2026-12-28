@@ -249,7 +249,7 @@ def validate_timezone(value: str) -> str:
 def normalize_sms_number(value: str | None) -> str | None:
     import re
 
-    v = (value or "").strip()
+    v = re.sub(r"[\s.()\-]", "", value or "")  # people write +33 6 12 34 56 78
     if v and not re.fullmatch(r"\+[1-9]\d{7,14}", v):
         raise ValueError("Phone number must be in international format, for example +16025550100")
     return v or None
@@ -263,6 +263,24 @@ def merge_settings(db: Session, tenant: Tenant, values: dict) -> list[str]:
         tenant.settings = {**current, **values}
         db.flush()
     return changed
+
+
+def whatsapp_covered_by_sms(tenant: Tenant) -> bool:
+    """An owner confirmed that patients who agreed to texts agreed to WhatsApp too. Off until they do."""
+    return bool((tenant.settings or {}).get("whatsapp_covered_by_sms"))
+
+
+def get_tenant_by_whatsapp_number(db: Session, number: str) -> Tenant | None:
+    return db.scalar(select(Tenant).where(Tenant.whatsapp_from_number == number)) if number else None
+
+
+def set_whatsapp_number(db: Session, tenant: Tenant, number: str | None) -> None:
+    """Set the clinic's WhatsApp sender. A sender belongs to one clinic only."""
+    other = get_tenant_by_whatsapp_number(db, number or "")
+    if other is not None and other.id != tenant.id:
+        raise ValueError("This number is already used by another clinic")
+    tenant.whatsapp_from_number = number or None
+    db.flush()
 
 
 def set_sms_number(db: Session, tenant: Tenant, number: str | None) -> None:

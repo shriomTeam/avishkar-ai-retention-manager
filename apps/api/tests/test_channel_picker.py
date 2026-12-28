@@ -45,7 +45,7 @@ def test_switching_uses_the_stored_draft(db, tenant, make_patient):
 
 def test_consent_decides_what_is_offered(db, tenant, make_patient):
     p = make_patient(sms_opt_in=False, email=None)
-    opts = {o["key"]: o for o in actions.channel_options(p)}
+    opts = {o["key"]: o for o in actions.channel_options(p, tenant)}
     assert opts["sms"]["reason"] == "No text-message consent" and opts["email"]["reason"] == "No email consent" \
         or opts["email"]["reason"] == "No email address"
     assert opts["call"]["available"]

@@ -58,7 +58,20 @@ const EXACT: Record<string, string> = {
   "no email consent": "pas de consentement aux e-mails", "no mobile": "pas de mobile", "already booked": "rendez-vous déjà pris", "do not contact": "ne pas contacter",
   "no approved template": "pas de modèle approuvé", "template retired": "modèle retiré", "empty slot": "détail manquant", "medicine name": "nom de médicament",
   "too long": "trop long", "frequency limit": "limite de messages atteinte", "no phone number": "pas de numéro de téléphone", "no email address": "pas d'adresse e-mail",
+  "No WhatsApp consent": "Pas de consentement WhatsApp", "no whatsapp consent": "pas de consentement WhatsApp",
+  "Not delivered to US numbers (+1)": "Non livré aux numéros américains (+1)",
+  "not delivered to us numbers (+1)": "non livré aux numéros américains (+1)",
+  "whatsapp us number": "numéro américain (+1), non livré par WhatsApp", "whatsapp not connected": "WhatsApp non connecté", "whatsapp window closed": "plus de 24 heures depuis le message WhatsApp du patient",
+  "WhatsApp is not connected": "WhatsApp n'est pas connecté", "Connected · no message approved by WhatsApp yet": "Connecté · aucun message approuvé par WhatsApp pour le moment",
+  "A WhatsApp message goes out exactly as approved. Pick another message, or send a text or an email to write your own": "Un message WhatsApp part exactement tel qu'approuvé. Choisissez un autre message, ou envoyez un SMS ou un e-mail pour écrire le vôtre",
+  "This number is not a WhatsApp sender in the Twilio account yet. Register it there first.": "Ce numéro n'est pas encore un expéditeur WhatsApp du compte Twilio. Enregistrez-le d'abord.",
+  "Phone number must be in international format, for example +16025550100": "Le numéro doit être au format international, par exemple +33612345678",
+  "This number is already used by another clinic": "Ce numéro est déjà utilisé par une autre clinique",
+  "Only an approved WhatsApp message can be sent to Meta": "Seul un message WhatsApp approuvé peut être envoyé à Meta",
   // why a message template is refused
+  "WhatsApp needs words between two details": "WhatsApp exige des mots entre deux détails",
+  "A WhatsApp message may not start with a detail": "Un message WhatsApp ne peut pas commencer par un détail",
+  "A WhatsApp message may not hold empty lines": "Un message WhatsApp ne peut pas contenir de lignes vides",
   "The greeting must use {first_name}": "L'accueil doit utiliser {first_name}",
   "The sender is missing: use {clinic_name}": "L'expéditeur manque : utilisez {clinic_name}",
   "A curly brace is not closed": "Une accolade n'est pas fermée",
@@ -204,7 +217,7 @@ const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^(\d+) days$/, (m) => `${m[1]} jours`],
   [/^(\d+) visits(?: · last was (.+))?$/, (m) => `${m[1]} ${plural(+m[1], "visite", "visites")}${m[2] ? ` · dernier soin : ${m[2]}` : ""}`],
   [/^(.+?) · added by (.+)$/, (m) => `${m[1]} · ajouté par ${m[2]}`],
-  [/^(.+) by (text message|email|phone call)(?: \+ (text message|email|phone call))*$/, (m) => frAction(m[0])],
+  [/^(.+) by (text message|email|WhatsApp message|phone call)(?: \+ (text message|email|WhatsApp message|phone call))*$/, (m) => frAction(m[0])],
   [/^W-(\d+)$/, (m) => `S-${m[1]}`],
   [/^(\d{2}) (\w{3}) (\d{4})$/, (m) => `${m[1]} ${MONTHS[m[2]] ?? m[2]} ${m[3]}`],
   [/^(.+) · usually (.+)$/, (m) => `${m[1]} · habituellement ${m[2]}`],
@@ -222,9 +235,9 @@ const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
 const DAYS: Record<string, string> = { Monday: "lundi", Tuesday: "mardi", Wednesday: "mercredi", Thursday: "jeudi", Friday: "vendredi", Saturday: "samedi", Sunday: "dimanche" };
 const FULL_MONTHS: Record<string, string> = { January: "janvier", February: "février", March: "mars", April: "avril", May: "mai", June: "juin", July: "juillet", August: "août", September: "septembre", October: "octobre", November: "novembre", December: "décembre" };
 const MONTHS: Record<string, string> = { Jan: "janv.", Feb: "févr.", Mar: "mars", Apr: "avr.", May: "mai", Jun: "juin", Jul: "juil.", Aug: "août", Sep: "sept.", Oct: "oct.", Nov: "nov.", Dec: "déc." };
-const CH: Record<string, string> = { "text message": "SMS", email: "e-mail", "phone call": "appel" };
+const CH: Record<string, string> = { "text message": "SMS", email: "e-mail", "WhatsApp message": "WhatsApp", "phone call": "appel" };
 function frAction(s: string) {
-  const [kind, rest] = s.split(/ by (?=text message|email|phone call)/);
+  const [kind, rest] = s.split(/ by (?=text message|email|WhatsApp message|phone call)/);
   return `${EXACT[kind] ?? kind} par ${rest.split(" + ").map((c) => CH[c] ?? c).join(" + ")}`;
 }
 const money = (digits: string) => `${Math.round(Number(digits.replace(/,/g, ""))).toLocaleString("fr-FR")} $`;

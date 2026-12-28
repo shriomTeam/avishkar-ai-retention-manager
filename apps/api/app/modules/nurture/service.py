@@ -763,11 +763,12 @@ def overview(db: Session, tenant: Tenant, stage: str | None = None, now: datetim
         visit_day = j.last_visit_at.astimezone(tz).date()
         nxt = j.next_appt_at.astimezone(tz).date() if j.next_appt_at else None
         upcoming = upcoming_step(j, p, cfg, today, tz)
+        whatsapp = {"whatsapp": bool(p) and actions.whatsapp_block(p, tenant) is None} if tenant.whatsapp_from_number else {}
         no_consent = bool(p) and actions.choose_channel(p) == "call"
         rows.append({
             "id": str(j.id), "patient_id": str(j.patient_id), "name": p.full_name if p else "Patient",
             "contact": {"sms": bool(p and p.phone and p.sms_opt_in and not p.sms_opted_out_at),
-                        "email": bool(p and p.email and p.email_opt_in), "phone": bool(p and p.phone)},
+                        "email": bool(p and p.email and p.email_opt_in), "phone": bool(p and p.phone), **whatsapp},
             "family": j.family, "service": j.service_name, "last_visit": visit_day.isoformat(),
             "interval_days": j.interval_days, "due_on": j.due_on.isoformat(), "days_until_due": (j.due_on - today).days,
             "next_appt": nxt.isoformat() if nxt else None, "stage": j.stage, "paused": j.paused,

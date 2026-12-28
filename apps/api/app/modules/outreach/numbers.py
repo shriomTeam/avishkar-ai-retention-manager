@@ -10,6 +10,7 @@ The incoming-message webhook is set on every number the app takes or buys, when 
 import logging
 import re
 
+import httpx
 from twilio.base.exceptions import TwilioRestException
 from twilio.rest import Client
 
@@ -51,6 +52,19 @@ def owns_number(number: str) -> bool | None:
     try:
         return any(n.phone_number == number for n in _client().incoming_phone_numbers.list(limit=200))
     except (TwilioUnavailable, TwilioRestException):
+        return None
+
+
+def owns_whatsapp_sender(number: str) -> bool | None:
+    """Is this number registered as a WhatsApp sender in our Twilio account? None when we cannot tell."""
+    s = get_settings()
+    try:
+        r = httpx.get("https://messaging.twilio.com/v2/Channels/Senders", params={"Channel": "whatsapp", "PageSize": 200},
+                      auth=(s.twilio_account_sid, s.twilio_auth_token), timeout=15)
+        r.raise_for_status()
+        return any(x["sender_id"] == f"whatsapp:{number}" for x in r.json()["senders"])
+    except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
+        log.warning("could not read the WhatsApp senders: %s", type(exc).__name__)
         return None
 
 

@@ -58,6 +58,8 @@ class Settings(BaseSettings):
     # Outreach providers
     sms_provider: Literal["mock", "twilio"] = "mock"
     email_provider: Literal["mock", "sendgrid"] = "mock"
+    # WhatsApp goes through the same Twilio account, from a WhatsApp sender registered there.
+    whatsapp_provider: Literal["mock", "twilio"] = "mock"
     twilio_account_sid: str = ""
     twilio_auth_token: str = ""
     # Optional. A Messaging Service that holds the registered US A2P 10DLC campaign. New numbers join it.

@@ -32,6 +32,7 @@ from app.modules.patients.service import (
     mark_email_opted_out,
     mark_sms_opted_in,
     mark_sms_opted_out,
+    mark_whatsapp,
     normalize_gender,
     normalize_phone,
     normalize_us_phone,
@@ -64,5 +65,5 @@ __all__ = [
     "upsert_package", "upsert_patient", "CatalogService", "InventoryItem", "Sale", "StaffMember",
     "deactivate_record", "find_appointment_by_external", "upsert_inventory", "upsert_sale", "upsert_service",
     "upsert_staff", "Suppression", "lift_suppression", "suppress", "suppressed_patients",
-    "suppression",
+    "suppression", "mark_whatsapp",
 ]

@@ -207,6 +207,12 @@ def mark_sms_opted_in(db: Session, patient_id: uuid.UUID) -> None:
         sms_opt_in=True, sms_opted_out_at=None))
 
 
+def mark_whatsapp(db: Session, patient_id: uuid.UUID, *, opted_in: bool) -> None:
+    """The patient wrote STOP or START to the clinic on WhatsApp. Their consent to texts stays as it is."""
+    db.execute(update(Patient).where(Patient.id == patient_id).values(
+        whatsapp_opt_in=opted_in, whatsapp_opted_out_at=None if opted_in else datetime.now(timezone.utc)))
+
+
 def _sales_by_patient(db: Session, tenant_id: uuid.UUID, patient_ids=None) -> dict[uuid.UUID, list[Sale]]:
     stmt = select(Sale).where(Sale.tenant_id == tenant_id, Sale.patient_id.is_not(None),
                               Sale.status.in_(REVENUE_STATUSES))

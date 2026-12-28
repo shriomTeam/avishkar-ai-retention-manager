@@ -8,25 +8,26 @@ import { EditWhy, NOTHING_SAID, saidBody } from "@/components/edit-why";
 import { HowMade, type Made } from "@/components/how-made";
 import { T, locale, useT } from "@/lib/i18n";
 
+type Channel = "sms" | "email" | "whatsapp" | "call";
 type Card = {
   id: string; patient: { id: string; name: string }; context: string; variant: string;
-  badge: { label: string; type: string }; action: string; channel: "sms" | "email" | "call" | "in_person"; status: string; kind: string;
+  badge: { label: string; type: string }; action: string; channel: Channel | "in_person"; status: string; kind: string;
   preview: { type: "message" | "context"; label?: string; text: string };
   subject: string | null; call_script: string | null; primary_label: string; secondary_label: string;
   ready: boolean; edited: boolean; block_reason: string | null;
   score: number | null; reason: string; attempts: number; attempted_at: string | null; contacted_at: string | null;
   booked_at: string | null; skip_reason: string | null; call_outcome: string | null;
-  channels: { key: "sms" | "email" | "call"; label: string; available: boolean; reason: string | null }[];
+  channels: { key: Channel; label: string; available: boolean; reason: string | null }[];
   selected: string[];
-  previews: { channel: "sms" | "email" | "call"; label: string; text: string; subject?: string | null; script?: string | null; made?: Made | null }[];
+  previews: { channel: Channel; label: string; text: string; subject?: string | null; script?: string | null; made?: Made | null }[];
 };
 type Today = {
   heading: string; sub: string; counts: { today: number; contacted: number; booked: number; skipped: number };
   cards: Card[]; footer: { completed_today: number; bookings_revenue: number };
-  bulk: { total: number; sms: number; email: number; both: number; ids: string[]; email_problem: string | null };
+  bulk: { total: number; sms: number; email: number; whatsapp: number; both: number; ids: string[]; email_problem: string | null };
 };
 type BulkResult = { sent: number; messages: number; skipped: { reason: string; count: number }[] };
-type BulkAsk = { channel: "sms" | "email" | "both"; ids: string[] | null; reach: number; total: number };
+type BulkAsk = { channel: "sms" | "email" | "whatsapp" | "both"; ids: string[] | null; reach: number; total: number };
 type View = "today" | "contacted" | "booked" | "skipped";
 
 const SKIP_REASONS = [
@@ -44,7 +45,7 @@ const CALL_RESULTS = [
 
 export default function TodayPage() {
   const { t, tn, ts } = useT();
-  const WORD = { sms: [t("text"), t("texts")], email: [t("email"), t("emails")], both: [t("text + email"), t("texts + emails")] } as const;
+  const WORD = { sms: [t("text"), t("texts")], email: [t("email"), t("emails")], whatsapp: [t("WhatsApp message"), t("WhatsApp messages")], both: [t("text + email"), t("texts + emails")] } as const;
   const [view, setView] = useState<View>("today");
   const can = useCan();
   const canBulk = can("messages.bulk_send");
@@ -64,6 +65,8 @@ export default function TodayPage() {
     try { await fn(); toast(ok); setSelected(new Set()); await reload(); }
     catch (e) { toast(e instanceof Error ? e.message : t("Something went wrong"), true); await reload(); }
   };
+  // A clinic without a WhatsApp number does not see the channel at all.
+  const hasWhatsApp = !!data?.cards.some((c) => c.channels.some((o) => o.key === "whatsapp"));
   const bulk = () => run(() => post("/actions/approve-bulk", { ids: [...selected] }), t("{n} approved", { n: selected.size }));
 
   // Bulk Text / Email: switch every chosen card to that channel and send. Consent is checked per patient.
@@ -101,7 +104,7 @@ export default function TodayPage() {
         <div className="bulksend">
           <div className="bulksend__text">
             <strong>{t("Send to everyone waiting")}</strong>
-            <span>{tn(data.bulk.total, "{n} patient", "{n} patients")} · {data.bulk.sms || data.bulk.email ? t("Messages are ready · patients without consent are skipped") : t("No message is ready to send yet")}</span>
+            <span>{tn(data.bulk.total, "{n} patient", "{n} patients")} · {data.bulk.sms || data.bulk.email || data.bulk.whatsapp ? t("Messages are ready · patients without consent are skipped") : t("No message is ready to send yet")}</span>
           </div>
           <div className="bulksend__btns">
             <button className="bulksend__btn" disabled={!data.bulk.sms}
@@ -113,6 +116,10 @@ export default function TodayPage() {
               onClick={() => setAsk({ channel: "email", ids: null, reach: data.bulk.email, total: data.bulk.total })}>
               {t("Email everyone")} <span className="bulksend__count">{data.bulk.email}</span>
             </button>
+            {hasWhatsApp && <button className="bulksend__btn" disabled={!data.bulk.whatsapp}
+              onClick={() => setAsk({ channel: "whatsapp", ids: null, reach: data.bulk.whatsapp, total: data.bulk.total })}>
+              {t("WhatsApp everyone")} <span className="bulksend__count">{data.bulk.whatsapp}</span>
+            </button>}
             <button className="bulksend__btn" disabled={!data.bulk.both}
               title={t("Each patient gets every message they allow: text, email or both")}
               onClick={() => setAsk({ channel: "both", ids: null, reach: data.bulk.both, total: data.bulk.total })}>
@@ -173,6 +180,7 @@ export default function TodayPage() {
             <button className="bulkbar__clear" onClick={() => setAsk({ channel: "sms", ids: [...selected], reach: selected.size, total: selected.size })}>{t("As text")}</button>
             <button className="bulkbar__clear" disabled={!!data?.bulk.email_problem} title={data?.bulk.email_problem ?? undefined}
               onClick={() => setAsk({ channel: "email", ids: [...selected], reach: selected.size, total: selected.size })}>{t("As email")}</button>
+            {hasWhatsApp && <button className="bulkbar__clear" onClick={() => setAsk({ channel: "whatsapp", ids: [...selected], reach: selected.size, total: selected.size })}>{t("As WhatsApp")}</button>}
             <button className="bulkbar__clear" onClick={() => setAsk({ channel: "both", ids: [...selected], reach: selected.size, total: selected.size })}>{t("Text + email")}</button>
             <button className="cta-btn" onClick={bulk}>{t("Approve & send {n}", { n: selected.size })}</button>
           </span>
@@ -189,8 +197,6 @@ export default function TodayPage() {
     </section>
   );
 }
-
-type Channel = "sms" | "email" | "call";
 
 /* Keeps every card about the same height: long text is cut after a few lines, with a Show more link. */
 function Clamp({ children, lines = 4 }: { children: React.ReactNode; lines?: number }) {
@@ -222,7 +228,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
   run: (fn: () => Promise<unknown>, ok: string) => Promise<void>; refresh: () => Promise<void>;
 }) {
   const { t, ts, mt, show } = useT();
-  const NAMES: Record<Channel, string> = { sms: t("text"), email: t("email"), call: t("call") };
+  const NAMES: Record<Channel, string> = { sms: t("text"), email: t("email"), whatsapp: "WhatsApp", call: t("call") };
   const [editing, setEditing] = useState(false);
   const [showScript, setShowScript] = useState(false);
   const own = c.ready ? c.preview.text : "";  // what the edit box starts with: empty when there is no message yet
@@ -240,14 +246,15 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
   const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(locale(), { day: "numeric", month: "short" }) : "");
   const needsReason = c.kind === "outreach";
   const picks = (c.selected ?? []) as string[];
-  const messages = picks.filter((k): k is "sms" | "email" => k === "sms" || k === "email");
+  const messages = picks.filter((k): k is Exclude<Channel, "call"> => k === "sms" || k === "email" || k === "whatsapp");
   const withCall = picks.includes("call");
+  const fixed = messages[0] === "whatsapp";  // WhatsApp approved the exact wording, so it cannot be edited
   const isTask = messages.length === 0;  // call only, or an in-person talking point: a person does it
   const selectable = open && !isTask && can("messages.bulk_send");  // only messages can be sent in bulk
   const canPick = open && c.channels.length > 0;
   const variant = c.variant !== "standard" ? ` note--${c.variant}` : "";
 
-  const nothingYet = c.status === "pending_ai" ? t("Preparing the message…") : t("No approved message fits this patient yet. Write your own, or call them.");
+  const nothingYet = c.status === "pending_ai" ? t("Preparing the message…") : fixed ? t("No approved WhatsApp message fits this patient yet. Choose another way to reach them.") : t("No approved message fits this patient yet. Write your own, or call them.");
 
   const act = async (fn: () => Promise<unknown>, ok: string) => { setBusy(true); await run(fn, ok); setBusy(false); };
   const sendLabel = messages.length
@@ -324,7 +331,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
                 <button key={o.key} type="button" aria-pressed={on}
                   className={`note__channel${on ? " note__channel--on" : ""}`}
                   disabled={!o.available || busy}
-                  title={o.reason ? ts(o.reason) : (on ? t("Remove {what}", { what: ts(o.label).toLowerCase() }) : t("Add {what}", { what: ts(o.label).toLowerCase() }))}
+                  title={o.reason ? ts(o.reason) : (on ? t("Remove {what}", { what: NAMES[o.key] }) : t("Add {what}", { what: NAMES[o.key] }))}
                   aria-label={o.available ? ts(o.label) : t("{what}, not available: {why}", { what: ts(o.label), why: ts(o.reason) })}
                   onClick={() => toggle(o.key)}>
                   <span className="note__tick" aria-hidden="true">{on ? "✓" : "+"}</span>{ts(o.label)}
@@ -378,6 +385,9 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
 
       {c.block_reason && c.block_reason !== "no_template" && open && <div className="note__context" style={{ marginBottom: 8 }}>{t("Not sent: {why}", { why: ts(c.block_reason.replace(/_/g, " ")) })}</div>}
 
+      {open && messages.includes("whatsapp") && c.ready && (
+        <div className="note__context" style={{ marginBottom: 8 }}>{t("The WhatsApp message goes out exactly as shown. To write your own words, use a text or an email.")}</div>
+      )}
       {open && !isTask && withCall && (
         <div className="note__context" style={{ marginBottom: 8 }}>{t("A call task for staff is added after sending.")}</div>
       )}
@@ -391,7 +401,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
         <div className="note__buttons">
           <button className="note__btn note__btn--primary" onClick={primary}
             disabled={busy || (editing ? !text.trim() : !c.ready)}>{sendLabel}</button>
-          {isTask ? (
+          {fixed ? null : isTask ? (
             c.channel !== "in_person" && !c.previews?.length && (
               <button className="note__btn note__btn--secondary" onClick={() => setShowScript((s) => !s)} disabled={busy}>{t("Script")}</button>
             )
