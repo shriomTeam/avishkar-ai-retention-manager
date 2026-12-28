@@ -50,10 +50,15 @@ def remember_erased(db: Session, p: Patient) -> None:
     db.flush()
 
 
+def any_erased(db: Session, tenant_id: uuid.UUID) -> bool:
+    return db.scalar(select(ErasedIdentity.patient_id).where(ErasedIdentity.tenant_id == tenant_id).limit(1)) is not None
+
+
 def erased_match(db: Session, tenant_id: uuid.UUID, source: str, external_id: str | None, first: str | None = None,
                  last: str | None = None, email: str | None = None, phone: str | None = None) -> str | None:
-    """"same": this is an anonymised person (their ID, or their name with their email or phone): do not import.
-    "contact": only the email or phone matches, perhaps a relative: import, but do not contact. Else None."""
+    """"same": this is an anonymised person (their ID, or their name with their email or phone and neither of the two
+    different): do not import. "contact": an email or phone matches, perhaps a relative: import, but do not contact.
+    Else None."""
     values = _values(source, external_id, first, last, email, phone)
     digests = {_digest(tenant_id, kind, value): kind for kind, value in values.items()}
     if not digests:
@@ -62,6 +67,14 @@ def erased_match(db: Session, tenant_id: uuid.UUID, source: str, external_id: st
     for pid, digest in db.execute(select(ErasedIdentity.patient_id, ErasedIdentity.digest).where(
             ErasedIdentity.tenant_id == tenant_id, ErasedIdentity.digest.in_(list(digests)))):
         hits.setdefault(pid, set()).add(digests[digest])
-    if any("source_id" in kinds or ("name" in kinds and kinds & {"email", "phone"}) for kinds in hits.values()):
-        return "same"
+    stored: dict[uuid.UUID, set[str]] = {}  # which of email and phone each of them had
+    if hits:
+        for pid, kind in db.execute(select(ErasedIdentity.patient_id, ErasedIdentity.kind).where(
+                ErasedIdentity.tenant_id == tenant_id, ErasedIdentity.patient_id.in_(list(hits)))):
+            stored.setdefault(pid, set()).add(kind)
+    for pid, kinds in hits.items():
+        # A father and son can share a name and a phone: a different email says they are two people.
+        differs = (stored.get(pid, set()) & set(values) & {"email", "phone"}) - kinds
+        if "source_id" in kinds or ("name" in kinds and kinds & {"email", "phone"} and not differs):
+            return "same"
     return "contact" if any(kinds & {"email", "phone"} for kinds in hits.values()) else None

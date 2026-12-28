@@ -19,39 +19,53 @@ from app.modules.translation import Translation
 _NOT_SENT = ("pending_ai", "awaiting_approval", "approved")
 
 
-def preview(db: Session, patient: patients.Patient) -> tuple[list[patients.Patient], list[patients.Patient]]:
-    """(other records of the same person, records of other names that share an email or phone).
-    The same person: same name, and the same email or phone. They are anonymised together."""
-    same, shared = {patient.id: patient}, {}
+def _conflict(a: patients.Patient, b: patients.Patient) -> bool:
+    """Two different emails, or two different phones: not to be taken for one person."""
+    return bool((a.email and b.email and a.email.lower() != b.email.lower()) or (a.phone and b.phone and a.phone != b.phone))
+
+
+def _sharing(db: Session, p: patients.Patient) -> list[patients.Patient]:
+    by = []
+    if p.email:
+        by.append(func.lower(patients.Patient.email) == p.email.lower())
+    if p.phone:
+        by.append(patients.Patient.phone == p.phone)
+    if not by:
+        return []
+    return list(db.scalars(select(patients.Patient).where(
+        patients.Patient.tenant_id == p.tenant_id, patients.Patient.id != p.id,
+        patients.Patient.anonymised_at.is_(None), or_(*by)).order_by(patients.Patient.id)))
+
+
+def preview(db: Session, patient: patients.Patient) -> list[tuple[patients.Patient, bool]]:
+    """The other records that share an email or phone, each with whether it looks like the same person: same name,
+    and no email or phone that differs. That is only a suggestion: the owner chooses which to anonymise too."""
+    group, others = {patient.id: patient}, {}
     todo = [patient]
     while todo:
-        p = todo.pop()
-        by = []
-        if p.email:
-            by.append(func.lower(patients.Patient.email) == p.email.lower())
-        if p.phone:
-            by.append(patients.Patient.phone == p.phone)
-        if not by:
-            continue
-        for other in db.scalars(select(patients.Patient).where(
-                patients.Patient.tenant_id == p.tenant_id, patients.Patient.anonymised_at.is_(None), or_(*by))):
-            if other.id in same:
+        for other in _sharing(db, todo.pop()):
+            if other.id in group:
                 continue
             name = patients.name_key(other.first_name, other.last_name)
-            if name and name == patients.name_key(p.first_name, p.last_name):
-                same[other.id] = other
-                shared.pop(other.id, None)
+            if name and name == patients.name_key(patient.first_name, patient.last_name) and not any(
+                    _conflict(other, member) for member in group.values()):
+                group[other.id] = other
+                others.pop(other.id, None)
                 todo.append(other)
             else:
-                shared[other.id] = other
-    del same[patient.id]
-    return list(same.values()), list(shared.values())
+                others[other.id] = other
+    del group[patient.id]
+    return [(r, True) for r in group.values()] + [(r, False) for r in others.values()]
 
 
-def anonymise(db: Session, patient: patients.Patient, user_email: str) -> list[uuid.UUID]:
-    """Anonymise the patient and the other records of the same person. Cannot be undone. Returns their ids."""
-    same, _ = preview(db, patient)
-    people = [patient, *same]
+def anonymise(db: Session, patient: patients.Patient, user_email: str,
+              include: set[uuid.UUID] = frozenset()) -> list[uuid.UUID]:
+    """Anonymise the patient, and of the other records only those in `include` (see preview). Cannot be undone.
+    Returns their ids. ValueError for an id that is not a related record: then nothing is changed."""
+    related = {r.id: r for r, _ in preview(db, patient)}
+    if not set(include) <= set(related):
+        raise ValueError("That record does not share an email or phone with this patient")
+    people = [patient, *(related[i] for i in include)]
     for p in people:
         _anonymise_one(db, p, user_email)
 

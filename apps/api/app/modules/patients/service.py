@@ -24,6 +24,7 @@ from app.modules.patients.models import (
 )
 
 REVENUE_STATUSES = ("closed", "refunded")
+LOOKUP = object()  # upsert_*(row=LOOKUP): the caller has not loaded the row, so look it up
 
 
 @dataclass
@@ -113,9 +114,18 @@ def set_booking_channel(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID
 
 # ---------- writes used by sync ----------
 
-def upsert_patient(db: Session, tenant_id: uuid.UUID, source: str, external_id: str, **fields) -> Patient:
-    p = db.scalar(select(Patient).where(
-        Patient.tenant_id == tenant_id, Patient.source == source, Patient.external_id == external_id))
+def load_by_external(db: Session, model: type[Base], tenant_id: uuid.UUID, source: str, external_ids) -> dict:
+    """{external id: row} for those that exist, read 1,000 at a time. For imports of many rows."""
+    ids, out = list(external_ids), {}
+    for i in range(0, len(ids), 1000):
+        for row in db.scalars(select(model).where(
+                model.tenant_id == tenant_id, model.source == source, model.external_id.in_(ids[i:i + 1000]))):
+            out[row.external_id] = row
+    return out
+
+
+def upsert_patient(db: Session, tenant_id: uuid.UUID, source: str, external_id: str, *, row=LOOKUP, **fields) -> Patient:
+    p = find_patient_by_external(db, tenant_id, source, external_id) if row is LOOKUP else row
     if p is None:
         p = Patient(tenant_id=tenant_id, source=source, external_id=external_id)
         db.add(p)
@@ -152,9 +162,9 @@ def grant_consent(db: Session, tenant_id: uuid.UUID, patient_ids: set[uuid.UUID]
     return changed
 
 
-def upsert_appointment(db: Session, tenant_id: uuid.UUID, source: str, external_id: str, **fields) -> Appointment:
-    a = db.scalar(select(Appointment).where(
-        Appointment.tenant_id == tenant_id, Appointment.source == source, Appointment.external_id == external_id))
+def upsert_appointment(db: Session, tenant_id: uuid.UUID, source: str, external_id: str, *, row=LOOKUP,
+                       **fields) -> Appointment:
+    a = find_appointment_by_external(db, tenant_id, source, external_id) if row is LOOKUP else row
     if a is None:
         a = Appointment(tenant_id=tenant_id, source=source, external_id=external_id, first_seen_at=datetime.now(timezone.utc))
         db.add(a)

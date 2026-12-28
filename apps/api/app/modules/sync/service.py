@@ -142,11 +142,13 @@ def ingest_webhook(db: Session, conn: Connection, headers: Mapping[str, str], bo
     except IntegrityError:
         return {"status": "duplicate"}  # same event arrived twice at once
     mark_webhook_received(conn)
-    _apply_stored(db, conn, row, receiver)
-    return {"status": row.status, "event_type": row.event_type, "stats": row.stats}
+    touched = _apply_stored(db, conn, row, receiver)
+    return {"status": row.status, "event_type": row.event_type, "stats": row.stats, "patient_ids": touched}
 
 
-def _apply_stored(db: Session, conn: Connection, row: IngestEvent, receiver=None) -> None:
+def _apply_stored(db: Session, conn: Connection, row: IngestEvent, receiver=None) -> set[uuid.UUID]:
+    """Returns the patients the event changed."""
+    touched: set[uuid.UUID] = set()
     receiver = receiver or build_webhook_receiver(conn)
     body = json.dumps(row.payload).encode()
     try:
@@ -160,12 +162,14 @@ def _apply_stored(db: Session, conn: Connection, row: IngestEvent, receiver=None
                 norm.apply(events)
                 norm.record_history()
                 patients.recompute_stats(db, conn.tenant_id, patient_ids=norm.touched)
+                touched = norm.touched
                 row.stats, row.status, row.error = dict(norm.stats), "processed", None
     except Exception as exc:  # noqa: BLE001 - keep the event for replay
         log.exception("webhook event %s failed", row.id)
         emit("webhook_event_failed", tenant_id=row.tenant_id, ref=row.id, error=exc)
         row.status, row.error = "failed", str(exc)[:500]
     row.processed_at = datetime.now(timezone.utc)
+    return touched
 
 
 def replay_failed_webhooks(db: Session, conn: Connection, limit: int = 500) -> int:
@@ -204,11 +208,11 @@ def ingest_csv(db: Session, tenant_id: uuid.UUID, provider: str, entity: str, da
     known = patients.known_external_ids(db, tenant_id, provider) if assume_consent else set()
     norm = Normalizer(db, tenant_id, provider, keep_blanks=True)
     skipped: list[str] = []
+    events = []
     for item in ingestor.parse(entity, table):
-        if isinstance(item, str):
-            skipped.append(item)
-        else:
-            norm.apply_one(item)
+        (skipped if isinstance(item, str) else events).append(item)
+    norm.prefetch(events)
+    norm.apply(events)
     patients.recompute_stats(db, tenant_id, patient_ids=norm.touched)
     stats = {**dict(norm.stats), "skipped": len(skipped)}
     if assume_consent and table:

@@ -177,18 +177,47 @@ def test_the_column_matching_upload_cannot_bring_them_back_either(db, tenant, cl
     assert len(_people(db, tenant)) == 2 and "Zelda" not in _dump(db, tenant)
 
 
-def test_other_records_of_the_same_person_go_too(db, tenant, client):
+def test_the_owner_chooses_which_other_records_go(db, tenant, client):
     _up(db, tenant, CLIENTS)
     twin = patients.upsert_patient(db, tenant.id, "nurture", "t", first_name="Zelda", last_name="Quartz",
                                    email="ZELDA@example.com")
     partner = patients.upsert_patient(db, tenant.id, "nurture", "u", first_name="Ari", last_name="Quartz",
                                       phone="+16025550100")
-    p = _zelda(db, tenant) if _zelda(db, tenant).id != twin.id else twin
+    p = next(x for x in _people(db, tenant) if x.first_name == "Zelda" and x.phone)
     plan = client.get(f"/api/patients/{p.id}/anonymise").json()
-    assert len(plan["same_person"]) == 1 and [r["name"] for r in plan["shares_contact"]] == ["Ari Quartz"]
-    assert len(_anonymise(client, p)) == 2
+    assert plan["patient"]["email"] == "zelda@example.com"
+    assert {(r["name"], r["email"], r["phone"], r["suggested"]) for r in plan["records"]} == {
+        ("Zelda Quartz", "ZELDA@example.com", None, True), ("Ari Quartz", None, "+16025550100", False)}
+    r = client.post(f"/api/patients/{p.id}/anonymise", json={"confirm": True, "include": [str(twin.id)]})
+    assert set(r.json()["anonymised"]) == {str(p.id), str(twin.id)}
     db.refresh(partner)
     assert partner.anonymised_at is None and partner.phone == "+16025550100"
+
+
+def test_a_father_and_son_with_one_name_and_phone_stay_two_people(db, tenant, client):
+    father = patients.upsert_patient(db, tenant.id, "csv", "f", first_name="John", last_name="Smith",
+                                     email="john.sr@example.com", phone="+16025550100")
+    son = patients.upsert_patient(db, tenant.id, "csv", "s", first_name="John", last_name="Smith",
+                                  email="john.jr@example.com", phone="+16025550100")
+    records = client.get(f"/api/patients/{father.id}/anonymise").json()["records"]
+    assert [(r["email"], r["suggested"]) for r in records] == [("john.jr@example.com", False)]
+    assert _anonymise(client, father) == [str(father.id)]
+    db.refresh(son)
+    assert son.anonymised_at is None and son.email == "john.jr@example.com"
+    # and a later file that names the son as a new client still brings him in, though not to be contacted
+    assert patients.erased_match(db, tenant.id, "nurture", "new", "John", "Smith", "john.jr@example.com",
+                                 "+16025550100") == "contact"
+    assert patients.erased_match(db, tenant.id, "nurture", "new", "John", "Smith", "john.sr@example.com",
+                                 "+16025550100") == "same"
+    assert patients.erased_match(db, tenant.id, "nurture", "new", "John", "Smith", None, "+16025550100") == "same"
+
+
+def test_only_related_records_can_be_included(db, tenant, client, make_patient):
+    p = make_patient(phone="+16025550111", email="a@example.com")
+    stranger = make_patient(phone="+16025550222", email="b@example.com")
+    r = client.post(f"/api/patients/{p.id}/anonymise", json={"confirm": True, "include": [str(stranger.id)]})
+    db.expire_all()
+    assert r.status_code == 422 and p.anonymised_at is None and stranger.anonymised_at is None
 
 
 def test_audit_entries_hold_no_name_and_show_the_current_one(db, tenant, client, make_patient):

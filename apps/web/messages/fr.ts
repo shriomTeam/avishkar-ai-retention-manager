@@ -1483,8 +1483,6 @@ export const fr: Record<string, string> = {
   "Anonymise {name}?": "Anonymiser {name} ?",
   "Name, email, phone, message texts and notes are removed for good, and this person can no longer be contacted. Visit dates, services and amounts stay, so reports do not change.": "Le nom, l'e-mail, le téléphone, les textes des messages et les notes sont supprimés définitivement, et cette personne ne pourra plus être contactée. Les dates de visite, les soins et les montants restent : les rapports ne changent pas.",
   "This cannot be undone.": "Cette action est irréversible.",
-  "Other records of the same person (same name and contact), anonymised too: {n}": "Autres fiches de la même personne (même nom et contact), anonymisées aussi : {n}",
-  "Not included: these share the email or phone under another name: {names}": "Non inclus : même e-mail ou téléphone sous un autre nom : {names}",
   "I understand this cannot be undone": "Je comprends que cette action est irréversible",
   "Anonymise": "Anonymiser",
   "Currency": "Devise",
@@ -1621,4 +1619,7 @@ export const fr: Record<string, string> = {
   "Avishkar sees that you changed it and the reason, not your text.": "Avishkar voit que vous l'avez modifié et la raison, pas votre texte.",
   "The clinic did not share the new text.": "La clinique n'a pas partagé le nouveau texte.",
   "Change the brand voice and Nurture steps": "Modifier la voix de marque et les étapes de fidélisation",
+  "No email or phone": "Ni e-mail ni téléphone",
+  "This record: {contact}": "Cette fiche : {contact}",
+  "Other records share this email or phone. Tick only those that are the same person.": "D'autres fiches ont cet e-mail ou ce téléphone. Cochez seulement celles de la même personne.",
 };

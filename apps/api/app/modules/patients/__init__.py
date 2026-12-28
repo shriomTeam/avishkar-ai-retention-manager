@@ -1,6 +1,6 @@
 """Patients module: patient profiles, appointments and packages (the retention data foundation)."""
 
-from app.modules.patients.erased import erased_match, name_key, remember_erased
+from app.modules.patients.erased import any_erased, erased_match, name_key, remember_erased
 from app.modules.patients.models import (
     Appointment,
     CatalogService,
@@ -30,6 +30,7 @@ from app.modules.patients.service import (
     known_external_ids,
     lift_suppression,
     list_segment,
+    load_by_external,
     mark_email_opted_in,
     mark_email_opted_out,
     mark_sms_opted_in,
@@ -61,7 +62,7 @@ from app.modules.patients.service import (
 )
 
 __all__ = [
-    "erased_match", "name_key", "remember_erased", "wipe_identity",
+    "any_erased", "erased_match", "load_by_external", "name_key", "remember_erased", "wipe_identity",
     "BOOKING_CHANNELS", "normalize_booking_channel", "set_booking_channel",
     "genders_known", "normalize_gender", "practitioners", "services_sold", "visit_facts",
     "Appointment", "Patient", "PatientPackage", "RiskSnapshot", "Features", "apply_assessment", "grant_consent", "known_external_ids",

@@ -24,15 +24,23 @@ def _not_before_send(column: str) -> str:
             f"AND {local}::date = (x.sent_at AT TIME ZONE cfg.tz)::date))")
 
 
-# Our outreach to the appointment's patient that could have led to it: really sent (not to the demo contact), before
+# An outreach `x` that really reached the patient: a text or email that was sent or delivered, or a call where they
+# were reached. Demo-mode sends went to the demo contact. Both reports use this, so they agree.
+REACHED = """(EXISTS (SELECT 1 FROM retention.messages m
+                     WHERE m.tenant_id = x.tenant_id AND m.patient_id = x.patient_id AND m.action_id = x.id
+                       AND m.direction = 'out' AND m.status IN ('sent', 'delivered'))
+             OR (x.channel = 'call' AND x.call_outcome IN ('reached', 'booked', 'declined')))
+      AND NOT EXISTS (SELECT 1 FROM retention.audit_events d
+                      WHERE d.action_id = x.id AND d.event_type = 'message_sent'
+                        AND d.summary LIKE '%demo contact (demo mode)')"""
+
+# Our outreach to the appointment's patient that could have led to it: it reached them (see REACHED), before
 # the visit, and with no upcoming appointment already on file at that moment. Used inside a LATERAL join on `a`.
 _SENDS = f"""
     FROM retention.actions x
     WHERE x.tenant_id = a.tenant_id AND x.patient_id = a.patient_id AND x.sent_at IS NOT NULL
       AND {_not_before_send("a.start_at")}
-      AND NOT EXISTS (SELECT 1 FROM retention.audit_events e
-                      WHERE e.action_id = x.id AND e.event_type = 'message_sent'
-                        AND e.summary LIKE '%demo contact (demo mode)')
+      AND {REACHED}
       AND NOT EXISTS (SELECT 1 FROM retention.appointments f
                       WHERE f.tenant_id = a.tenant_id AND f.patient_id = a.patient_id AND f.status <> 'cancelled'
                         AND f.start_at > x.sent_at
@@ -47,7 +55,7 @@ _CONFIG = """cfg AS (SELECT id, timezone AS tz, COALESCE((settings->>'attributio
 _COUNTED = """(SELECT o.* FROM retention.outcomes o JOIN retention.appointments a ON a.id = o.appointment_id
                WHERE a.status <> 'cancelled') AS outcomes"""
 
-# Every booking that counts today, each credited to the latest outreach before it.
+# Every booking that counts today, each credited to the latest outreach before it. `{scope}` narrows it to patients.
 _BOOKINGS = f"""WITH {_CONFIG},
 q AS (
     SELECT a.tenant_id, act.id AS action_id, a.patient_id, a.id AS appointment_id, act.kind AS action_kind,
@@ -60,22 +68,33 @@ q AS (
           AND {_not_before_send("a.booked_at")}
           AND a.booked_at < x.sent_at + make_interval(days => cfg.days)
         ORDER BY x.sent_at DESC LIMIT 1) act ON true
-    WHERE a.tenant_id = :t AND a.status IN ('booked', 'closed') AND a.booked_at IS NOT NULL)
+    WHERE a.tenant_id = :t AND a.status IN ('booked', 'closed') AND a.booked_at IS NOT NULL {{scope}})
 """
 
 
-def attribute_outcomes(db: Session, tenant_id: uuid.UUID) -> int:
+def attribute_outcomes(db: Session, tenant_id: uuid.UUID, patient_ids: set[uuid.UUID] | None = None) -> int:
     """Rebuild the clinic's credited bookings from the data as it is now, so a cancellation, a corrected file or a new
     window takes effect. A booking counts when it was made within the window after our outreach and no appointment
-    was already on file. Returns how many bookings are newly credited."""
+    was already on file. `patient_ids` limits the work to some patients (a webhook changes a few at a time).
+    Returns how many bookings are newly credited."""
+    if patient_ids is not None and not patient_ids:
+        return 0
     db.flush()  # raw SQL below must see pending changes
-    p = {"t": tenant_id, "days": get_settings().attribution_days}
-    db.execute(text(_BOOKINGS + """
+    p: dict = {"t": tenant_id, "days": get_settings().attribution_days}
+    scope = stale = ""
+    if patient_ids is not None:
+        p["ids"] = list(patient_ids)
+        scope = "AND a.patient_id = ANY(:ids)"
+        # also a result left on an appointment that moved to one of these patients
+        stale = """AND (patient_id = ANY(:ids) OR appointment_id IN (
+                        SELECT id FROM retention.appointments WHERE tenant_id = :t AND patient_id = ANY(:ids)))"""
+    bookings = _BOOKINGS.replace("{scope}", scope)
+    db.execute(text(bookings + f"""
         DELETE FROM retention.outcomes
-        WHERE tenant_id = :t AND appointment_id NOT IN (SELECT appointment_id FROM q)"""), p)
+        WHERE tenant_id = :t AND appointment_id NOT IN (SELECT appointment_id FROM q) {stale}"""), p)
     count = text("SELECT COUNT(*) FROM retention.outcomes WHERE tenant_id = :t")
     before = db.scalar(count, p)
-    db.execute(text(_BOOKINGS + """
+    db.execute(text(bookings + """
         INSERT INTO retention.outcomes (id, tenant_id, action_id, patient_id, appointment_id, action_kind,
                                         service_name, provider_name, booked_at, revenue, created_at)
         SELECT gen_random_uuid(), tenant_id, action_id, patient_id, appointment_id, action_kind,

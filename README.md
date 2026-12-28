@@ -16,7 +16,7 @@ docker compose run --rm -e APP_MODE=job -e JOB=attribution api python -m app.ent
 
 ## Anonymising a patient (GDPR)
 
-An owner can anonymise a patient from the patient page. It cannot be undone. Name, email, phone, gender, message texts, drafts, call notes and source IDs are removed, open cards are withdrawn and the patient is blocked from contact. Visit dates, services, amounts, statuses and channels stay under the same internal id, so reports do not change. Other records of the same person (same name and email or phone) go with it. The clinic's stored webhook payloads and cached translations are cleared, and so is message wording staff had shared with the platform.
+An owner can anonymise a patient from the patient page. It cannot be undone. Name, email, phone, gender, message texts, drafts, call notes and source IDs are removed, open cards are withdrawn and the patient is blocked from contact. Visit dates, services, amounts, statuses and channels stay under the same internal id, so reports do not change. Records that share the email or phone are listed with their contact details for the owner to tick; those with the same name and no differing email or phone are ticked already. The clinic's stored webhook payloads and cached translations are cleared, and so is message wording staff had shared with the platform.
 
 To stop a later file or sync bringing the person back, keyed hashes of their source ID, name, email and phone are kept (`erased_identities`). A row matching the ID, or the name with the email or phone, is skipped. A row matching only the email or phone is imported as do not contact. The hashes use `SECRETS_KEY`: changing that key ends the matching. They are still personal data, so have the legal basis for keeping them confirmed.
 

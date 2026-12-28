@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app import orchestration
 from app.modules import actions, audit, patients, reports
+from app.modules.outreach import Message
 from app.modules.reports import Outcome
 
 NOW = datetime(2026, 11, 28, 17, 0, tzinfo=timezone.utc)
@@ -17,6 +18,8 @@ NOW = datetime(2026, 11, 28, 17, 0, tzinfo=timezone.utc)
 def _sent_action(db, p, when):
     a = actions.create_action(db, p, "reactivation", source="manual", channel="sms")
     a.status, a.sent_at = "sent", when
+    db.add(Message(tenant_id=p.tenant_id, patient_id=p.id, action_id=a.id, channel="sms", direction="out", body="x",
+                   provider="spy", status="delivered", created_at=when))
     db.flush()
     return a
 

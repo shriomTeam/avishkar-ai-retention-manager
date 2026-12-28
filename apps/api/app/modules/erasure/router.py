@@ -1,7 +1,7 @@
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core import permissions as perm
@@ -15,6 +15,7 @@ router = APIRouter(prefix="/patients", tags=["erasure"])
 
 class AnonymiseBody(BaseModel):
     confirm: bool = False
+    include: list[uuid.UUID] = Field(default_factory=list, max_length=100)  # other records ticked
 
 
 def _patient(db: Session, p: Principal, patient_id: uuid.UUID) -> patients.Patient:
@@ -28,10 +29,12 @@ def _patient(db: Session, p: Principal, patient_id: uuid.UUID) -> patients.Patie
 
 @router.get("/{patient_id}/anonymise")
 def preview(patient_id: uuid.UUID, p: Principal = Depends(require(perm.PATIENTS_ANONYMISE)), db: Session = Depends(get_db)):
-    """What the confirmation step shows."""
-    same, shared = service.preview(db, _patient(db, p, patient_id))
-    names = lambda rows: [{"id": str(r.id), "name": r.full_name} for r in rows]  # noqa: E731
-    return {"same_person": names(same), "shares_contact": names(shared)}
+    """What the confirmation step shows: this record and the others that share its email or phone."""
+    patient = _patient(db, p, patient_id)
+    def row(r):
+        return {"id": str(r.id), "name": r.full_name, "email": r.email, "phone": r.phone}
+    return {"patient": row(patient),
+            "records": [{**row(r), "suggested": suggested} for r, suggested in service.preview(db, patient)]}
 
 
 @router.post("/{patient_id}/anonymise")
@@ -40,4 +43,8 @@ def anonymise(patient_id: uuid.UUID, body: AnonymiseBody, p: Principal = Depends
     patient = _patient(db, p, patient_id)
     if not body.confirm:
         raise HTTPException(422, "Confirm that the patient is to be anonymised. This cannot be undone.")
-    return {"anonymised": [str(i) for i in service.anonymise(db, patient, p.email)]}
+    try:
+        done = service.anonymise(db, patient, p.email, set(body.include))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    return {"anonymised": [str(i) for i in done]}

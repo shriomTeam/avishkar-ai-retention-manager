@@ -293,8 +293,11 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
                            (f" First problem: {skipped[0]}" if skipped else ""))
 
     norm = Normalizer(db, tenant.id, SOURCE, keep_blanks=True)
+    visit_events = [CanonicalEvent.upsert(v) for v in visits]
+    stored = patients.load_by_external(db, patients.Patient, tenant.id, SOURCE, clients)
+    norm.prefetch(visit_events)  # in batches: one query for each row is too slow for a large file
     for c in clients.values():
-        existing = patients.find_patient_by_external(db, tenant.id, SOURCE, c.key)
+        existing = stored.get(c.key)
         # No consent column: the tick box decides for new clients; known clients keep what they had.
         said = {"sms_opt_in": c.sms, "email_opt_in": c.email_ok}
         norm.apply_one(CanonicalEvent.upsert(GuestDTO(
@@ -302,8 +305,7 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
             phone=c.phone or None, gender=c.gender,
             **{k: consent if v is None else v for k, v in said.items()},
             no_column=frozenset(k for k, v in said.items() if v is None and existing))))
-    for v in visits:
-        norm.apply_one(CanonicalEvent.upsert(v))
+    norm.apply(visit_events)
     norm.record_history()
     patients.recompute_stats(db, tenant.id, now=now, patient_ids=norm.touched)
 

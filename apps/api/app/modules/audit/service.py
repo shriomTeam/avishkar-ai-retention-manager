@@ -49,15 +49,25 @@ def record(
     return ev
 
 
-def history(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, event_type: str, *, key: str | None = None,
-            at: datetime | None = None, action_id: uuid.UUID | None = None, meta: dict | None = None) -> None:
-    """Add one timeline event. `meta` holds ids and field names only: never a name, a contact detail, a value from
-    a file or message text. With a `key`, writing the same fact again does nothing."""
-    values = {"tenant_id": tenant_id, "patient_id": patient_id, "event_type": event_type, "action_id": action_id,
-              "actor_type": "system", "summary": HISTORY_ONLY[event_type], "dedupe_key": key, "meta": meta or {}}
-    if at is not None:
-        values["ts"] = at
-    db.execute(insert(AuditEvent).values(**values).on_conflict_do_nothing(constraint="uq_audit_events_dedupe"))
+def history_values(tenant_id: uuid.UUID, patient_id: uuid.UUID, event_type: str, *, key: str | None = None,
+                   at: datetime | None = None, action_id: uuid.UUID | None = None, meta: dict | None = None) -> dict:
+    """One timeline event, ready to insert. `meta` holds ids and field names only: never a name, a contact detail, a
+    value from a file or message text. With a `key`, writing the same fact again does nothing."""
+    return {"tenant_id": tenant_id, "patient_id": patient_id, "event_type": event_type, "action_id": action_id,
+            "actor_type": "system", "summary": HISTORY_ONLY[event_type], "dedupe_key": key, "meta": meta or {},
+            "ts": at or datetime.now(timezone.utc)}
+
+
+def add_history(db: Session, events: list[dict]) -> None:
+    """Insert events made by history_values, many to a statement."""
+    stmt = insert(AuditEvent).on_conflict_do_nothing(constraint="uq_audit_events_dedupe")
+    for i in range(0, len(events), 1000):
+        db.execute(stmt, events[i:i + 1000])
+
+
+def history(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, event_type: str, **kwargs) -> None:
+    """Add one timeline event (see history_values)."""
+    add_history(db, [history_values(tenant_id, patient_id, event_type, **kwargs)])
 
 
 def for_patient(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, types: list[str], limit: int = 500) -> list[AuditEvent]:

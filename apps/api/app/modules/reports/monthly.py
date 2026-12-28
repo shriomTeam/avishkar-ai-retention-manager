@@ -1,8 +1,7 @@
 """The monthly report. A month is the month of the outreach, in the clinic's time zone: everything that followed
 from a message or call is shown in the month it went out. Pure SQL, like the rest of this module.
 
-Contacted: a text or email that was sent or delivered, or a call where the patient was reached. Demo-mode sends are
-left out. Every count is of different patients.
+Contacted: see service.REACHED, the rule the 30-day figures use too. Every count is of different patients.
 """
 
 import uuid
@@ -15,18 +14,15 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 
+from .service import REACHED
+
 CHANNELS = ("whatsapp", "telephone", "planity", "unknown")
 
-_CONTACTS = """contacts AS (
+_CONTACTS = f"""contacts AS (
     SELECT x.id AS action_id, x.patient_id, x.sent_at
     FROM retention.actions x
     WHERE x.tenant_id = :t AND x.sent_at >= :s AND x.sent_at < :e
-      AND (EXISTS (SELECT 1 FROM retention.messages m
-                   WHERE m.action_id = x.id AND m.direction = 'out' AND m.status IN ('sent', 'delivered'))
-           OR (x.channel = 'call' AND x.call_outcome IN ('reached', 'booked', 'declined')))
-      AND NOT EXISTS (SELECT 1 FROM retention.audit_events d
-                      WHERE d.action_id = x.id AND d.event_type = 'message_sent'
-                        AND d.summary LIKE '%demo contact (demo mode)'))"""
+      AND {REACHED})"""
 
 
 def month_bounds(month: str, tz: ZoneInfo) -> tuple[datetime, datetime]:

@@ -168,7 +168,8 @@ export default function PatientPage({ params }: { params: Promise<{ id: string }
   );
 }
 
-type Plan = { same_person: { id: string; name: string }[]; shares_contact: { id: string; name: string }[] };
+type Contact = { id: string; name: string; email: string | null; phone: string | null };
+type Plan = { patient: Contact; records: (Contact & { suggested: boolean })[] };
 
 /** The confirmation step: says what goes, what stays and which other records are involved. */
 function Anonymise({ id, name, onClose, onDone }: { id: string; name: string; onClose: () => void; onDone: () => void }) {
@@ -177,20 +178,31 @@ function Anonymise({ id, name, onClose, onDone }: { id: string; name: string; on
   const [sure, setSure] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [changed, setChanged] = useState<Record<string, boolean>>({});
+  const ticked = (r: Plan["records"][number]) => changed[r.id] ?? r.suggested;
+  const contact = (r: Contact) => [r.email, r.phone].filter(Boolean).join(" · ") || t("No email or phone");
   const run = async () => {
     setBusy(true); setErr(null);
-    try { await post(`/patients/${id}/anonymise`, { confirm: true }); onDone(); }
+    const include = (data?.records ?? []).filter(ticked).map((r) => r.id);
+    try { await post(`/patients/${id}/anonymise`, { confirm: true, include }); onDone(); }
     catch (e) { setErr(e instanceof Error ? e.message : t("Could not do that")); setBusy(false); }
   };
   return (
     <Modal title={t("Anonymise {name}?", { name })} onClose={onClose}>
       <p>{t("Name, email, phone, message texts and notes are removed for good, and this person can no longer be contacted. Visit dates, services and amounts stay, so reports do not change.")}</p>
       <p><strong>{t("This cannot be undone.")}</strong></p>
-      {data && data.same_person.length > 0 && (
-        <p>{t("Other records of the same person (same name and contact), anonymised too: {n}", { n: data.same_person.length })}</p>
-      )}
-      {data && data.shares_contact.length > 0 && (
-        <p>{t("Not included: these share the email or phone under another name: {names}", { names: data.shares_contact.map((r) => r.name).join(", ") })}</p>
+      {data && data.records.length > 0 && (
+        <>
+          <p>{t("This record: {contact}", { contact: contact(data.patient) })}</p>
+          <p><strong>{t("Other records share this email or phone. Tick only those that are the same person.")}</strong></p>
+          {data.records.map((r) => (
+            <label className="upload__consent" key={r.id}>
+              <input type="checkbox" checked={ticked(r)} onChange={(e) => setChanged((c) => ({ ...c, [r.id]: e.target.checked }))} />
+              <span><strong>{r.name}</strong><br />{contact(r)}</span>
+            </label>
+          ))}
+          <hr />
+        </>
       )}
       <label className="upload__consent">
         <input type="checkbox" checked={sure} onChange={(e) => setSure(e.target.checked)} />

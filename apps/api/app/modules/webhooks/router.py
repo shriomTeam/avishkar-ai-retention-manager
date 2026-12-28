@@ -105,6 +105,6 @@ async def pms_event(token: str, request: Request, db: Session = Depends(get_db))
         emit("webhook_rejected", severity="WARNING", tenant_id=conn.tenant_id, ref=conn.id)
         raise HTTPException(401, "Bad signature") from None
     if result["status"] == "processed":
-        reports.attribute_outcomes(db, conn.tenant_id)
+        reports.attribute_outcomes(db, conn.tenant_id, result["patient_ids"])  # only those the event changed
     log.info("pms webhook %s for connection %s: %s", conn.provider, conn.id, result.get("status"))
     return {"ok": True, "status": result["status"]}

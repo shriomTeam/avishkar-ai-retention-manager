@@ -25,15 +25,15 @@ class History:
         self.db, self.tenant_id, self.source, self.via = db, tenant_id, source, via
         self._clients: dict[str, dict | None] = {}
         self._appointments: dict[str, dict | None] = {}
+        self._events: list[dict] = []
 
-    def see_client(self, external_id: str) -> None:
+    def see_client(self, external_id: str, row) -> None:
+        """`row` is the stored client before this change, or None."""
         if external_id not in self._clients:
-            row = patients.find_patient_by_external(self.db, self.tenant_id, self.source, external_id)
             self._clients[external_id] = _state(row, CLIENT_FIELDS)
 
-    def see_appointment(self, external_id: str) -> None:
+    def see_appointment(self, external_id: str, row) -> None:
         if external_id not in self._appointments:
-            row = patients.find_appointment_by_external(self.db, self.tenant_id, self.source, external_id)
             self._appointments[external_id] = _state(row, APPOINTMENT_FIELDS)
 
     def _current(self, model, external_ids: list[str]):
@@ -49,11 +49,15 @@ class History:
             self._client(p, self._clients[p.external_id])
         for a in self._current(patients.Appointment, list(self._appointments)):
             self._appointment(a, self._appointments[a.external_id])
+        audit.add_history(self.db, self._events)
+        self._events.clear()
         self._clients.clear()
         self._appointments.clear()
 
     def _add(self, patient_id: uuid.UUID, event_type: str, key: str | None = None, **meta) -> None:
-        audit.history(self.db, self.tenant_id, patient_id, event_type, key=key, meta={"via": self.via, **meta})
+        at = meta.pop("at", None)
+        self._events.append(audit.history_values(self.tenant_id, patient_id, event_type, key=key,
+                                                 meta={"via": self.via, **meta, **({"at": at} if at else {})}))
 
     def _client(self, p, before: dict | None) -> None:
         if before is None:
