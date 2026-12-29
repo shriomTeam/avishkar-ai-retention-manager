@@ -1,0 +1,345 @@
+"""Connect a clinic's own WhatsApp number (Embedded Signup). The server decides what is true.
+
+Nothing the browser sends is trusted: the code is exchanged here, then Meta is asked whether the token really has the
+account, and whether the number really belongs to it. Each later step is safe to run again, and a row says "connected"
+only when every step has worked.
+"""
+
+import hashlib
+import json
+import secrets
+import uuid
+from datetime import datetime, timedelta, timezone
+
+from cryptography.fernet import InvalidToken
+from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.core.security import decrypt_secret, encrypt_secret
+from app.modules import audit
+from app.modules.whatsapp_connect import meta
+from app.modules.whatsapp_connect.meta import MetaError
+from app.modules.whatsapp_connect.models import WhatsAppAccount, WhatsAppWebhookSeen
+
+NOT_AVAILABLE = "WhatsApp is not available yet"
+IN_USE = "This WhatsApp number or account is already in use and cannot be connected here"
+ALREADY = "WhatsApp is already connected. Disconnect it first"
+NOT_CONNECTED = "WhatsApp is not connected"
+RECONNECT = "Sign in with Meta again to reconnect"
+CODE_ERRORS = {
+    "expired_code": "The sign-in window expired. Start again",
+    "invalid_code": "Meta did not accept the sign-in. Start again",
+    "invalid_token": "Meta did not accept the sign-in. Start again",
+    "failed": "Could not reach Meta. Try again in a minute",
+    "pin_required": "Could not reach Meta. Try again in a minute",
+}
+NO_ACCESS = "That WhatsApp account is not available with this sign-in"
+NOT_ON_ACCOUNT = "That number does not belong to that WhatsApp account"
+
+LOST_EVENTS = {"PARTNER_REMOVED", "PARTNER_APP_UNINSTALLED", "ACCOUNT_DELETED"}
+RESTRICTED_EVENTS = {"DISABLED_UPDATE", "ACCOUNT_VIOLATION"}
+SEEN_DAYS = 7
+
+
+class ConnectError(Exception):
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def available() -> bool:
+    return meta.mode() != "off"
+
+
+def config() -> dict:
+    """What the browser needs to open Meta's window. No secret in here."""
+    s = get_settings()
+    m = meta.mode(s)
+    return {
+        "available": m != "off",
+        "mode": m,
+        "app_id": meta._val(s.meta_app_id) if m == "meta" else ("mock" if m == "mock" else ""),
+        "config_id": meta._val(s.meta_es_config_id) if m == "meta" else "",
+        "graph_version": s.meta_graph_version,
+    }
+
+
+def live(db: Session, tenant_id: uuid.UUID, lock: bool = False) -> WhatsAppAccount | None:
+    stmt = select(WhatsAppAccount).where(
+        WhatsAppAccount.tenant_id == tenant_id, WhatsAppAccount.status != "disconnected"
+    )
+    return db.scalars(stmt.with_for_update() if lock else stmt).first()
+
+
+def view(a: WhatsAppAccount | None) -> dict:
+    """The only shape that leaves the server. No token, no PIN, no raw error."""
+    if a is None or a.status == "disconnected":
+        return {"state": "not_connected" if available() else "unavailable"}
+    return {
+        "state": a.status,
+        "display_number": a.display_number,
+        "verified_name": a.verified_name,
+        "coexistence": a.coexistence,
+        "waba_id": a.waba_id,
+        "phone_number_id": a.phone_number_id,
+        "business_id": a.business_id,
+        "failed_step": a.failed_step,
+        "error": a.last_error,
+        "needs_pin": a.last_error == "pin_required",
+        "connected_at": a.connected_at.isoformat() if a.connected_at else None,
+    }
+
+
+def card(db: Session, tenant_id: uuid.UUID) -> dict:
+    """The WhatsApp row on the Connections page."""
+    v = view(live(db, tenant_id))
+    return {
+        "key": "whatsapp",
+        "name": "WhatsApp Business",
+        "logo": "WA",
+        "state": v["state"],
+        "healthy": v["state"] == "connected",
+        "status_label": v["state"],
+    }
+
+
+def _new_pin() -> str:
+    while True:
+        pin = f"{100000 + secrets.randbelow(900000)}"
+        if pin != meta.MOCK_PIN:
+            return pin
+
+
+def connect(
+    db: Session,
+    tenant_id: uuid.UUID,
+    email: str,
+    code: str,
+    waba_id: str,
+    phone_number_id: str,
+    coexistence: bool,
+) -> WhatsAppAccount:
+    if not available():
+        raise ConnectError(NOT_AVAILABLE, 503)
+    if meta.mode() == "meta" and not (waba_id.isdigit() and phone_number_id.isdigit()):
+        raise ConnectError(NO_ACCESS, 400)
+    own = live(db, tenant_id, lock=True)
+    if own is not None and own.status == "connected":
+        raise ConnectError(ALREADY, 409)
+
+    # Nothing is saved until Meta has confirmed the account and the number for this token.
+    api = meta.client()
+    try:
+        token = api.exchange_code(code)
+        if waba_id not in api.wabas_of_token(token):
+            raise ConnectError(NO_ACCESS, 403)
+        phone = next(
+            (p for p in api.waba_phone_numbers(token, waba_id) if str(p.get("id")) == phone_number_id), None
+        )
+        if phone is None:
+            raise ConnectError(NOT_ON_ACCOUNT, 403)
+        business_id = api.business_id(token, waba_id)
+    except MetaError as e:
+        raise ConnectError(
+            CODE_ERRORS.get(e.code, CODE_ERRORS["failed"]), 400 if e.code != "failed" else 502
+        ) from None
+
+    other = db.scalars(
+        select(WhatsAppAccount.id).where(
+            WhatsAppAccount.status != "disconnected",
+            WhatsAppAccount.tenant_id != tenant_id,
+            (WhatsAppAccount.waba_id == waba_id) | (WhatsAppAccount.phone_number_id == phone_number_id),
+        )
+    ).first()
+    if other is not None:
+        raise ConnectError(IN_USE, 409)
+
+    now = _now()
+    try:
+        with db.begin_nested():  # a lost race on the unique index must not spoil the whole request
+            a = own or WhatsAppAccount(tenant_id=tenant_id, waba_id=waba_id, phone_number_id=phone_number_id)
+            same_number = (
+                own is not None and own.phone_number_id == phone_number_id and own.coexistence == coexistence
+            )
+            a.waba_id, a.phone_number_id, a.business_id = waba_id, phone_number_id, business_id
+            a.display_number = str(phone.get("display_phone_number") or "")[:40] or None
+            a.verified_name = str(phone.get("verified_name") or "")[:200] or None
+            a.coexistence = coexistence
+            a.token_enc = encrypt_secret(token)
+            a.token_verified_at = now
+            a.webhook_subscribed_at = None  # subscribing again is harmless, and proves the new token works
+            if not same_number:
+                a.registered_at = None
+                a.pin_enc = None
+            if coexistence:
+                a.pin_enc = None
+            elif a.pin_enc is None:
+                a.pin_enc = encrypt_secret(_new_pin())
+            a.status, a.failed_step, a.last_error, a.connected_by = "connecting", None, None, email[:200]
+            db.add(a)
+            db.flush()
+    except IntegrityError:
+        raise ConnectError(IN_USE, 409) from None
+    return _run_steps(db, a, email)
+
+
+def _run_steps(db: Session, a: WhatsAppAccount, email: str) -> WhatsAppAccount:
+    api = meta.client()
+    token = decrypt_secret(a.token_enc or "")
+    now = _now()
+    step = "token"
+    try:
+        if a.webhook_subscribed_at is None:
+            step = "subscribe"
+            api.subscribe(token, a.waba_id)
+            a.webhook_subscribed_at = now
+        if (
+            not a.coexistence and a.registered_at is None
+        ):  # a number on the Business app is already registered
+            step = "register"
+            api.register(token, a.phone_number_id, decrypt_secret(a.pin_enc or ""))
+            a.registered_at = now
+    except MetaError as e:
+        a.failed_step = step
+        if e.code == "invalid_token":
+            a.status, a.last_error = "needs_reconnect", "invalid_token"
+        elif e.code == "pin_required":
+            a.status, a.last_error = "needs_attention", "pin_required"
+        else:
+            a.status, a.last_error = "needs_attention", f"{step}_failed"
+        db.flush()
+        return a
+    a.status, a.failed_step, a.last_error, a.connected_at = "connected", None, None, now
+    audit.record(
+        db, a.tenant_id, "whatsapp_connected", "WhatsApp number connected", actor_type="user", actor_id=email
+    )
+    db.flush()
+    return a
+
+
+def retry(db: Session, tenant_id: uuid.UUID, email: str, pin: str | None = None) -> WhatsAppAccount:
+    a = live(db, tenant_id, lock=True)
+    if a is None:
+        raise ConnectError(NOT_CONNECTED, 404)
+    if a.status == "connected":
+        return a
+    if a.status == "needs_reconnect":
+        raise ConnectError(RECONNECT, 409)
+    if pin:  # the owner knows the number's existing PIN
+        a.pin_enc = encrypt_secret(pin)
+        a.registered_at = None
+    return _run_steps(db, a, email)
+
+
+def disconnect(db: Session, tenant_id: uuid.UUID, email: str) -> None:
+    a = live(db, tenant_id, lock=True)
+    if a is None:
+        raise ConnectError(NOT_CONNECTED, 404)
+    if a.token_enc and available():
+        try:
+            meta.client().unsubscribe(decrypt_secret(a.token_enc), a.waba_id)
+        except (MetaError, InvalidToken):
+            pass  # the token may be revoked already. Our side is cleaned up either way
+    a.token_enc = a.pin_enc = None
+    a.status, a.disconnected_at = "disconnected", _now()
+    audit.record(
+        db,
+        tenant_id,
+        "whatsapp_disconnected",
+        "WhatsApp number disconnected",
+        actor_type="user",
+        actor_id=email,
+    )
+    db.flush()
+
+
+# ---------- webhooks ----------
+
+
+def _find(db: Session, waba_id: str | None, phone_id: str | None) -> WhatsAppAccount | None:
+    live_rows = WhatsAppAccount.status != "disconnected"
+    if waba_id:
+        a = db.scalars(select(WhatsAppAccount).where(live_rows, WhatsAppAccount.waba_id == waba_id)).first()
+        if a:
+            return a
+    if phone_id:
+        return db.scalars(
+            select(WhatsAppAccount).where(live_rows, WhatsAppAccount.phone_number_id == phone_id)
+        ).first()
+    return None
+
+
+def _account_events(payload) -> list[tuple[str | None, str | None, str]]:
+    """(waba id, phone number id, event) for each account status event. Everything else is left unread."""
+    found = []
+    entries = payload.get("entry") if isinstance(payload, dict) else None
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        for change in entry.get("changes") or []:
+            if not isinstance(change, dict) or change.get("field") != "account_update":
+                continue
+            value = change.get("value") if isinstance(change.get("value"), dict) else {}
+            event = value.get("event")
+            if event in LOST_EVENTS | RESTRICTED_EVENTS:
+                meta_ = value.get("metadata") if isinstance(value.get("metadata"), dict) else {}
+                found.append(
+                    (
+                        str(entry.get("id") or "") or None,
+                        str(meta_.get("phone_number_id") or "") or None,
+                        event,
+                    )
+                )
+    return found
+
+
+def handle_webhook(db: Session, raw: bytes) -> int:
+    """Apply the account status events in one signed webhook. Returns how many accounts changed.
+
+    Message and delivery events are acknowledged and not read. The "seen" mark and the state change share one
+    transaction, so a webhook that fails halfway is processed again when Meta retries.
+    """
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return 0
+    events = _account_events(payload)
+    if not events:
+        return 0
+    key = hashlib.sha256(raw).hexdigest()
+    marked = db.execute(
+        pg_insert(WhatsAppWebhookSeen)
+        .values(key=key, seen_at=_now())
+        .on_conflict_do_nothing(index_elements=["key"])
+        .returning(WhatsAppWebhookSeen.key)
+    ).first()
+    if marked is None:
+        return 0  # Meta sent the same webhook again
+    db.execute(
+        delete(WhatsAppWebhookSeen).where(WhatsAppWebhookSeen.seen_at < _now() - timedelta(days=SEEN_DAYS))
+    )
+    changed = 0
+    for waba_id, phone_id, event in events:
+        a = _find(db, waba_id, phone_id)
+        if a is None:  # not one of ours
+            continue
+        if event in LOST_EVENTS:
+            a.status, a.last_error, a.failed_step = "needs_reconnect", "access_removed", None
+        elif a.status == "connected":
+            a.status, a.last_error, a.failed_step = "needs_attention", "account_restricted", None
+        else:
+            continue
+        audit.record(
+            db, a.tenant_id, "whatsapp_status", "WhatsApp connection changed status", actor_type="system"
+        )
+        changed += 1
+    db.flush()
+    return changed

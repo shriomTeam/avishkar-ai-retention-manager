@@ -1,0 +1,297 @@
+"""Meta's Graph API for Embedded Signup, behind one small interface, plus a mock for local testing.
+
+Nothing here logs or returns a token. Errors carry a short code, never text from Meta.
+"""
+
+import hashlib
+import hmac
+
+import httpx
+
+from app.core.config import Settings, get_settings
+
+MOCK_PIN = "123456"  # in mock mode only, the "PIN the number already has"
+
+
+class MetaError(Exception):
+    """A failed call to Meta. `code` is one of: expired_code, invalid_code, invalid_token, pin_required, failed."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def _val(v: str) -> str:
+    """Terraform stores an empty secret as the word "unset" (Secret Manager takes no empty value)."""
+    return "" if v.strip() == "unset" else v.strip()
+
+
+def mode(s: Settings | None = None) -> str:
+    """off | mock | meta. "meta" without the full set of Meta settings counts as off."""
+    s = s or get_settings()
+    if s.whatsapp_connect_mode == "mock":
+        return "mock"
+    if s.whatsapp_connect_mode == "meta" and all(
+        _val(v) for v in (s.meta_app_id, s.meta_app_secret, s.meta_es_config_id, s.meta_webhook_verify_token)
+    ):
+        return "meta"
+    return "off"
+
+
+def check_config(s: Settings | None = None) -> None:
+    """Called when the app starts. Mock mode must never run anywhere but a laptop."""
+    s = s or get_settings()
+    if s.whatsapp_connect_mode == "mock" and s.env != "local":
+        raise RuntimeError("WHATSAPP_CONNECT_MODE=mock is only allowed when ENV=local")
+
+
+def app_secret() -> str:
+    s = get_settings()
+    if mode(s) == "mock" and s.env == "local":
+        return _val(s.meta_app_secret) or "mock-app-secret"
+    return _val(s.meta_app_secret)
+
+
+def verify_token() -> str:
+    s = get_settings()
+    if mode(s) == "mock" and s.env == "local":
+        return _val(s.meta_webhook_verify_token) or "mock-verify-token"
+    return _val(s.meta_webhook_verify_token)
+
+
+def signature_ok(raw: bytes, header: str | None) -> bool:
+    """X-Hub-Signature-256 is "sha256=" and the HMAC-SHA256 of the raw body, keyed with the app secret."""
+    secret = app_secret()
+    if not secret or not header or not header.startswith("sha256="):
+        return False
+    want = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(want, header[7:])
+
+
+class MetaClient:
+    """What the connect flow asks of Meta. `token` is always a business token for one clinic."""
+
+    def exchange_code(self, code: str) -> str: ...
+
+    def wabas_of_token(self, token: str) -> set[str]:
+        """The WhatsApp Business Accounts this token was granted."""
+        ...
+
+    def waba_phone_numbers(self, token: str, waba_id: str) -> list[dict]:
+        """[{id, display_phone_number, verified_name}] of the numbers that belong to this account."""
+        ...
+
+    def business_id(self, token: str, waba_id: str) -> str | None: ...
+
+    def subscribe(self, token: str, waba_id: str) -> None: ...
+
+    def unsubscribe(self, token: str, waba_id: str) -> None: ...
+
+    def register(self, token: str, phone_number_id: str, pin: str) -> None: ...
+
+
+def _digits(v: str) -> str:
+    return "".join(c for c in v if c.isdigit())
+
+
+class GraphClient(MetaClient):
+    """The real thing. Every call has a short timeout and every failure becomes a MetaError."""
+
+    def __init__(self, settings: Settings | None = None):
+        self.s = settings or get_settings()
+        self.base = f"https://graph.facebook.com/{self.s.meta_graph_version}"
+
+    def _call(
+        self,
+        method: str,
+        path: str,
+        *,
+        token: str | None = None,
+        params: dict | None = None,
+        json: dict | None = None,
+    ) -> dict:
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        try:
+            r = httpx.request(
+                method, f"{self.base}/{path}", params=params, json=json, headers=headers, timeout=15
+            )
+        except httpx.HTTPError:
+            raise MetaError("failed") from None
+        try:
+            body = r.json()
+        except ValueError:
+            body = {}
+        if r.status_code < 400:
+            return body if isinstance(body, dict) else {}
+        err = body.get("error", {}) if isinstance(body, dict) else {}
+        raise MetaError(self._code(err, r.status_code))
+
+    @staticmethod
+    def _code(err: dict, status: int) -> str:
+        code = err.get("code")
+        if code == 190 or status == 401:
+            return "invalid_token"
+        if code == 133005:  # two-step verification PIN mismatch
+            return "pin_required"
+        return "failed"
+
+    def exchange_code(self, code: str) -> str:
+        s = self.s
+        try:
+            r = httpx.get(
+                f"{self.base}/oauth/access_token",
+                timeout=15,
+                params={
+                    "client_id": _val(s.meta_app_id),
+                    "client_secret": _val(s.meta_app_secret),
+                    "code": code,
+                },
+            )
+        except httpx.HTTPError:
+            raise MetaError("failed") from None
+        try:
+            body = r.json()
+        except ValueError:
+            body = {}
+        token = body.get("access_token") if isinstance(body, dict) else None
+        if r.status_code < 400 and token:
+            return str(token)
+        err = body.get("error", {}) if isinstance(body, dict) else {}
+        # Meta answers an old or used code with OAuthException code 100 and a message about the code.
+        text = str(err.get("message", "")).lower()
+        raise MetaError("expired_code" if "expired" in text or "used" in text else "invalid_code")
+
+    def wabas_of_token(self, token: str) -> set[str]:
+        s = self.s
+        body = self._call(
+            "GET",
+            "debug_token",
+            params={"input_token": token, "access_token": f"{_val(s.meta_app_id)}|{_val(s.meta_app_secret)}"},
+        )
+        data = body.get("data", {})
+        if not data.get("is_valid", False):
+            raise MetaError("invalid_token")
+        ids: set[str] = set()
+        for scope in data.get("granular_scopes", []) or []:
+            if scope.get("scope") in ("whatsapp_business_management", "whatsapp_business_messaging"):
+                ids.update(str(i) for i in scope.get("target_ids", []) or [])
+        return ids
+
+    def waba_phone_numbers(self, token: str, waba_id: str) -> list[dict]:
+        body = self._call(
+            "GET",
+            f"{waba_id}/phone_numbers",
+            token=token,
+            params={"fields": "id,display_phone_number,verified_name", "limit": 100},
+        )
+        return [d for d in body.get("data", []) if isinstance(d, dict) and d.get("id")]
+
+    def business_id(self, token: str, waba_id: str) -> str | None:
+        try:
+            body = self._call("GET", waba_id, token=token, params={"fields": "owner_business_info"})
+        except MetaError:
+            return None  # optional
+        info = body.get("owner_business_info") or {}
+        return str(info["id"]) if info.get("id") else None
+
+    def subscribe(self, token: str, waba_id: str) -> None:
+        self._call("POST", f"{waba_id}/subscribed_apps", token=token)
+
+    def unsubscribe(self, token: str, waba_id: str) -> None:
+        self._call("DELETE", f"{waba_id}/subscribed_apps", token=token)
+
+    def register(self, token: str, phone_number_id: str, pin: str) -> None:
+        self._call(
+            "POST",
+            f"{phone_number_id}/register",
+            token=token,
+            json={"messaging_product": "whatsapp", "pin": pin},
+        )
+
+
+class MockClient(MetaClient):
+    """A pretend Meta for a laptop. The code decides what happens:
+
+    mock-ok · mock-expired · mock-invalid · mock-revoked (Meta says the token is no good) · mock-no-access (token lacks the account) · mock-wrong-account
+    (number is not on the account) · mock-subscribe-fails · mock-register-fails (these two fail once, then work)
+    · mock-pin-needed (the number has its own PIN: register works only with 123456).
+    """
+
+    _failed: set[str] = set()
+
+    def exchange_code(self, code: str) -> str:
+        if code == "mock-expired":
+            raise MetaError("expired_code")
+        if not code.startswith("mock-") or code == "mock-invalid":
+            raise MetaError("invalid_code")
+        return f"mock-token:{code}"
+
+    def _scenario(self, token: str) -> str:
+        return token.split(":", 1)[1] if ":" in token else ""
+
+    def wabas_of_token(self, token: str) -> set[str]:
+        if self._scenario(token) == "mock-revoked":
+            raise MetaError("invalid_token")
+        if self._scenario(token) == "mock-no-access":
+            return set()
+        return {f"mock-waba-{n}" for n in range(1, 10)}
+
+    def waba_phone_numbers(self, token: str, waba_id: str) -> list[dict]:
+        n = waba_id.rsplit("-", 1)[-1]
+        if self._scenario(token) == "mock-wrong-account":
+            return [
+                {
+                    "id": "mock-phone-other",
+                    "display_phone_number": "+1 555 000 0000",
+                    "verified_name": "Other",
+                }
+            ]
+        return [
+            {
+                "id": f"mock-phone-{n}",
+                "display_phone_number": f"+1 555 010 {int(n) % 10:04d}",
+                "verified_name": "Mock Clinic",
+            }
+        ]
+
+    def business_id(self, token: str, waba_id: str) -> str | None:
+        return "mock-business-1"
+
+    def _once(self, token: str, step: str, scenario: str) -> None:
+        key = f"{step}:{token}"
+        if self._scenario(token) == scenario and key not in self._failed:
+            self._failed.add(key)
+            raise MetaError("failed")
+
+    def subscribe(self, token: str, waba_id: str) -> None:
+        self._once(token, "subscribe", "mock-subscribe-fails")
+
+    def unsubscribe(self, token: str, waba_id: str) -> None:
+        return None
+
+    def register(self, token: str, phone_number_id: str, pin: str) -> None:
+        self._once(token, "register", "mock-register-fails")
+        if self._scenario(token) == "mock-pin-needed" and pin != MOCK_PIN:
+            raise MetaError("pin_required")
+
+
+_override: MetaClient | None = None
+
+
+def set_client(client: MetaClient | None) -> None:
+    """Tests put a scripted client here."""
+    global _override
+    _override = client
+
+
+def client() -> MetaClient:
+    if _override is not None:
+        return _override
+    s = get_settings()
+    m = mode(s)
+    if m == "mock":
+        check_config(s)  # belt and braces: never a mock outside a laptop
+        return MockClient()
+    if m == "meta":
+        return GraphClient(s)
+    raise MetaError("failed")
