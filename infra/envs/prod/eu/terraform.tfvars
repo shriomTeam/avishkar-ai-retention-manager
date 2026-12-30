@@ -29,7 +29,7 @@ mfa_required        = true
 sql_tier      = "db-f1-micro"
 max_instances = 2
 
-# Set at the domain move: web_domain = "eu.retention.avishkar.app". That also builds the load balancer; then add the
-# DNS records from `terraform output domain_dns_records`.
-web_domain    = ""
+# The domain builds the load balancer. After the apply, add the DNS records from `terraform output domain_dns_records`.
+# The run.app address keeps working for sign-in.
+web_domain    = "eu.retention.avishkar.app"
 load_balancer = true

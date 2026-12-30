@@ -48,15 +48,14 @@ What the EU cells do **not** keep in the EU:
 
 To run a dev cell on every merge, add it to the repository variables `CELLS` (Terraform) and `DEPLOY_CELLS` (deploy), for example `[{"env":"dev","dir":"dev/us"},{"env":"dev-eu","dir":"dev/eu"}]`. Keep prod out of both.
 
-### Move the domain to prod (after everything is deployed)
+### Domains
 
-Dev uses its `run.app` addresses. `retention.avishkar.app` is mapped to `retention-dev-web` today.
+Dev uses its `run.app` addresses. Prod US maps `retention.avishkar.app` (Cloud Run domain mapping, in Terraform). Prod EU serves `eu.retention.avishkar.app` through its load balancer.
 
-1. Set `web_domain = "retention.avishkar.app"` in `envs/prod/us/terraform.tfvars` and apply.
-2. Move the Cloud Run domain mapping from `retention-dev-web` to `retention-prod-web` (delete, then create). The site is down until the new certificate is ready.
-3. Delete the `extra_allowed_origins` line in `envs/dev/us/terraform.tfvars` and apply.
-4. EU: set `web_domain = "eu.retention.avishkar.app"` in `envs/prod/eu/terraform.tfvars`, apply, then add the two DNS records from `terraform output domain_dns_records`.
-5. Set `other_region_url` in both prod tfvars, so each sign-in page links to the other.
+1. Before the first prod US apply: in Google Search Console, add `retention-dev-cicd@avishkar-market-intelligence.iam.gserviceaccount.com` as an owner of `avishkar.app`. Without it, Terraform cannot create the mapping.
+2. Prod US keeps the old DNS record. The domain answers when the certificate is ready (often 15 minutes, at most 24 hours).
+3. Prod EU: after the apply, add the two DNS records from `terraform output domain_dns_records`.
+4. Set `other_region_url` in both prod tfvars, so each sign-in page links to the other.
 
 A prod database starts empty. Moving clinic data from dev to prod needs its own plan: no tool exists.
 

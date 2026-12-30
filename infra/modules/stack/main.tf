@@ -255,6 +255,23 @@ module "web" {
   depends_on = [google_project_service.apis]
 }
 
+# A custom domain without a load balancer: Cloud Run's own mapping (not available in every region, not in Paris).
+# The caller must be a verified owner of the domain, and no other service may hold the mapping.
+resource "google_cloud_run_domain_mapping" "web" {
+  count    = var.web_domain != "" && !var.load_balancer ? 1 : 0
+  project  = var.project_id
+  location = var.region
+  name     = var.web_domain
+
+  metadata {
+    namespace = var.project_id
+  }
+
+  spec {
+    route_name = module.web.name
+  }
+}
+
 # ---------------- Cloud Run Jobs ----------------
 
 module "sync_job" {
