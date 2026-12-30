@@ -8,7 +8,7 @@ env            = "dev"
 google_client_id = "287171356403-u3jh8c76tmocjqc9eldi9viq15aepn23.apps.googleusercontent.com"
 
 # Google emails of the Avishkar team. They can open /admin on the web address to create clinics.
-platform_admin_emails = ["vishnu.arredhula@avishkar.app", "shriom.tyagi@avishkar.app", "shriomtyagi1998@gmail.com"]
+platform_admin_emails = ["vishnu.arredhula@avishkar.app", "shriom.tyagi@avishkar.app", "shriomtyagi1998@gmail.com", "skkaushik212@gmail.com", "sarthakkaushik1999@gmail.com"]
 
 # Real providers. The keys come from GitHub secrets.
 sms_provider        = "twilio"
