@@ -18,7 +18,7 @@ export type Message = {
   subject: string | null; body: string; status: "in_review" | "approved" | "rejected" | "retired"; source: string; created_by: string; created_at: string;
   reviewed_by: string | null; approved_by: string | null; reject_reason: string | null; sent: number; criteria_id?: string | null;
   feedback?: { used?: number; edited?: number; swapped?: number };
-  wa_status?: "pending" | "approved" | "rejected" | "paused" | "disabled" | "error" | null; wa_reason?: string | null; // WhatsApp's own answer
+  wa_status?: "pending" | "approved" | "rejected" | "paused" | "disabled" | "error" | null; wa_reason?: string | null; wa_category?: "marketing" | "utility" | null; // WhatsApp's own answer
 };
 /** A message the clinic's people changed before approving it: `template` is ours, `body` is theirs. No body: it was personal or not shared. */
 export type Change = { id: string; template: Message; criteria_id: string | null; reason: string | null; subject: string | null; body: string | null; at: string };
@@ -181,6 +181,7 @@ export function MessageCard({ m, values, where, missing, onChanged }: {
         : `${m.approved_by === "clinic" ? t("Approved by the clinic ({who})", { who: m.reviewed_by }) : t("Approved by {who}", { who: m.reviewed_by })} · ${tn(m.sent, "sent {n} time", "sent {n} times")}`}</div>}
       {m.channel === "whatsapp" && m.status === "approved" && (
         <div className="note__context"><span className={`crit__pill${m.wa_status === "approved" ? " crit__pill--ok" : " crit__pill--wait"}`}>{t(WA[m.wa_status ?? "error"])}</span>
+          {m.wa_category && <> {m.wa_category === "utility" ? t("Category at WhatsApp: utility") : t("Category at WhatsApp: marketing")}</>}
           {m.wa_reason && m.wa_status !== "approved" && <div>{t("Reason: {why}", { why: m.wa_reason })}</div>}
           {m.wa_status === "rejected" && <div>{t("Edit the message and approve the new version. It is sent to WhatsApp again.")}</div>}</div>
       )}

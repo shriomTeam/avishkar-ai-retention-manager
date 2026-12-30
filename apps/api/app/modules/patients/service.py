@@ -74,6 +74,25 @@ def normalize_phone(raw: str | None) -> str | None:
     return normalize_us_phone(s)
 
 
+# +1 is shared by the US, Canada and the Caribbean. These are the area codes of the others; every other one counts as US.
+# https://nanpa.com (Canada: https://cnac.ca/area_code_maps/canadian_area_codes.htm)
+_NOT_US = {
+    # Canada
+    "204", "226", "236", "249", "250", "257", "263", "289", "306", "343", "354", "365", "367", "368", "382", "387", "403", "416",
+    "418", "428", "431", "437", "438", "450", "460", "468", "474", "506", "514", "519", "537", "548", "568", "579", "581", "584",
+    "587", "604", "613", "639", "647", "672", "683", "705", "709", "742", "753", "778", "780", "782", "807", "819", "825", "867",
+    "873", "879", "902", "905", "942",
+    # the Caribbean and Bermuda. Puerto Rico, the US Virgin Islands, Guam and the like are US
+    "242", "246", "264", "268", "284", "345", "441", "473", "649", "658", "664", "721", "758", "767", "784", "809", "829", "849",
+    "868", "869", "876",
+}
+
+
+def is_us_number(phone: str | None) -> bool:
+    """A US mobile, for rules that hold for the US only. An area code we do not know counts as US."""
+    return bool(phone) and phone.startswith("+1") and phone[2:5] not in _NOT_US
+
+
 _GENDER = {"f": {"f", "femme", "female", "woman", "feminin", "fille", "mme", "mlle", "mrs", "ms", "miss", "madame", "mademoiselle"},
            "m": {"m", "h", "homme", "male", "man", "masculin", "mr", "monsieur"}}
 
@@ -130,13 +149,15 @@ def upsert_patient(db: Session, tenant_id: uuid.UUID, source: str, external_id: 
     if p is None:
         p = Patient(tenant_id=tenant_id, source=source, external_id=external_id)
         db.add(p)
-    before = {c: bool(getattr(p, flag)) for c, (_, flag, _) in consent.FIELDS.items()}
+    before = consent.flags(p)
     for k, v in fields.items():
         # A patient who texted STOP stays opted out even if the PMS flag is stale.
         if k == "sms_opt_in" and p.sms_opted_out_at is not None:
             v = False
         # Same for a patient who unsubscribed from email: only they can opt back in, never an import or a sync.
         if k == "email_opt_in" and p.email_opted_out_at is not None:
+            v = False
+        if k == "whatsapp_opt_in" and p.whatsapp_opted_out_at is not None:
             v = False
         setattr(p, k, v)
     db.flush()
@@ -260,6 +281,11 @@ def mark_whatsapp(db: Session, patient_id: uuid.UUID, *, opted_in: bool, source:
         consent.opt_in(db, p, "whatsapp", source)
     elif p:
         consent.opt_out(db, p.tenant_id, "whatsapp", p.phone, source, p)
+
+
+def record_whatsapp_consent(db: Session, patient: Patient, source: str) -> bool:
+    """Staff write down that the patient agreed to WhatsApp messages. False when the patient has said stop there."""
+    return consent.agree(db, patient, "whatsapp", source)
 
 
 def _sales_by_patient(db: Session, tenant_id: uuid.UUID, patient_ids=None) -> dict[uuid.UUID, list[Sale]]:

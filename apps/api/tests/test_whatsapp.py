@@ -16,7 +16,7 @@ from app.modules.outreach import Message
 from app.modules.templates import MessageTemplate
 from app.modules.whatsapp_send import twilio as twilio_api
 
-SENDER, PHONE = "+33644600001", "+33612345678"
+SENDER, PHONE = "+33644600001", "+32470123456"  # a Belgian patient: in France consent to texts does not cover WhatsApp
 NOON = datetime(2026, 12, 21, 19, 0, tzinfo=timezone.utc)  # noon in Phoenix
 
 
@@ -50,7 +50,7 @@ def sent(monkeypatch):
     """What reaches the WhatsApp provider."""
     out = []
 
-    def send(self, to, from_number, *, body="", content=None):
+    def send(self, to, from_number, *, body="", content=None, ref=""):
         out.append({"to": to, "from": from_number, "body": body, "content": content})
         return f"WA-{len(out)}"
 
@@ -190,7 +190,7 @@ def test_quiet_hours_and_demo_mode_hold_for_whatsapp(db, connected, make_patient
     assert outreach.send_action(db, a.id, NOON.replace(hour=5)) == "rescheduled" and not sent
     connected.settings = {**connected.settings, "demo_mode": True}
     assert outreach.send_action(db, a.id, NOON) == "blocked:demo_no_phone" and not sent
-    b = _drafted(db, make_patient(phone="+33612345679"))
+    b = _drafted(db, make_patient(phone="+32470123457"))
     connected.settings = {**connected.settings, "demo_phone": "+33699999999"}
     _approved(db, connected, b)
     assert outreach.send_action(db, b.id, NOON) == "sent" and [s["to"] for s in sent] == ["+33699999999"]
@@ -257,7 +257,7 @@ def test_a_message_meta_pauses_is_taken_off_the_cards_and_not_sent(db, tenant, m
     templates.register_whatsapp(db, tenant.id, t.id)
     meta["status"] = "approved"
     templates.register_whatsapp(db, tenant.id, t.id)
-    waiting, approved = _drafted(db, make_patient(phone=PHONE)), _drafted(db, make_patient(phone="+33612345679"))
+    waiting, approved = _drafted(db, make_patient(phone=PHONE)), _drafted(db, make_patient(phone="+32470123457"))
     _approved(db, tenant, approved)
     meta["status"] = "paused"
     _, ids = templates.register_whatsapp(db, tenant.id, t.id)
@@ -298,7 +298,7 @@ def test_twilio_trouble_keeps_the_approval_and_can_be_tried_again(client, db, te
 def test_a_message_approved_in_test_mode_is_asked_again_when_whatsapp_goes_live(client, db, connected, make_patient, request, sent):
     a = _drafted(db, make_patient(phone=PHONE))
     _approved(db, connected, a)
-    waiting = _drafted(db, make_patient(phone="+33612345679"))
+    waiting = _drafted(db, make_patient(phone="+32470123457"))
     assert "whatsapp" in waiting.drafts
     calls, _ = request.getfixturevalue("twilio")
     assert outreach.send_action(db, a.id, NOON) == "picked_again" and not sent  # its id means nothing to Twilio
@@ -354,7 +354,7 @@ def test_twilio_gets_the_right_fields(monkeypatch, twilio):
 
     out = []
     client = SimpleNamespace(messages=SimpleNamespace(create=lambda **k: out.append(k) or SimpleNamespace(sid="SM1")))
-    monkeypatch.setattr("twilio.rest.Client", lambda *a: client)
+    monkeypatch.setattr("twilio.rest.Client", lambda *a, **k: client)
     p = twilio_api.TwilioGateway()
     monkeypatch.setattr(get_settings(), "twilio_messaging_service_sid", "")
     p.send(PHONE, SENDER, content=("HX1", {"1": "Zoé"}))

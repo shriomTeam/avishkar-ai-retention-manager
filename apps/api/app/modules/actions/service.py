@@ -13,7 +13,7 @@ from app.core.config import get_settings
 from app.core.events import emit
 from app.core.message_rules import HIDDEN, MedicineNamed, has_unfilled_slot, medicine_named
 from app.core.tasks import enqueue
-from app.modules import audit
+from app.modules import audit, patients
 from app.modules.actions.models import OPEN_STATUSES, Action, MessageFeedback, Outbox, TodayState
 from app.modules.patients import Patient
 from app.modules.tenancy import Tenant, get_tenant, sending_paused, tenant_setting, whatsapp_covered_by_sms
@@ -107,19 +107,27 @@ def create_action(db: Session, patient: Patient, kind: str, *, source: str = "ru
 CHANNEL_NAMES = {"sms": "text message", "email": "email", "whatsapp": "WhatsApp message", "call": "phone call"}
 SWITCHABLE = ("sms", "email", "whatsapp", "call")
 WHATSAPP_REASONS = {"no_whatsapp_consent": "No WhatsApp consent", "no_phone_number": "No mobile number",
-                    "whatsapp_us_number": "Not delivered to US numbers (+1)"}
+                    "whatsapp_us_number": "Not delivered to US numbers"}
+
+
+def whatsapp_needs_own_consent(tenant: Tenant, phone: str | None = None) -> bool:
+    """In France each channel needs its own yes, so consent to texts never covers WhatsApp there: not for a clinic in
+    France, and not for a French number of another clinic."""
+    return tenant.timezone == "Europe/Paris" or (phone or "").startswith("+33")
 
 
 def whatsapp_block(p: Patient, tenant: Tenant) -> str | None:
     """Why we may not start a WhatsApp conversation with this patient (a key of WHATSAPP_REASONS), or None."""
-    agreed = p.whatsapp_opt_in or (whatsapp_covered_by_sms(tenant) and p.sms_opt_in and p.sms_opted_out_at is None)
+    agreed = p.whatsapp_opt_in
+    if agreed is None:  # nobody asked. A "no" is never covered
+        agreed = (whatsapp_covered_by_sms(tenant) and not whatsapp_needs_own_consent(tenant, p.phone)
+                  and p.sms_opt_in and p.sms_opted_out_at is None)
     if p.whatsapp_opted_out_at is not None or not agreed:
         return "no_whatsapp_consent"
     if not p.phone:
         return "no_phone_number"
-    # Since April 2025 Meta blocks marketing messages to the US (Twilio error 63049). +1 is also Canada: we cannot tell
-    # them apart from the code alone, so staff use a text or an email for both.
-    return "whatsapp_us_number" if p.phone.startswith("+1") else None
+    # Since April 2025 Meta does not deliver marketing messages to US numbers (Twilio error 63049). Canada is not concerned.
+    return "whatsapp_us_number" if patients.is_us_number(p.phone) else None
 
 
 def channel_options(p: Patient | None, tenant: Tenant) -> list[dict]:
@@ -746,6 +754,24 @@ def get_action(db: Session, action_id: uuid.UUID) -> Action | None:
 
 def mark_sent(db: Session, action: Action) -> None:
     action.status, action.sent_at = "sent", datetime.now(timezone.utc)
+
+
+NOT_CONFIRMED = "not_confirmed"
+
+
+def mark_unconfirmed(db: Session, action: Action, channel: str) -> None:
+    """The provider gave no clear answer, so the patient may have the message. The card keeps counting as sent and does not
+    come back, because one click there could send it twice. Staff see that it is not certain and can ask the patient."""
+    action.block_reason = NOT_CONFIRMED
+    audit.record(db, action.tenant_id, NOT_CONFIRMED, f"{channel} not confirmed: it may have been delivered, and is not sent again",
+                 status="escalated", patient_id=action.patient_id, action_id=action.id)
+
+
+def confirm_sent(db: Session, action_id: uuid.UUID | None) -> None:
+    """A receipt settled what became of an unconfirmed message."""
+    action = db.get(Action, action_id) if action_id else None
+    if action is not None and action.block_reason == NOT_CONFIRMED:
+        action.block_reason = None
 
 
 def _keep_on_today(db: Session, action: Action, reason: str) -> bool:

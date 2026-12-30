@@ -223,6 +223,7 @@ class _Client:
     gender: str | None = None
     sms: bool | None = None
     email_ok: bool | None = None
+    whatsapp: bool | None = None
 
 
 def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, sheet: str | None, mapping: dict,
@@ -271,7 +272,7 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
         c.email = c.email or email
         c.phone = c.phone or phone
         c.gender = c.gender or patients.normalize_gender(get(row, "gender"))
-        for attr, field in (("sms", "sms_opt_in"), ("email_ok", "email_opt_in")):
+        for attr, field in (("sms", "sms_opt_in"), ("email_ok", "email_opt_in"), ("whatsapp", "whatsapp_opt_in")):
             v = importer.parse_bool(get(row, field)) if mapping.get(field) else None
             if v is not None:
                 setattr(c, attr, v)
@@ -302,7 +303,7 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
         said = {"sms_opt_in": c.sms, "email_opt_in": c.email_ok}
         norm.apply_one(CanonicalEvent.upsert(GuestDTO(
             external_id=c.key, first_name=c.first[:100], last_name=c.last[:100], email=c.email or None,
-            phone=c.phone or None, gender=c.gender,
+            phone=c.phone or None, gender=c.gender, whatsapp_opt_in=c.whatsapp,  # never from the tick box: it needs its own yes
             **{k: consent if v is None else v for k, v in said.items()},
             no_column=frozenset(k for k, v in said.items() if v is None and existing))))
     norm.apply(visit_events)

@@ -8,7 +8,7 @@ import httpx
 from app.core.config import get_settings
 from app.core.errors import ProviderError
 from app.core.twilio_client import TwilioClient
-from app.modules.whatsapp_send.base import STATUSES, ContentError, variables
+from app.modules.whatsapp_send.base import STATUSES, Answer, ContentError, category_of, variables
 
 log = logging.getLogger(__name__)
 CONTENT = "https://content.twilio.com/v1/Content"
@@ -34,9 +34,10 @@ def _call(method: str, path: str, body: dict | None = None) -> dict:
     return data
 
 
-def _read(approval: dict) -> tuple[str, str | None]:
+def _read(approval: dict) -> Answer:
     status = str(approval.get("status") or "").lower()
-    return (status if status in STATUSES else "pending"), (str(approval.get("rejection_reason") or "")[:300] or None)
+    return Answer(status if status in STATUSES else "pending", str(approval.get("rejection_reason") or "")[:300] or None,
+                  category_of(approval.get("category")))
 
 
 class TwilioGateway:
@@ -46,7 +47,8 @@ class TwilioGateway:
         s = get_settings()
         self.live = bool(s.twilio_account_sid and s.twilio_auth_token)
 
-    def send(self, to: str, from_number: str | None, *, body: str = "", content: tuple[str, dict[str, str]] | None = None) -> str:
+    def send(self, to: str, from_number: str | None, *, body: str = "", content: tuple[str, dict[str, str]] | None = None,
+             ref: str = "") -> str:
         if not from_number:
             raise ProviderError("Clinic has no WhatsApp sender", permanent=True)
         message: dict = {"to": f"whatsapp:{to}", "from_": f"whatsapp:{from_number}"}
@@ -58,19 +60,18 @@ class TwilioGateway:
             message["body"] = body
         return _Messages()._create(**message)
 
-    def create_wording(self, *, name: str, language: str, text: str, samples: list[str]) -> str:
+    def create_wording(self, *, name: str, language: str, text: str, samples: list[str], category: str = "marketing") -> str:
         return _call("POST", "", {"friendly_name": name, "language": language, "variables": variables(samples),
                                   "types": {"twilio/text": {"body": text}}})["sid"]
 
-    def ask(self, ref: str, name: str) -> tuple[str, str | None]:
+    def ask(self, ref: str, name: str, category: str = "marketing") -> Answer:
         known = _call("GET", f"/{ref}/ApprovalRequests").get("whatsapp") or {}
         if str(known.get("status") or "unsubmitted").lower() != "unsubmitted":
             return _read(known)
-        # Everything this app starts invites the patient back, which Meta counts as marketing. The end of the id keeps the
-        # name free when a clinic comes back to Twilio: Meta does not take the same name twice.
-        return _read(_call("POST", f"/{ref}/ApprovalRequests/whatsapp", {"name": f"{name}_{ref[-6:].lower()}", "category": "MARKETING"}))
+        # The end of the id keeps the name free when a clinic comes back to Twilio: Meta does not take the same name twice.
+        return _read(_call("POST", f"/{ref}/ApprovalRequests/whatsapp", {"name": f"{name}_{ref[-6:].lower()}", "category": category.upper()}))
 
-    def check(self, ref: str) -> tuple[str, str | None]:
+    def check(self, ref: str) -> Answer:
         return _read(_call("GET", f"/{ref}/ApprovalRequests").get("whatsapp") or {})
 
     def knows_number(self, number: str) -> bool | None:

@@ -92,7 +92,7 @@ def _app(db: Session) -> dict | None:
 def overview(admin: str = Depends(current_admin), db: Session = Depends(get_db)):
     url, public = _webhook_url()
     return {
-        "app": _app(db), "webhook_url": url, "webhook_public": public, "webhook_fields": meta.WEBHOOK_FIELDS, "api_version": meta.VERSION,
+        "app": _app(db), "webhook_url": url, "webhook_public": public, "webhook_fields": meta.WEBHOOK_FIELDS, "api_version": get_settings().meta_graph_version,
         "scopes": meta.SCOPES, "clinics": [_row(db, t) for t in sorted(tenancy.list_tenants(db), key=lambda t: t.name.lower())],
     }
 

@@ -48,7 +48,7 @@ types on its phone) is shown in Messages, only for chats with patients we know.
 | `META_ES_CONFIG_ID` | no | Embedded Signup configuration id |
 | `META_APP_SECRET` | **yes** | Exchanges the code, signs webhooks (`X-Hub-Signature-256`) |
 | `META_WEBHOOK_VERIFY_TOKEN` | **yes** | A long random string, also typed into the Meta app's webhook settings |
-| `META_GRAPH_VERSION` | no | Default `v25.0` |
+| `META_GRAPH_VERSION` | no | Default `v27.0`. Connecting and sending both use it |
 
 With any of the first four empty, the app starts normally and the card says "WhatsApp is not available yet".
 Terraform keeps the two secrets in Secret Manager (`TF_VAR_meta_app_secret`, `TF_VAR_meta_webhook_verify_token` from the
@@ -99,7 +99,9 @@ item against the live docs and with a real test business before turning `meta` m
 - [ ] `GET /{waba}?fields=owner_business_info` returns the business portfolio id (optional: we store nothing if it fails).
 - [ ] `POST /{waba}/subscribed_apps` without a callback override, and `DELETE` on disconnect.
 - [ ] `POST /{phone}/register` with `messaging_product` and a 6-digit `pin`. Error code `133005` means "PIN mismatch" (we ask the owner for the PIN). Meta is phasing out the PIN for some numbers: check that a random PIN is still accepted, and the 72 hour registration rate limit.
-- [ ] Token life: does the business token expire? Which error says it was revoked (we treat code `190` or HTTP 401 as `needs_reconnect`)?
+- [ ] Token life: it is set by the Facebook Login for Business configuration in the Meta app. Choose a token that does not expire if Meta offers it; with a 60-day token every clinic has to sign in again about every 60 days. We read `expires_at` from `debug_token` at connect (we take `0` as "does not end"), let the owner renew from 14 days before the end, and treat code `190` as `needs_reconnect`.
+- [ ] A clinic connected before the end date was saved has none: the first `190` marks it, or it is filled in at the next sign-in.
+- [ ] Delivery receipts return the `biz_opaque_callback_data` we send with a message. We use it to settle a message Meta did not answer in time. Check it on one real send.
 - [ ] Webhook events in `account_update`: `PARTNER_REMOVED`, `PARTNER_APP_UNINSTALLED`, `ACCOUNT_DELETED` (we set needs reconnect), `DISABLED_UPDATE`, `ACCOUNT_VIOLATION`, `ACCOUNT_RESTRICTION` (we set needs attention).
 - [ ] Where the account id sits: partner events carry it in `value.waba_info.waba_id` (and `entry[].id` is then *not* the account); the others carry no `waba_info` and `entry[].id` is the account. We read `waba_info.waba_id` first, then `entry[].id`.
 - [ ] `DISABLED_UPDATE` carries `ban_info.waba_ban_state` (`DISABLE`, `SCHEDULE_FOR_DISABLE`, `REINSTATE`). `REINSTATE` is a lifting, not a restriction. `ACCOUNT_RESTRICTION` with an empty `restriction_info` is also treated as lifted (this one is from a third-party reference, not Meta's page).

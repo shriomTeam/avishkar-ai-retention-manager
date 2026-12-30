@@ -78,7 +78,7 @@ export default function HowSendingWorksPage() {
     },
     ...(r.whatsapp ? [{
       title: t("WhatsApp allows the message"),
-      text: t("WhatsApp must have approved the exact words. The patient must have agreed to WhatsApp and not sent STOP there. US and Canadian numbers (+1) are left out. Your team can write freely only within 24 hours after the patient wrote."),
+      text: t("WhatsApp must have approved the exact words. The patient must have agreed to WhatsApp and not sent STOP there. In France, consent to texts does not count for WhatsApp. US numbers are left out. Your team can write freely only within 24 hours after the patient wrote."),
       outcome: "blocked" as const, why: t("WhatsApp rules"),
     }] : []),
     {
@@ -291,8 +291,9 @@ export default function HowSendingWorksPage() {
               ["not sent (email not configured)", t("The email footer has no postal address yet."), <Link key="c" href="/settings/connections">{t("Add it in Connections")}</Link>],
               ["not sent (frequency limit)", t("The patient already got {limit} in the last 7 days.", { limit }), t("Nothing. The card can wait, or call the patient.")],
               ...(r.whatsapp ? [
-                ["not sent (no whatsapp consent)", t("The patient never agreed to WhatsApp messages, or replied STOP there."), t("Use a text, an email or a call. The patient can opt in by sending START on WhatsApp.")],
-                ["not sent (whatsapp us number)", t("WhatsApp does not deliver these messages to US numbers. We leave out every +1 number."), t("Use a text, an email or a call.")],
+                ["not sent (no whatsapp consent)", t("The patient never agreed to WhatsApp messages, or replied STOP there."), t("Ask the patient, then record it under Permission on the patient. They can also send START on WhatsApp.")],
+                ["not sent (whatsapp us number)", t("WhatsApp does not deliver these messages to US numbers."), t("Use a text, an email or a call.")],
+                ["not sent (whatsapp needs reconnect)", t("Meta no longer accepts the clinic's connection."), <Link key="w" href="/settings/connections">{t("Reconnect WhatsApp in Connections")}</Link>],
                 ["not sent (whatsapp window closed)", t("More than 24 hours passed since the patient wrote on WhatsApp."), t("Answer with a text or a call.")],
               ] : []),
               ["not sent (already booked)", t("The patient booked a visit after the card was approved."), t("Nothing.")],
@@ -300,6 +301,7 @@ export default function HowSendingWorksPage() {
               ["not sent (no approved template)", t("The text did not come from an approved template or from your team."), t("Open the card and choose or write another message.")],
               ["not sent (demo no phone) / (demo no email)", t("Demo mode is on but has no demo contact for that channel."), <Link key="s" href="/settings">{t("Add a demo contact in Settings")}</Link>],
               ["SMS held for quiet hours", t("Approved outside {hours}.", { hours }), t("Nothing. It goes out at {time} by itself.", { time: hour(r.quiet_hours.start) })],
+              ["not confirmed", t("The provider did not answer in time, so the message may have arrived. It is not sent again, to avoid a double message."), t("Ask the patient before you write again.")],
               ["send failed", t("The phone or email provider refused it, for example a wrong number."), t("Check the number or address, then try again.")],
             ].map(([log, meaning, todo]) => (
               <tr key={log as string}>

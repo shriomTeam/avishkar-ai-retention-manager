@@ -69,6 +69,26 @@ def opt_out(db: Session, tenant_id: uuid.UUID, channel: str, address: str | None
     db.flush()
 
 
+def flags(patient: Patient) -> dict[str, bool | None]:
+    """What the patient record allows, for `sync_record` to compare with. Only WhatsApp knows "never asked" (None)."""
+    return {c: getattr(patient, flag) if c == "whatsapp" else bool(getattr(patient, flag)) for c, (_, flag, _) in FIELDS.items()}
+
+
+def agree(db: Session, patient: Patient, channel: str, source: str) -> bool:
+    """Staff write down a yes the patient gave them. False when the person has said stop: only they can take that back."""
+    address_field, flag, out_at = FIELDS[channel]
+    db.refresh(patient, with_for_update=True)  # a STOP that arrives in the same moment wins
+    if getattr(patient, out_at) is not None or listed(db, patient.tenant_id, channel, getattr(patient, address_field)):
+        return False
+    if getattr(patient, flag) is not True:
+        setattr(patient, flag, True)
+        record(db, patient.tenant_id, patient.id, channel, True, source)
+        audit.history(db, patient.tenant_id, patient.id, "record_changed",
+                      meta={"via": "staff", "fields": [], "consent_on": [channel], "consent_off": []})
+        db.flush()
+    return True
+
+
 def lift(db: Session, tenant_id: uuid.UUID, channel: str, address: str | None) -> None:
     entry = listed(db, tenant_id, channel, address)
     if entry:
@@ -84,6 +104,8 @@ def opt_in(db: Session, patient: Patient, channel: str, source: str) -> None:
     if getattr(patient, out_at) is not None:  # the timeline shows a change, not a repeat
         audit.history(db, patient.tenant_id, patient.id, "opt_in", meta={"channel": channel})
     for p in _sharing(db, patient.tenant_id, channel, address):
+        if channel == "whatsapp" and getattr(p, out_at) is not None:
+            setattr(p, flag, None)  # the STOP was not their own "no"
         setattr(p, out_at, None)
     setattr(patient, out_at, None)
     setattr(patient, flag, True)
@@ -91,14 +113,15 @@ def opt_in(db: Session, patient: Patient, channel: str, source: str) -> None:
     db.flush()
 
 
-def sync_record(db: Session, patient: Patient, before: dict[str, bool]) -> None:
+def sync_record(db: Session, patient: Patient, before: dict[str, bool | None]) -> None:
     """After an import or a sync wrote a patient: apply the opt-out list, then note what changed."""
+    after = flags(patient)
     for channel, (address_field, flag, out_at) in FIELDS.items():
         entry = listed(db, patient.tenant_id, channel, getattr(patient, address_field))
         if entry and getattr(patient, out_at) is None:
             setattr(patient, flag, False)
             setattr(patient, out_at, entry.created_at)
             record(db, patient.tenant_id, patient.id, channel, False, "opt_out_list")
-        elif bool(getattr(patient, flag)) != before[channel]:
-            record(db, patient.tenant_id, patient.id, channel, not before[channel], patient.source)
+        elif after[channel] != before[channel]:
+            record(db, patient.tenant_id, patient.id, channel, bool(after[channel]), patient.source)
     db.flush()

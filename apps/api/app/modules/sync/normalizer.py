@@ -149,6 +149,7 @@ class Normalizer:
             **self._given(first_name=g.first_name, last_name=g.last_name, email=g.email,
                           phone=patients.normalize_phone(g.phone)),
             **{k: v for k, v in (("sms_opt_in", g.sms_opt_in), ("email_opt_in", g.email_opt_in)) if k not in g.no_column},
+            **({"whatsapp_opt_in": g.whatsapp_opt_in} if g.whatsapp_opt_in is not None else {}),
             **({"gender": g.gender} if g.gender else {}),  # a file without it must not wipe what we know
         )
         if match == "contact" and not patients.suppression(self.db, p.id):

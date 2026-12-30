@@ -17,6 +17,7 @@ from app.modules.whatsapp_send.service import (
     gateway,
     managed_number,
     meta_keys,
+    needs_reconnect,
     problem,
     setup,
     tenant_by_sender,
@@ -25,5 +26,5 @@ from app.modules.whatsapp_send.service import (
 )
 
 __all__ = ["ContentError", "ContentGone", "Event", "Gateway", "SetupError", "disconnect", "events", "expected_accounts", "gateway",
-           "managed_number", "meta_keys", "numbered", "problem", "setup", "signed", "slots_in_order", "tenant_by_sender", "usable",
+           "managed_number", "meta_keys", "needs_reconnect", "numbered", "problem", "setup", "signed", "slots_in_order", "tenant_by_sender", "usable",
            "use_connected", "variables"]

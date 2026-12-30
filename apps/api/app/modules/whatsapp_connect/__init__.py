@@ -15,6 +15,8 @@ from app.modules.whatsapp_connect.service import (
     disconnect,
     live,
     retry,
+    state,
+    token_refused,
     view,
 )
 
@@ -32,5 +34,7 @@ __all__ = [
     "mode",
     "retry",
     "server_keys",
+    "state",
+    "token_refused",
     "view",
 ]

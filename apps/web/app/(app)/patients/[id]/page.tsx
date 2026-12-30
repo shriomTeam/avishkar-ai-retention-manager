@@ -2,6 +2,7 @@
 import { use, useState } from "react";
 import { api, post, useApi } from "@/lib/api";
 import { useCan } from "@/components/me";
+import { PermissionLink } from "@/components/permission";
 import { Crumb, Empty, ErrorState, Loading, Modal } from "@/components/ui";
 import { useToast } from "@/components/toast";
 import { locale, T, useT } from "@/lib/i18n";
@@ -19,7 +20,7 @@ type Data = {
 };
 
 const TITLES: Record<string, string> = {
-  sent: T("Message sent"), delivered: T("Message delivered"), delivery_failed: T("Message not delivered"),
+  sent: T("Message sent"), delivered: T("Message delivered"), delivery_failed: T("Message not delivered"), not_confirmed: T("Not confirmed, may have arrived"),
   send_failed: T("Send failed"), blocked: T("Not sent"), help_text_sent: T("Help text sent"), reply: T("Reply received"),
   call_done: T("Call completed"), call_attempt: T("Called, no answer"), skip: T("Skipped"), opt_out: T("Opted out"),
   opt_in: T("Opted back in"), do_not_contact: T("Do not contact changed"), record_added: T("Client added"),
@@ -106,6 +107,7 @@ export default function PatientPage({ params }: { params: Promise<{ id: string }
       <div className="sub">
         {[patient.phone, patient.email, patient.sms_opted_out ? t("Opted out of texts") : null,
           patient.email_opted_out ? t("Opted out of email") : null].filter(Boolean).join(" · ")}
+        {!patient.anonymised && <>{(patient.phone || patient.email) && " · "}<PermissionLink patientId={id} onChanged={reload} /></>}
       </div>
 
       {can("patients.export") && !patient.anonymised && (

@@ -7,7 +7,7 @@ To add a provider: write one class with these methods, add it to PROVIDERS in se
 import re
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, Protocol
+from typing import Literal, NamedTuple, Protocol
 
 STATUSES = ("approved", "rejected", "paused", "disabled")  # Meta's answers about a wording. Anything else means: wait
 _SLOT = re.compile(r"\{([a-z_]+)\}")
@@ -25,22 +25,40 @@ class SetupError(Exception):
     """The WhatsApp setup is not right. The text is safe to show to an admin."""
 
 
+class Answer(NamedTuple):
+    """What Meta says about a wording."""
+
+    status: str  # one of STATUSES or "pending"
+    reason: str | None = None
+    category: str | None = None  # marketing | utility. Meta decides, whatever we asked for. None: not said
+
+
+CATEGORIES = ("marketing", "utility")  # what a wording we start with can be. Meta also has one for sign-in codes
+
+
+def category_of(value) -> str | None:
+    c = str(value or "").lower()
+    return c if c in CATEGORIES else None
+
+
 class Gateway(Protocol):
     name: str  # stored on every message
     account: str  # whose approvals these are. A wording approved for one account means nothing to another one
     live: bool  # False: nothing is delivered
 
-    def send(self, to: str, from_number: str | None, *, body: str = "", content: tuple[str, dict[str, str]] | None = None) -> str: ...
+    def send(self, to: str, from_number: str | None, *, body: str = "", content: tuple[str, dict[str, str]] | None = None,
+             ref: str = "") -> str: ...
     # content: the wording Meta approved (its id) and the details for its places. Without it, `body` goes out as typed,
-    # which WhatsApp allows only within 24 hours after the patient wrote. Raises ProviderError.
+    # which WhatsApp allows only within 24 hours after the patient wrote. Raises ProviderError; `unconfirmed` when the message
+    # may have gone out all the same. ref: our own id of the message. A provider that can sends it back with each receipt.
 
-    def create_wording(self, *, name: str, language: str, text: str, samples: list[str]) -> str: ...
+    def create_wording(self, *, name: str, language: str, text: str, samples: list[str], category: str = "marketing") -> str: ...
     # Saves a wording with numbered places and returns its id (at most 120 characters). Raises ContentError.
 
-    def ask(self, ref: str, name: str) -> tuple[str, str | None]: ...
-    # Asks Meta to approve it, or reads the answer when it was asked before. Returns (one of STATUSES or "pending", reason).
+    def ask(self, ref: str, name: str, category: str = "marketing") -> Answer: ...
+    # Asks Meta to approve it, or reads the answer when it was asked before.
 
-    def check(self, ref: str) -> tuple[str, str | None]: ...
+    def check(self, ref: str) -> Answer: ...
 
     def knows_number(self, number: str) -> bool | None: ...
     # Can this account send from the number? None when we cannot tell.
@@ -59,7 +77,7 @@ class Event:
     at: datetime | None = None
     status: str = ""  # status: sent | delivered | failed. choice: stop | start. wording: see STATUSES
     detail: str | None = None  # an error code or a reason
-    ref: str = ""  # the wording
+    ref: str = ""  # wording: which one. status: our own id of the message, when it was sent with one
 
 
 def slots_in_order(text: str) -> list[str]:

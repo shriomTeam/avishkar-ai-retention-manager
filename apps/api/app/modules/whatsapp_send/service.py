@@ -4,6 +4,7 @@ A clinic's own number at Meta is always the live row of whatsapp_accounts, wheth
 WhatsApp, see whatsapp_connect) or an admin typed the keys here. So both ways send the same way and show the same state.
 """
 
+import functools
 import json
 import logging
 import re
@@ -37,7 +38,8 @@ def _is_mock(account: WhatsAppAccount) -> bool:
 def _meta(db: Session, account: WhatsAppAccount) -> Gateway:
     if _is_mock(account):
         return MockGateway()
-    return MetaGateway(account.waba_id, account.phone_number_id, number_of(account), meta_keys(db)[1], _open(account.token_enc))
+    return MetaGateway(account.waba_id, account.phone_number_id, number_of(account), meta_keys(db)[1], _open(account.token_enc),
+                       on_token_refused=functools.partial(whatsapp_connect.token_refused, db, account.id, account.token_enc))
 
 
 # Every way to send. A clinic's row names one of these; without a row the server's WHATSAPP_PROVIDER counts.
@@ -223,7 +225,7 @@ def use_connected(db: Session, tenant: tenancy.Tenant, by: str, *, retried: bool
     a = whatsapp_connect.live(db, tenant.id)
     if a is None or a.status != "connected" or (retried and db.get(WhatsAppProvider, tenant.id) is not None):
         return False
-    a.quality = a.token_expires_at = None  # said something about earlier keys
+    a.quality = None  # said something about earlier keys. When the token ends was read while connecting
     number = number_of(a)
     if number is None:
         log.warning("a clinic connected WhatsApp, but Meta gave no full phone number")
@@ -295,6 +297,12 @@ WORDS = {
 }
 
 
+def needs_reconnect(db: Session, tenant: tenancy.Tenant) -> bool:
+    """Meta does not take the clinic's access token any more: nothing can go out until somebody connects again."""
+    provider, a = choice(db, tenant.id)
+    return provider == "meta" and whatsapp_connect.state(a) == "needs_reconnect"
+
+
 def problem(db: Session, tenant: tenancy.Tenant) -> str | None:
     """Why messages of this clinic will fail, as far as we know."""
     provider, a = choice(db, tenant.id)
@@ -302,4 +310,4 @@ def problem(db: Session, tenant: tenancy.Tenant) -> str | None:
         return None
     if a.status != "connected":
         return WORDS.get(a.last_error or "", "The connection to Meta is not finished")
-    return "The access token has expired" if meta.expired(a.token_expires_at) else None
+    return "The access token has expired" if whatsapp_connect.state(a) == "needs_reconnect" else None

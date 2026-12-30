@@ -38,6 +38,10 @@ PURPOSES = {
     "review_request": "review", "nurture_thanks": "thanks", "nurture_reminder": "reminder", "nurture_followup": "followup",
 }
 CHANNELS = ("sms", "email", "whatsapp")
+# What we ask Meta to approve a WhatsApp message as. Utility is only for something about a visit the patient had, without an
+# invitation to come back or to buy. Meta has the last word and can change it later; MessageTemplate.wa_category follows it.
+# https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/template-categorization/
+WA_CATEGORY = {"thanks": "utility"}
 NO_REPEAT_DAYS = 548  # 18 months
 # A treatment cycle repeats every few weeks, so its messages may come back. The least recently used one goes first.
 REPEATABLE = ("thanks", "reminder", "followup")
@@ -497,7 +501,7 @@ def register_whatsapp(db: Session, tenant_id: uuid.UUID, template_id: uuid.UUID)
     if t.wa_sid is None or t.wa_status in (None, "error"):
         if t.wa_sid is None:
             t.wa_body = _greet(t.body, t.language, brand.get_voice(db, tenant_id))
-        name = f"{t.purpose}_{t.language}_{t.id.hex}"
+        name, category = f"{t.purpose}_{t.language}_{t.id.hex}", WA_CATEGORY.get(t.purpose, "marketing")
         samples = {"first_name": "Marie", "clinic_name": tenant.name, "injector_name": "Dr Martin",
                    "treatment_name": "soin du visage" if t.language == "fr" else "facial",
                    "service_name": "Soin du visage" if t.language == "fr" else "Glow facial",
@@ -509,8 +513,10 @@ def register_whatsapp(db: Session, tenant_id: uuid.UUID, template_id: uuid.UUID)
                 t.wa_account = gw.account
                 # The opt-out line is part of the wording, so no message can go out without it.
                 t.wa_sid = gw.create_wording(name=name, language=t.language, text=whatsapp_send.numbered(t.wa_body) + OPT_OUT_LINES[t.language],
-                                             samples=[samples[s] for s in whatsapp_send.slots_in_order(t.wa_body)])
-            answer = gw.ask(t.wa_sid, name)
+                                             samples=[samples[s] for s in whatsapp_send.slots_in_order(t.wa_body)],
+                                             category=category)
+                t.wa_category = category
+            answer = gw.ask(t.wa_sid, name, category)
         except whatsapp_send.ContentError as exc:
             log.warning("whatsapp template %s was not sent to Meta: %s", t.id, exc)
             emit("whatsapp_template_failed", severity="WARNING", tenant_id=tenant_id, ref=t.id, error=exc)
@@ -537,7 +543,8 @@ def whatsapp_event(db: Session, account: str, ref: str, status: str, reason: str
     return _whatsapp_answer(db, t, status, reason) if t else []
 
 
-def _whatsapp_answer(db: Session, t: MessageTemplate, status: str, reason: str | None) -> list[uuid.UUID]:
+def _whatsapp_answer(db: Session, t: MessageTemplate, status: str, reason: str | None = None, category: str | None = None) -> list[uuid.UUID]:
+    t.wa_category = category or t.wa_category
     before, t.wa_status, t.wa_reason, t.wa_checked_at = t.wa_status, status, (reason or None) and reason[:300], _now()
     db.flush()
     if status == "approved" and before != "approved":
@@ -590,13 +597,14 @@ def add_whatsapp(db: Session, tenant: Tenant) -> int:
     return n
 
 
-def whatsapp_message(db: Session, action) -> tuple[str, dict[str, str]] | None:
-    """The approved wording behind this card and the details for its places, or None when the card has none."""
+def whatsapp_message(db: Session, action) -> tuple[tuple[str, dict[str, str]], str] | None:
+    """The approved wording behind this card with the details for its places, and Meta's category for it (it decides the
+    price). None when the card has no such wording."""
     draft = (action.drafts or {}).get("whatsapp") or {}
     tpl = db.get(MessageTemplate, action.template_id) if action.template_id else None
     if tpl is None or not tpl.wa_sid or not _ours(db, tpl) or draft.get("template_id") != str(tpl.id):
         return None
-    return tpl.wa_sid, whatsapp_send.variables(draft.get("values") or [])
+    return (tpl.wa_sid, whatsapp_send.variables(draft.get("values") or [])), tpl.wa_category or "marketing"
 
 
 def whatsapp_counts(db: Session, tenant: Tenant) -> dict[str, int]:

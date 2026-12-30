@@ -73,7 +73,7 @@ def overview(p: Principal = Depends(current_principal), db: Session = Depends(ge
         {"key": "email", "name": "Email (SendGrid)", "logo": "EML", "healthy": email_ok, "status_label": email_label},
         # `state` is about the clinic's own Meta connection. `setup` says which window to open.
         {**whatsapp.card(db, p.tenant_id), "setup": wa_setup, "status_label": wa_label, "connected": bool(tenant.whatsapp_from_number),
-         **({"healthy": wa_ok} if wa_setup == "number" else {})},
+         **({"healthy": wa_ok, "reconnect_by": None} if wa_setup == "number" else {})},
         {"key": "call", "name": "Phone call tasks", "logo": "CAL", "healthy": True,
          "status_label": "Enabled · routes to front desk"},
     ]

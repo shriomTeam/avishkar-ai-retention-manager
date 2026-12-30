@@ -87,7 +87,8 @@ class Settings(BaseSettings):
     meta_app_secret: str = ""
     meta_es_config_id: str = ""
     meta_webhook_verify_token: str = ""
-    meta_graph_version: str = "v25.0"
+    # For every call to Meta. A version lasts about two years: https://developers.facebook.com/docs/graph-api/changelog
+    meta_graph_version: str = "v27.0"
 
     # PMS
     zenoti_base_url: str = "https://api.zenoti.com"

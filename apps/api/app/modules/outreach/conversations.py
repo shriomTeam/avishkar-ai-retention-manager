@@ -60,6 +60,8 @@ def _state(last: Message, pending: Action | None, auto_by: bool) -> tuple[str, s
         return "human", "Needs a person"
     if last.direction == "in":
         return "patient", "Patient wrote"
+    if last.status == "unconfirmed":
+        return "sent", "Not confirmed"
     return ("auto", "AI replied") if auto_by else ("sent", "Sent")
 
 

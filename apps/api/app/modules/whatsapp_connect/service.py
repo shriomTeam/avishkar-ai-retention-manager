@@ -44,6 +44,7 @@ LOST_EVENTS = {"PARTNER_REMOVED", "PARTNER_APP_UNINSTALLED", "ACCOUNT_DELETED", 
 BACK_EVENTS = {"ACCOUNT_RECONNECTED"}
 RESTRICTED_EVENTS = {"DISABLED_UPDATE", "ACCOUNT_VIOLATION", "ACCOUNT_RESTRICTION"}
 SEEN_DAYS = 7
+RENEW_BEFORE = timedelta(days=14)
 
 
 class ConnectError(Exception):
@@ -81,12 +82,37 @@ def live(db: Session, tenant_id: uuid.UUID, lock: bool = False) -> WhatsAppAccou
     return db.scalars(stmt.with_for_update() if lock else stmt).first()
 
 
+def state(a: WhatsAppAccount) -> str:
+    """The account's status, and "needs_reconnect" as soon as its token has ended, also when nothing was sent since."""
+    ended = a.token_expires_at is not None and a.token_expires_at <= _now()
+    return "needs_reconnect" if ended and a.status == "connected" else a.status
+
+
+def ends_soon(a: WhatsAppAccount) -> bool:
+    """The owner may sign in again before the token ends, so that messages never stop."""
+    return a.token_expires_at is not None and a.token_expires_at <= _now() + RENEW_BEFORE
+
+
+def token_refused(db: Session, account_id: uuid.UUID, token_enc: str | None) -> bool:
+    """Meta answered that this token does not work (error 190). The clinic has to connect again; until then nothing is sent.
+    Does nothing when the token was replaced meanwhile. Returns whether the account changed."""
+    a = db.scalars(select(WhatsAppAccount).where(WhatsAppAccount.id == account_id).with_for_update()
+                   .execution_options(populate_existing=True)).first()
+    if a is None or a.status != "connected" or a.token_enc != token_enc:
+        return False
+    a.status, a.last_error, a.failed_step = "needs_reconnect", "invalid_token", None
+    emit("whatsapp_disconnected", severity="WARNING", tenant_id=a.tenant_id)
+    audit.record(db, a.tenant_id, "whatsapp_status", "WhatsApp connection changed status", actor_type="system")
+    db.flush()
+    return True
+
+
 def view(a: WhatsAppAccount | None) -> dict:
     """The only shape that leaves the server. No token, no PIN, no raw error."""
     if a is None or a.status == "disconnected":
         return {"state": "not_connected" if available() else "unavailable"}
     return {
-        "state": a.status,
+        "state": state(a),
         "display_number": a.display_number,
         "verified_name": a.verified_name,
         "coexistence": a.coexistence,
@@ -94,8 +120,9 @@ def view(a: WhatsAppAccount | None) -> dict:
         "phone_number_id": a.phone_number_id,
         "business_id": a.business_id,
         "failed_step": a.failed_step,
-        "error": a.last_error,
+        "error": a.last_error or ("invalid_token" if state(a) == "needs_reconnect" else None),
         "needs_pin": a.last_error == "pin_required",
+        "reconnect_by": a.token_expires_at.isoformat() if ends_soon(a) else None,
         "connected_at": a.connected_at.isoformat() if a.connected_at else None,
     }
 
@@ -108,8 +135,9 @@ def card(db: Session, tenant_id: uuid.UUID) -> dict:
         "name": "WhatsApp Business",
         "logo": "WA",
         "state": v["state"],
-        "healthy": v["state"] == "connected",
+        "healthy": v["state"] == "connected" and not v.get("reconnect_by"),
         "status_label": v["state"],
+        "reconnect_by": v.get("reconnect_by"),
     }
 
 
@@ -148,7 +176,7 @@ def connect(
     if meta.mode() == "meta" and not (waba_id.isdigit() and phone_number_id.isdigit()):
         raise ConnectError(NO_ACCESS, 400)
     own = live(db, tenant_id, lock=True)
-    if own is not None and own.status == "connected":
+    if own is not None and state(own) == "connected" and not ends_soon(own):
         raise ConnectError(ALREADY, 409)
 
     # Nothing is saved until Meta has confirmed the account and the number for this token.
@@ -163,6 +191,7 @@ def connect(
         if phone is None:
             raise ConnectError(NOT_ON_ACCOUNT, 403)
         business_id = api.business_id(token, waba_id)
+        expires_at = api.token_expires_at(token)
     except MetaError as e:
         raise ConnectError(
             CODE_ERRORS.get(e.code, CODE_ERRORS["failed"]), 400 if e.code != "failed" else 502
@@ -190,7 +219,7 @@ def connect(
             a.verified_name = str(phone.get("verified_name") or "")[:200] or None
             a.coexistence = coexistence
             a.token_enc = encrypt_secret(token)
-            a.token_verified_at = now
+            a.token_verified_at, a.token_expires_at = now, expires_at
             a.webhook_subscribed_at = None  # subscribing again is harmless, and proves the new token works
             if not same_number:
                 a.registered_at = None
@@ -252,9 +281,9 @@ def retry(db: Session, tenant_id: uuid.UUID, email: str, pin: str | None = None)
     a = live(db, tenant_id, lock=True)
     if a is None:
         raise ConnectError(NOT_CONNECTED, 404)
-    if a.status == "connected":
+    if state(a) == "connected":
         return a
-    if a.status == "needs_reconnect":
+    if state(a) == "needs_reconnect":
         raise ConnectError(RECONNECT, 409)
     if not available():
         raise ConnectError(NOT_AVAILABLE, 503)

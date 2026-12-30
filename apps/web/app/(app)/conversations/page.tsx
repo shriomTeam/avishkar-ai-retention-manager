@@ -123,6 +123,7 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
             <div className="bubble__text">{mt(m.text)}</div>
             <div className="bubble__meta">
               <ChannelIcon channel={m.channel} /> {ts(m.sender)} · {when(m.at)}{m.status === "failed" ? ` · ${t("Failed")}${m.error ? `: ${m.error}` : ""}` : ""}
+              {m.status === "unconfirmed" && <div>{t("Not confirmed: the provider did not answer, so it may have arrived. We do not send it again.")}</div>}
             </div>
           </div>
         ))}
@@ -206,7 +207,7 @@ function Composer({ patientId, name, channel, late, blocked, humanNeeded, onSent
   const send = async () => {
     if (busy || !text.trim()) return;
     setBusy(true); setErr(null);
-    try { await guard((confirm_medicine) => post(`/conversations/${patientId}/send`, { text: text.trim(), channel, confirm_medicine })); setText(""); toast(wa ? t("WhatsApp message sent.") : t("Text sent.")); onSent(); }
+    try { let sure = true; await guard(async (confirm_medicine) => { sure = (await post<{ status: string }>(`/conversations/${patientId}/send`, { text: text.trim(), channel, confirm_medicine })).status !== "unconfirmed"; }); setText(""); toast(!sure ? t("Not confirmed: it may have arrived. We do not send it again.") : wa ? t("WhatsApp message sent.") : t("Text sent.")); onSent(); }
     catch (x) { setErr(x instanceof ApiError || x instanceof Error ? x.message : wa ? t("Could not send the message") : t("Could not send the text")); }
     setBusy(false);
   };

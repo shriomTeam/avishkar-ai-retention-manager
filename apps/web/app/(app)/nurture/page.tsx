@@ -255,7 +255,7 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
                   <div className="nurture__channels" role="group" aria-label={t("Send as")}>
                     {([{ ch: "sms", name: t("Text"), no: t("No text consent or number"), ok: t("Will be sent as a text") },
                       { ch: "email", name: t("Email"), no: t("No email consent or address"), ok: t("Will be sent as an email") },
-                      { ch: "whatsapp", name: "WhatsApp", no: t("No WhatsApp consent, no number, or a +1 number"), ok: t("Will be sent on WhatsApp") }] as const).map(({ ch, name, no, ok }) => {
+                      { ch: "whatsapp", name: "WhatsApp", no: t("No WhatsApp consent, no number, or a US number"), ok: t("Will be sent on WhatsApp") }] as const).map(({ ch, name, no, ok }) => {
                       const allowed = r.contact[ch];
                       if (allowed === undefined) return null;
                       return <button key={ch} type="button" className={`chip${pending.channel === ch ? " chip--active" : ""}`}

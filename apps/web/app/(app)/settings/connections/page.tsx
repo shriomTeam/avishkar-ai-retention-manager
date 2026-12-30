@@ -29,7 +29,7 @@ function syncLine(c: Pms): string {
   if (s.state === "never") return tr("Connected · first sync pending");
   return tr("Connected · last sync {when}", { when: ago(s.last_synced_at) });
 }
-type Simple = { key: string; name: string; logo?: string; healthy: boolean; status_label: string; connected?: boolean; state?: string; setup?: "connect" | "number" | null };
+type Simple = { key: string; name: string; logo?: string; healthy: boolean; status_label: string; connected?: boolean; state?: string; reconnect_by?: string | null; setup?: "connect" | "number" | null };
 type Data = { pms: Pms[]; channels: Simple[]; compliance: Simple[] };
 
 export default function ConnectionsPage() {
@@ -105,7 +105,8 @@ export default function ConnectionsPage() {
 }
 
 /** The WhatsApp row. With Connect WhatsApp the API sends the state of the connection as a code, not a sentence. */
-function waLabel(r: Simple, t: (s: string) => string): string {
+function waLabel(r: Simple, t: (s: string, v?: Record<string, string | number>) => string): string {
+  if (r.reconnect_by) return t("Reconnect before {date}", { date: new Date(r.reconnect_by).toLocaleDateString(locale(), { day: "numeric", month: "long" }) });
   if (r.setup === "number" || r.state === "connected") return statusLabel(r.status_label);
   switch (r.state) {
     case "connecting": return t("Connecting…");
@@ -118,7 +119,7 @@ function waLabel(r: Simple, t: (s: string) => string): string {
 
 function waButton(r: Simple, t: (s: string) => string): string {
   if (r.setup === "number") return r.connected ? t("Configure") : t("Connect");
-  return r.state === "connected" ? t("Configure") : r.state === "needs_reconnect" ? t("Reconnect") : r.state === "needs_attention" ? t("Fix") : t("Connect");
+  return r.state === "connected" && !r.reconnect_by ? t("Configure") : r.state === "needs_reconnect" || r.reconnect_by ? t("Reconnect") : r.state === "needs_attention" ? t("Fix") : t("Connect");
 }
 
 function SimpleList({ rows, on, btn = "Configure", check }: { rows: Simple[]; on: (r: Simple) => void; btn?: string; check?: boolean }) {
@@ -130,7 +131,7 @@ function SimpleList({ rows, on, btn = "Configure", check }: { rows: Simple[]; on
           <div className="conn__logo">{check ? "✓" : r.logo}</div>
           <div className="conn__body">
             <div className="conn__name">{ts(r.name)}</div>
-            <div className={`conn__status${r.healthy ? " conn__status--on" : r.state === "needs_attention" || r.state === "needs_reconnect" ? " conn__status--err" : ""}`} aria-live="polite">{r.healthy ? "● " : ""}{r.key === "whatsapp" ? waLabel(r, t) : statusLabel(r.status_label)}</div>
+            <div className={`conn__status${r.healthy ? " conn__status--on" : r.state === "needs_attention" || r.state === "needs_reconnect" || r.reconnect_by ? " conn__status--err" : ""}`} aria-live="polite">{r.healthy ? "● " : ""}{r.key === "whatsapp" ? waLabel(r, t) : statusLabel(r.status_label)}</div>
           </div>
           <button className={`conn__btn${r.connected === false && (r.setup === "number" || r.state === "not_connected") ? " conn__btn--primary" : ""}`} onClick={() => on(r)}>
             {r.key === "whatsapp" ? waButton(r, t) : t(btn)}

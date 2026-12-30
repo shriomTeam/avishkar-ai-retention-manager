@@ -196,6 +196,7 @@ module "worker" {
     SENDGRID_FROM_EMAIL   = var.sendgrid_from_email
     PUBLIC_BASE_URL       = local.api_public_url
     META_APP_ID           = var.meta_app_id # it sends WhatsApp messages and reads Meta's approvals
+    META_GRAPH_VERSION    = var.meta_graph_version
   }
   secret_env = local.secret_env_all
   depends_on = [google_project_service.apis, google_secret_manager_secret_iam_member.runtime]

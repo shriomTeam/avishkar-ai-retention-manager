@@ -29,7 +29,7 @@ class FakeMeta:
         self.status, self.scopes, self.expires, self.shown = "PENDING", list(meta.SCOPES), 0, "+33 6 44 60 00 09"
 
     def request(self, method, url, params=None, json=None, headers=None, timeout=None):
-        path = url.removeprefix(f"https://graph.facebook.com/{meta.VERSION}/")
+        path = url.removeprefix(f"https://graph.facebook.com/{get_settings().meta_graph_version}/")
         self.calls.append((method, path, params or {}, json, headers["Authorization"]))
         code, out = self.answer(method, path, params or {}, json)
         return httpx.Response(code, json=out)
@@ -186,7 +186,9 @@ def test_meta_is_asked_with_numbered_places_and_sends_by_name(db, on_meta, wordi
     a = _drafted(db, make_patient(phone=PHONE, first_name="Zoé"))
     _approved(db, on_meta, a)
     assert outreach.send_action(db, a.id, NOON) == "sent"
-    assert graph.sent() == [{"messaging_product": "whatsapp", "recipient_type": "individual", "to": PHONE, "type": "template", "template": {
+    sent = graph.sent()
+    assert sent[0].pop("biz_opaque_callback_data") == str(db.scalar(select(Message.id).where(Message.action_id == a.id)))
+    assert sent == [{"messaging_product": "whatsapp", "recipient_type": "individual", "to": PHONE, "type": "template", "template": {
         "name": asked["name"], "language": {"code": "en"},
         "components": [{"type": "body", "parameters": [{"type": "text", "text": "Zoé"}, {"type": "text", "text": "Test Clinic"}]}]}}]
     call = graph.calls[-1]
@@ -335,10 +337,10 @@ def test_another_provider_means_asking_again(client, db, on_meta, wording, graph
     db.flush()
     sent = len(graph.sent())
     assert outreach.send_action(db, a.id, NOON) == "picked_again" and len(graph.sent()) == sent
-    assert "whatsapp" not in _drafted(db, make_patient(phone="+33612345679")).drafts
+    assert "whatsapp" not in _drafted(db, make_patient(phone="+32470123457")).drafts
 
     assert client.put(url, json={"provider": "meta"}).json()["number"] == NUMBER  # the keys were kept
-    assert "whatsapp" in _drafted(db, make_patient(phone="+33612345670")).drafts  # and Meta's approval still counts
+    assert "whatsapp" in _drafted(db, make_patient(phone="+32470123458")).drafts  # and Meta's approval still counts
 
 
 def test_a_clinic_that_moves_to_meta_gets_its_messages_approved_there(client, db, tenant, graph, app_saved, make_patient):  # noqa: F811
@@ -509,13 +511,13 @@ def test_delivered_messages_get_a_price(client, db, on_meta, wording, make_patie
 
     from app.modules import whatsapp
 
-    whatsapp.set_rate(db, on_meta.id, "FR", "marketing", "EUR", Decimal("0.0712"))
+    whatsapp.set_rate(db, on_meta.id, "BE", "marketing", "EUR", Decimal("0.0712"))
     a = _drafted(db, make_patient(phone=PHONE))
     _approved(db, on_meta, a)
     outreach.send_action(db, a.id, NOON)
     m = db.scalar(select(Message).where(Message.action_id == a.id))
     _hook(client, "messages", {"statuses": [{"id": m.provider_message_id, "status": "delivered"}]})
-    assert (m.wa_category, m.wa_country, m.wa_cost) == ("marketing", "FR", Decimal("0.0712"))
+    assert (m.wa_category, m.wa_country, m.wa_cost) == ("marketing", "BE", Decimal("0.0712"))
 
 
 def test_no_patient_name_in_the_activity_log(client, db, on_meta, wording, make_patient):  # noqa: F811

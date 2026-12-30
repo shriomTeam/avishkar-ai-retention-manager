@@ -40,8 +40,9 @@ class Patient(Base):
     email_opt_in: Mapped[bool] = mapped_column(Boolean, default=False)
     sms_opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     email_opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # unsubscribed: no sync may undo it
-    # WhatsApp has its own consent. Most clinics confirm once that text consent covers it (tenancy.whatsapp_covered_by_sms).
-    whatsapp_opt_in: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    # WhatsApp has its own consent: yes, no, or empty when nobody asked. Outside France a clinic can confirm that text
+    # consent covers the last case (see actions.whatsapp_block).
+    whatsapp_opt_in: Mapped[bool | None] = mapped_column(Boolean)
     whatsapp_opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     source_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     gender: Mapped[str | None] = mapped_column(String(1))  # f | m, only when the clinic's file says so. Never sent to the AI

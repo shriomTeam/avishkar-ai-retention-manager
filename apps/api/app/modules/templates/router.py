@@ -117,7 +117,7 @@ def _out(t: MessageTemplate, sent: int = 0, feedback: dict | None = None) -> dic
             "segment_key": t.segment_key, "subject": t.subject, "body": t.body, "required_slots": t.required_slots,
             "status": t.status, "source": t.source, "created_by": t.created_by, "created_at": t.created_at.isoformat(),
             "reviewed_by": (t.reviewed_by or "").removeprefix(service.ADMIN) or None, "approved_by": service.approved_by(t) if t.status == "approved" else None, "reject_reason": t.reject_reason, "sent": sent,
-            "feedback": feedback or {}, "wa_status": t.wa_status, "wa_reason": t.wa_reason}
+            "feedback": feedback or {}, "wa_status": t.wa_status, "wa_reason": t.wa_reason, "wa_category": t.wa_category}
 
 
 def _job(j: TemplateJob, kept: list[MessageTemplate] = ()) -> dict:

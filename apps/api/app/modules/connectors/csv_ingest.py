@@ -103,6 +103,9 @@ GENERIC_COLUMNS: dict[str, tuple[str, ...]] = {
     "email_opt_in": ("emailoptin", "receivemarketingemail", "marketingemail", "emailconsent",
                      "consentementemail", "consentementmail", "acceptemail", "recevoiremail", "emailautorise",
                      "optinemail"),
+    "whatsapp_opt_in": ("whatsappoptin", "receivemarketingwhatsapp", "marketingwhatsapp", "whatsappmarketing", "whatsappconsent",
+                        "consentementwhatsapp", "acceptewhatsapp", "accordwhatsapp", "recevoirwhatsapp", "whatsappautorise",
+                        "optinwhatsapp"),
     "gender": ("gender", "sex", "genre", "sexe", "civilite", "civility"),
     # one-file imports: a clients list that says when the client last came, and what they spent in total
     "last_visit": ("lastvisit", "lastvisitdate", "lastvisiton", "datelastvisit", "lastappointment",
@@ -269,13 +272,14 @@ class GenericCsvIngestor:
     # ----- helpers -----
 
     def _learn_consent_columns(self, names) -> None:
-        """Add the file's own consent headers to the email and SMS consent columns."""
+        """Add the file's own consent headers to the email, SMS and WhatsApp consent columns."""
         for n in names:
             if not any(w in n for w in CONSENT_WORDS):
                 continue
             key = "email_opt_in" if any(w in n for w in EMAIL_WORDS) else "sms_opt_in" if any(w in n for w in SMS_WORDS) else None
-            if key and n not in self.columns[key]:
-                self.columns[key] = self.columns[key] + (n,)
+            for k in (key, "whatsapp_opt_in" if "whatsapp" in n else None):  # "SMS et WhatsApp" asks for both
+                if k and n not in self.columns[k]:
+                    self.columns[k] = self.columns[k] + (n,)
 
     def detect(self, first: dict[str, str]) -> str:
         """What kind of file this is, from its columns, so the user does not have to say."""
@@ -405,6 +409,7 @@ class GenericCsvIngestor:
         if not (first or last):
             first, last = split_full_name(self.col(row, "full_name"))
             first = nice_first_name(first)
+        whatsapp = self.col(row, "whatsapp_opt_in")
         return GuestDTO(
             external_id=key, first_name=first.strip(), last_name=last.strip(),
             email=self.col(row, "email") or None, phone=self.col(row, "phone") or None,
@@ -413,6 +418,7 @@ class GenericCsvIngestor:
             # A missing column or a blank cell says nothing: a new client is not opted in, a known one keeps theirs.
             no_column=frozenset(k for k in ("sms_opt_in", "email_opt_in") if not self.col(row, k)),
             gender=normalize_gender(self.col(row, "gender")),
+            whatsapp_opt_in=self.parse_bool(whatsapp) if whatsapp else None,
         )
 
     # ----- entities -----
@@ -453,7 +459,7 @@ class GenericCsvIngestor:
             if not guest or not start:
                 yield f"row {i}: needs a client (id, email or phone) and a start date"
                 continue
-            if guest not in seen and (self.has_col(row, "email_opt_in") or self.has_col(row, "sms_opt_in")):
+            if guest not in seen and any(self.has_col(row, k) for k in ("email_opt_in", "sms_opt_in", "whatsapp_opt_in")):
                 # A visits file that carries consent columns also refreshes the clients it mentions, as a clients
                 # file would. Without those columns it must not touch consent (a blank would read as "no").
                 seen.add(guest)

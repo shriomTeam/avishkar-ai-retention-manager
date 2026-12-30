@@ -267,7 +267,7 @@ function BuyNew({ hasNumber, onDone, setErr }: { hasNumber: boolean; onDone: (m:
 
 /* ---------------------------------------------------------------- WhatsApp */
 
-export type WhatsAppStatus = { mode: "twilio" | "meta" | "mock"; number: string | null; managed_number: string | null; needs_admin: boolean; number_in_account: boolean | null; covered_by_sms: boolean; webhook_url: string | null; messages_ready: number; messages_waiting: number };
+export type WhatsAppStatus = { mode: "twilio" | "meta" | "mock"; number: string | null; managed_number: string | null; needs_admin: boolean; number_in_account: boolean | null; covered_by_sms: boolean; own_consent_only: boolean; webhook_url: string | null; messages_ready: number; messages_waiting: number };
 
 /** A number an Avishkar admin set up, or a sender in Twilio. Owners who sign in with Meta use whatsapp-connect.tsx. */
 export function WhatsAppNumberModal({ owner, onClose, onDone }: { owner: boolean; onClose: () => void; onDone: () => void }) {
@@ -283,13 +283,15 @@ export function WhatsAppNumberModal({ owner, onClose, onDone }: { owner: boolean
 }
 
 /** The same words in both WhatsApp windows. */
-export function WhatsAppConsent({ checked, disabled, onChange }: { checked: boolean; disabled: boolean; onChange: (on: boolean) => void }) {
+export function WhatsAppConsent({ checked, disabled, ownOnly, onChange }: { checked: boolean; disabled: boolean; ownOnly: boolean; onChange: (on: boolean) => void }) {
   const { t } = useT();
+  const waysToAgree = t("A patient agrees by sending START to your WhatsApp number, with a WhatsApp consent column in the file you import, or when your team records it under Permission on the patient.");
+  if (ownOnly) return <p style={{ fontSize: 13, color: "var(--av-text-muted)" }}>{t("In France each patient has to agree to WhatsApp itself. Consent to texts does not cover it.")} {waysToAgree}</p>;
   return (
     <>
       <label className="upload__consent"><input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
         <span>{t("Our patients who agreed to text messages also agreed to WhatsApp messages. I checked our consent form.")}</span></label>
-      <p style={{ fontSize: 13, color: "var(--av-text-muted)" }}>{t("Without this, WhatsApp is offered only for patients who sent START to your WhatsApp number.")}</p>
+      <p style={{ fontSize: 13, color: "var(--av-text-muted)" }}>{t("Without this, WhatsApp is offered only for patients who agreed to WhatsApp itself. French numbers always need that.")} {waysToAgree}</p>
     </>
   );
 }
@@ -338,7 +340,7 @@ function WhatsAppForm({ data, owner, onClose, onDone }: { data: WhatsAppStatus; 
         <span className="table__sub" style={{ textTransform: "none", letterSpacing: 0, display: "block", marginTop: 4 }}>
           {managed ? t("Set up by Avishkar. Ask your Avishkar administrator to change it.") : t("It must be registered as a WhatsApp sender in the Twilio account first. Use the international format.")}</span>
       </label>
-      <WhatsAppConsent checked={covered} disabled={!owner || busy} onChange={setCovered} />
+      <WhatsAppConsent checked={covered} disabled={!owner || busy} ownOnly={data.own_consent_only} onChange={setCovered} />
 
       {owner && data.number && !managed && (
         <div style={{ marginTop: 12 }}>
@@ -358,7 +360,7 @@ function WhatsAppForm({ data, owner, onClose, onDone }: { data: WhatsAppStatus; 
         <ul style={{ ...small, paddingLeft: 18, margin: "8px 0 0", display: "grid", gap: 4 }}>
           <li>{t("The first message must be worded exactly as WhatsApp approved it. Staff can choose another message, but not change the words.")}</li>
           <li>{t("For 24 hours after a patient writes, your team can answer in their own words.")}</li>
-          <li>{t("WhatsApp does not deliver these messages to US numbers. We do not offer it for any +1 number, so Canada is left out too.")}</li>
+          <li>{t("WhatsApp does not deliver these messages to US numbers, so we do not offer it for them. Canada and other countries work.")}</li>
           <li>{t("US clinics: check with Avishkar that WhatsApp is covered by your HIPAA agreement before you use it.")}</li>
         </ul>
       </details>

@@ -253,9 +253,15 @@ Only **sending** is set up. Replies, STOP handling and delivery status webhooks 
   - Messages the clinic types in the WhatsApp Business app on its own phone show up in Messages when the number is shared with the app. Only chats with known patients are kept. Those messages do not count toward the weekly limit, and the app cannot hold them back for STOP or quiet hours.
 - **WhatsApp through Twilio, Connections → WhatsApp → Connect.** For clinics on Twilio (it uses the same Twilio keys; in test mode every message counts as approved and nothing is delivered). To go live:
   1. Register the clinic's number as a WhatsApp sender in Twilio, and set its incoming-message URL to `<API>/webhooks/twilio/sms`. Without it replies and STOP do not arrive.
-  2. The owner enters the number in Connections, and confirms whether text consent covers WhatsApp. If not, only patients who send START on WhatsApp can be written to.
+  2. The owner enters the number in Connections, and confirms whether text consent covers WhatsApp (see consent below).
   3. In `/admin`, add and approve WhatsApp messages. The app sends each one to Meta and reads the answer every few minutes; only wording that Meta approved is offered on cards. Staff cannot edit it, but can pick another message or answer freely for 24 hours after the patient wrote.
-  - With every provider: Meta does not deliver marketing messages to US numbers (Twilio error 63049), so every `+1` number is left out. Bulk campaigns do not use WhatsApp.
+- **WhatsApp, with every provider:**
+  - **Consent.** A patient says yes to WhatsApp itself by a `WhatsApp consent` column in an imported file (yes / no; a blank keeps what we know), when staff record it under Permission on the patient (who, when and how is kept), or by sending START. A "no" always counts, and only the patient can undo a STOP. An owner can confirm that text consent covers patients nobody asked. That never applies in France: not to a clinic in the `Europe/Paris` time zone, and not to a `+33` number.
+  - **No clear answer.** When Meta or Twilio does not answer after the message left, it is marked "not confirmed" and never sent again, because the patient may have it. It counts toward the weekly limit. With Meta a later receipt settles it. Texts work the same way. Only a message that surely did not leave (no connection, a rate limit) is tried again.
+  - **Access token.** When Meta refuses the token (error 190) or it ends, the clinic shows "needs reconnect" and nothing more is sent until somebody connects again. From 14 days before the end the owner can renew it in Connections.
+  - **US numbers.** Meta does not deliver marketing messages to them (Twilio error 63049), so they are left out, by area code. Canada and the Caribbean are not.
+  - **Category.** The thank-you after a visit is sent to Meta as `utility`, everything else as `marketing`. Meta decides; its answer is saved with the message and used for the cost.
+  - Bulk campaigns do not use WhatsApp.
 - **Phone call tasks** have no settings.
 
 ## Nurture (treatment-cycle reminders)

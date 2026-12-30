@@ -37,7 +37,8 @@ SMS_FOOTER = SMS_FOOTERS["en"]
 TEXT_CHANNELS = ("sms", "whatsapp")  # both reach the patient's phone, and patients answer on both
 CHANNEL_LABEL = {"sms": "SMS", "whatsapp": "WhatsApp", "email": "EMAIL"}
 PHONE_APP = "whatsapp_phone"  # Message.provider of what the clinic typed in the WhatsApp app on its own phone
-STARTED, ANSWER = "marketing", "service"  # what Meta charges for: a wording it approved, or our free answer (Message.wa_category)
+ANSWER = "service"  # Message.wa_category of our free answers. A wording Meta approved has the category Meta gave it
+SENDING_FOR = timedelta(minutes=1)  # a call to a provider ends well before this (see the timeouts of the providers)
 WHATSAPP_WINDOW = timedelta(hours=24)  # after a patient writes, we may answer in our own words for this long
 
 
@@ -128,6 +129,8 @@ def check_eligibility(db: Session, tenant: Tenant, patient, channel: str, now: d
             return "whatsapp_not_connected"
         if patients.opted_out(db, tenant.id, "whatsapp", patient.phone):
             return "no_whatsapp_consent"
+        if whatsapp_send.needs_reconnect(db, tenant):
+            return "whatsapp_needs_reconnect"
         if conversational:  # the patient wrote first, so there is nothing to agree to: only a STOP and Meta's 24 hours count
             if patient.whatsapp_opted_out_at is not None:
                 return "no_whatsapp_consent"
@@ -178,8 +181,8 @@ ASKS_TO_BOOK = ("outreach", "reactivation", "recall", "nurture_reminder", "nurtu
 def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) -> str:
     """Send one approved action. Safe to call twice. Returns a short result code.
 
-    Commits twice on purpose: the 'queued' message row must be saved before the provider is called,
-    so a retry after a crash cannot send the same action again.
+    Commits twice on purpose: the message row must be saved before the provider is called. A text or WhatsApp message is
+    'sending' from then on. A retry that finds it so knows that an earlier try ended without an answer, and does not send again.
     """
     now = now or datetime.now(timezone.utc)
     action = actions.get_action(db, action_id)
@@ -187,6 +190,10 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
         raise LookupError("action not found")
     if action.status != "approved":
         return "noop"  # already sent, blocked or cancelled: a duplicate task is harmless
+    key = f"action-{action.id}-{action.channel}"
+    msg = db.scalar(select(Message).where(Message.idempotency_key == key))
+    if msg is not None and msg.status in ("sending", "unconfirmed", "sent", "delivered"):  # it left already, whatever the rules say now
+        return _settle(db, action, msg)
     tenant = get_tenant(db, action.tenant_id)
     patient = patients.get_patient(db, action.tenant_id, action.patient_id)
     if sending_paused(tenant):  # approved in the same moment as the pause
@@ -197,8 +204,6 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
                                contact=action.campaign_id or action.send_id or action.id)
     if reason is None and action.kind in ASKS_TO_BOOK and patient.next_appt_at is not None and patient.next_appt_at > now:
         reason = "already_booked"
-    key = f"action-{action.id}-{action.channel}"
-    msg = db.scalar(select(Message).where(Message.idempotency_key == key))
     if reason is None and msg is None:  # not handed to the provider before
         reason = templates.send_problem(db, action, tenant.name)
         if reason == "template_retired":  # approved by staff, then the template was taken out: pick again, staff look again
@@ -225,11 +230,9 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
                          status="queued", patient_id=patient.id, action_id=action.id)
             return "rescheduled"
 
-    if msg is not None and msg.status in ("sent", "delivered"):
-        actions.mark_sent(db, action)
-        return "noop"
     # WhatsApp: the message we start is the wording Meta approved, so not even the demo label can be added to it.
-    content = templates.whatsapp_message(db, action) if action.channel == "whatsapp" and actions.needs_template(action) else None
+    wording = templates.whatsapp_message(db, action) if action.channel == "whatsapp" and actions.needs_template(action) else None
+    content, category = wording or (None, ANSWER)
     if action.channel == "whatsapp" and content is None and action.kind != "reply":
         actions.mark_blocked(db, action, "no_approved_template")
         return "blocked:no_approved_template"
@@ -252,34 +255,74 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
         msg = Message(tenant_id=tenant.id, patient_id=patient.id, action_id=action.id, channel=action.channel,
                       direction="out", body=body, subject=subject if action.channel == "email" else None,
                       provider=provider.name, status="queued", idempotency_key=key,
-                      wa_category=(STARTED if content else ANSWER) if action.channel == "whatsapp" else None)
+                      wa_category=category if action.channel == "whatsapp" else None)
         db.add(msg)
-    db.commit()  # save 'queued' before the call
+    if action.channel in TEXT_CHANNELS:
+        msg.status, msg.updated_at = "sending", datetime.now(timezone.utc)
+    db.commit()  # saved before the call
 
     try:
         if action.channel == "sms":
             pid = provider.send(to, body, tenant.sms_from_number)
         elif action.channel == "whatsapp":
-            pid = provider.send(to, tenant.whatsapp_from_number, body=body, content=content)
+            pid = provider.send(to, tenant.whatsapp_from_number, body=body, content=content, ref=str(msg.id))
         else:
             pid = provider.send(to, subject, body, es["from_name"], es["from_email"], **extra)
     except ProviderError as exc:
+        if exc.unconfirmed:
+            emit("send_unconfirmed", severity="WARNING", tenant_id=tenant.id, ref=action.id, channel=action.channel, error=exc)
+            db.refresh(msg, with_for_update=True)  # a receipt can be faster than our own answer
+            if msg.status == "sending":
+                msg.error = str(exc)[:200]
+                return _unconfirmed(db, action, msg)
+            return _settle(db, action, msg)
         if not exc.permanent:
+            if msg.status == "sending":  # it surely did not go out: the next try may send it
+                msg.status = "queued"
+                db.commit()
             emit("send_retry", severity="WARNING", tenant_id=tenant.id, ref=action.id, channel=action.channel, error=exc)
             reported(exc)
             raise  # queue retries
         emit("send_failed", tenant_id=tenant.id, ref=action.id, channel=action.channel, error=exc)
         msg.status, msg.error = "failed", str(exc)[:200]
+        if action.channel == "whatsapp" and whatsapp_send.needs_reconnect(db, tenant):  # the token was refused just now
+            actions.mark_blocked(db, action, "whatsapp_needs_reconnect")
+            return "blocked:whatsapp_needs_reconnect"
         actions.mark_failed(db, action, str(exc))
         return "failed"
 
-    msg.status, msg.provider_message_id, msg.updated_at = "sent", pid, now
+    db.refresh(msg, with_for_update=True)  # a receipt can be faster than our own answer
+    if msg.status not in ("delivered", "failed"):
+        msg.status = "sent"
+    msg.provider_message_id, msg.updated_at = pid, now
     actions.mark_sent(db, action)
     audit.record(db, tenant.id, "message_sent",
                  f"{CHANNEL_LABEL[action.channel]} sent" + (" to the demo contact (demo mode)" if demo_label else ""),
                  status="sent", actor_type="system", patient_id=patient.id, action_id=action.id,
                  meta={"provider": provider.name})
     return "sent"
+
+
+def _unconfirmed(db: Session, action, msg: Message) -> str:
+    msg.status, msg.updated_at = "unconfirmed", datetime.now(timezone.utc)
+    actions.mark_sent(db, action)
+    actions.mark_unconfirmed(db, action, CHANNEL_LABEL[msg.channel])
+    return "unconfirmed"
+
+
+def _settle(db: Session, action, msg: Message) -> str:
+    """An earlier try handed this message to the provider. Bring the card in line with it; never send it again."""
+    if msg.status == "sending":
+        if msg.updated_at is not None and msg.updated_at > datetime.now(timezone.utc) - SENDING_FOR:
+            exc = ProviderError("this message is being sent right now", permanent=False)  # another worker has it: look again later
+            reported(exc)
+            raise exc
+        msg.error = "the sending was interrupted"
+        return _unconfirmed(db, action, msg)
+    if msg.status == "unconfirmed":
+        return _unconfirmed(db, action, msg)
+    actions.mark_sent(db, action)
+    return "noop"
 
 
 # ---------- inbound ----------
@@ -310,7 +353,7 @@ def record_whatsapp_event(db: Session, e: whatsapp_send.Event, provider: str) ->
     """Something a WhatsApp provider told us about a clinic's number: a patient's message, one the clinic typed on its own
     phone, a delivery receipt, or a patient who switched marketing messages off in WhatsApp. Safe to repeat."""
     if e.kind == "status":
-        return "status" if update_delivery(db, e.message_id, e.status, e.detail) else "unknown_message"
+        return "status" if update_delivery(db, e.message_id, e.status, e.detail, e.ref) else "unknown_message"
     tenant = whatsapp_send.tenant_by_sender(db, e.sender_ref)
     if tenant is None:
         return "unknown_number"
@@ -397,28 +440,36 @@ def _record_inbound(db: Session, tenant: Tenant | None, channel: str, from_numbe
     return "queued"
 
 
-def _send_free_text(db: Session, tenant: Tenant, channel: str, to: str, body: str) -> tuple[str, str]:
-    """Send words nobody approved before: an answer to a patient. Returns (provider message id, provider name)."""
-    if channel == "whatsapp":
-        wa = whatsapp_send.gateway(db, tenant)
-        return wa.send(to, tenant.whatsapp_from_number, body=body), wa.name
-    sms = get_sms_provider()
-    return sms.send(to, body, tenant.sms_from_number), sms.name
+def _send_free_text(db: Session, tenant: Tenant, channel: str, to: str, body: str, ref: uuid.UUID) -> tuple[str | None, str, str]:
+    """Send words nobody approved before: an answer to a patient. Returns (provider message id, provider name, status), where
+    the status is "sent", or "unconfirmed" when the provider gave no clear answer. `ref`: the id the message gets here."""
+    provider = whatsapp_send.gateway(db, tenant) if channel == "whatsapp" else get_sms_provider()
+    try:
+        if channel == "whatsapp":
+            pid = provider.send(to, tenant.whatsapp_from_number, body=body, ref=str(ref))
+        else:
+            pid = provider.send(to, body, tenant.sms_from_number)
+    except ProviderError as exc:
+        if not exc.unconfirmed:
+            raise
+        emit("send_unconfirmed", severity="WARNING", tenant_id=tenant.id, ref=ref, channel=channel, error=exc)
+        return None, provider.name, "unconfirmed"
+    return pid, provider.name, "sent"
 
 
 def _send_help(db: Session, tenant: Tenant, patient, channel: str) -> None:
     """The HELP answer is required by carriers. It does not depend on the AI or on the auto-reply switch."""
-    text = HELP_TEXTS[tenant_lang(tenant)].format(clinic=tenant.name)
+    text, mid = HELP_TEXTS[tenant_lang(tenant)].format(clinic=tenant.name), uuid.uuid4()
     try:
         to, label = destination(tenant, patient, channel)
         if not to:
             raise ProviderError("demo mode is on but there is no demo phone", permanent=True)
-        (pid, name), status = _send_free_text(db, tenant, channel, to, label + text), "sent"
+        pid, name, status = _send_free_text(db, tenant, channel, to, label + text, mid)
     except ProviderError as exc:
         log.warning("help reply failed: %s", exc)
         emit("send_failed", tenant_id=tenant.id, channel=channel, error=exc)
         pid, status, name = None, "failed", whatsapp_send.gateway(db, tenant).name if channel == "whatsapp" else "twilio"
-    msg = Message(tenant_id=tenant.id, patient_id=patient.id, channel=channel, direction="out", body=text, provider=name,
+    msg = Message(id=mid, tenant_id=tenant.id, patient_id=patient.id, channel=channel, direction="out", body=text, provider=name,
                   provider_message_id=pid, status=status, wa_category=ANSWER if channel == "whatsapp" else None)
     db.add(msg)
     db.flush()
@@ -512,10 +563,11 @@ def send_staff_text(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, te
     medicine = medicine_named(text, ignore=tenant.name)
     if medicine and not confirm_medicine:
         raise MedicineNamed(medicine)
-    body = text + (sms_footer(tenant) if channel == "sms" else "")
+    body, mid = text + (sms_footer(tenant) if channel == "sms" else ""), uuid.uuid4()
     try:
-        pid, provider_name = _send_free_text(db, tenant, channel, to, label + body)
+        pid, provider_name, status = _send_free_text(db, tenant, channel, to, label + body, mid)
     except ProviderError as exc:
+        db.commit()  # keeps what the refusal told us about the connection (see whatsapp_connect.token_refused)
         log.warning("staff text failed: %s", exc)
         emit("send_failed", tenant_id=tenant.id, channel=channel, error=exc)
         raise StaffTextError("The text provider refused this message. Nothing was sent.") from exc
@@ -523,13 +575,17 @@ def send_staff_text(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, te
     if medicine:
         audit.record(db, tenant.id, "medicine_confirmed", f"Sent with a medicine name ({medicine})",
                      actor_type="user", actor_id=user_email, patient_id=patient.id, action_id=action.id)
-    msg = Message(tenant_id=tenant.id, patient_id=patient.id, action_id=action.id, channel=channel, direction="out", body=body,
-                  provider=provider_name, provider_message_id=pid, status="sent", wa_category=ANSWER if channel == "whatsapp" else None)
+    msg = Message(id=mid, tenant_id=tenant.id, patient_id=patient.id, action_id=action.id, channel=channel, direction="out", body=body,
+                  provider=provider_name, provider_message_id=pid, status=status, wa_category=ANSWER if channel == "whatsapp" else None)
     db.add(msg)
-    audit.record(db, tenant.id, "message_sent",
-                 f"{CHANNEL_LABEL[channel]} typed and sent by staff" + (" to the demo contact (demo mode)" if label else ""),
-                 status="sent", actor_type="user", actor_id=user_email, patient_id=patient.id, action_id=action.id,
-                 meta={"provider": provider_name})
+    if status == "unconfirmed":
+        db.flush()
+        actions.mark_unconfirmed(db, action, CHANNEL_LABEL[channel])
+    else:
+        audit.record(db, tenant.id, "message_sent",
+                     f"{CHANNEL_LABEL[channel]} typed and sent by staff" + (" to the demo contact (demo mode)" if label else ""),
+                     status="sent", actor_type="user", actor_id=user_email, patient_id=patient.id, action_id=action.id,
+                     meta={"provider": provider_name})
     db.commit()
     return msg
 
@@ -614,14 +670,30 @@ def _escalate(db: Session, tenant: Tenant, patient, analysis, draft, text: str) 
     return "escalated"
 
 
-def update_delivery(db: Session, provider_message_id: str, status: str, error: str | None = None) -> bool:
-    """Delivery receipts from Twilio, SendGrid and Meta. Never moves a message backwards."""
+def _by_ref(db: Session, provider_message_id: str, ref: str) -> Message | None:
+    """The message we gave this id of our own, when we never learned the provider's id because its answer got lost."""
+    try:
+        msg = db.get(Message, uuid.UUID(ref), with_for_update=True, populate_existing=True)
+    except ValueError:
+        return None
+    if msg is None or msg.direction != "out" or msg.provider_message_id or msg.status not in ("sending", "unconfirmed"):
+        return None
+    msg.provider_message_id = provider_message_id
+    return msg
+
+
+def update_delivery(db: Session, provider_message_id: str, status: str, error: str | None = None, ref: str = "") -> bool:
+    """Delivery receipts from Twilio, SendGrid and Meta. Never moves a message backwards. `ref`: see _by_ref."""
     msg = db.scalar(select(Message).where(Message.provider_message_id == provider_message_id, Message.direction == "out")) if provider_message_id else None
+    if msg is None and provider_message_id and ref:
+        msg = _by_ref(db, provider_message_id, ref)
     if msg is None:
         return False
     rank = {"queued": 0, "sent": 1, "delivered": 2, "failed": 3}
     if rank.get(status, 0) <= rank.get(msg.status, 0) and status != "failed":
         return True
+    if msg.status == "unconfirmed":
+        actions.confirm_sent(db, msg.action_id)
     msg.status, msg.error, msg.updated_at = status, (error or None), datetime.now(timezone.utc)
     if status == "delivered":
         if msg.provider != PHONE_APP:  # typed on the clinic's own phone: Meta does not charge for it
