@@ -8,8 +8,11 @@ from app.core.config import get_settings
 from app.modules.tenancy.models import Role, Tenant, User
 
 
-def get_user_by_email(db: Session, email: str) -> User | None:
-    return db.scalar(select(User).where(User.email == email.lower()))
+def get_user_by_email(db: Session, email: str, *, lock: bool = False) -> User | None:
+    """`lock` is for signing in: it waits for a correction of the email that is under way, and then does not find
+    the old address. The lock must be in this query, not taken afterwards."""
+    stmt = select(User).where(User.email == email.lower())
+    return db.scalar(stmt.with_for_update() if lock else stmt)
 
 
 def get_user(db: Session, user_id: uuid.UUID) -> User | None:
@@ -33,6 +36,12 @@ def get_tenant_by_sms_number(db: Session, number: str) -> Tenant | None:
 
 def list_users(db: Session, tenant_id: uuid.UUID) -> list[User]:
     return list(db.scalars(select(User).where(User.tenant_id == tenant_id).order_by(User.created_at)))
+
+
+def lock_users(db: Session, tenant_id: uuid.UUID) -> list[User]:
+    """The clinic's users, held until the transaction ends: none of them can sign in meanwhile."""
+    return list(db.scalars(select(User).where(User.tenant_id == tenant_id).order_by(User.created_at)
+                           .with_for_update().execution_options(populate_existing=True)))
 
 
 BUILT_IN_ROLES = ("owner", "staff")

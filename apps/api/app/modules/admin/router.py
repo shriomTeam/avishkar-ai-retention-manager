@@ -182,9 +182,10 @@ def correct_owner_email(clinic_id: uuid.UUID, body: OwnerEmailIn, admin: str = D
         t = tenancy.get_tenant(db, clinic_id)
     except LookupError:
         raise HTTPException(404, "Clinic not found") from None
+    users = tenancy.lock_users(db, t.id)  # before the check, so nobody can sign in between it and the change
     if _in_use(db, t.id):
         raise HTTPException(409, "This clinic is in use. Only its owners can change the team now")
-    owner = next((u for u in tenancy.list_users(db, t.id) if u.role == "owner"), None)
+    owner = next((u for u in users if u.role == "owner"), None)
     if owner is None:
         raise HTTPException(404, "This clinic has no owner")
     old, new = owner.email, str(body.email).lower().strip()
