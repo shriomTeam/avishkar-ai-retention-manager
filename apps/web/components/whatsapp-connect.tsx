@@ -191,6 +191,7 @@ export function WhatsAppModal({ owner, onClose, onDone }: { owner: boolean; onCl
               <div>{s.needs_pin
                 ? t("This number already has a two-step verification PIN. Enter it to finish.")
                 : s.error === "account_restricted" ? t("Meta has limited this WhatsApp account. Check it in WhatsApp Manager, then try again.")
+                : s.failed_step === "check" ? t("We could not check this WhatsApp account with Meta. Try again in a minute.")
                 : s.failed_step === "subscribe" ? t("Meta did not confirm the connection. Nothing is connected yet.")
                 : t("The number could not be registered. Nothing is connected yet.")}</div>
               {owner && (

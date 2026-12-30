@@ -26,6 +26,11 @@ connection only. Sending messages, templates, consent, STOP handling and costs a
 | `needs_attention` | A step failed (shown). The token is fine | Try again (with the PIN if asked), or Disconnect |
 | `needs_reconnect` | Meta refuses the token or removed our access | Connect again (updates the same row) |
 
+Before a row says `connected`, the server asks Meta once more whether the number may send (`health_status`). `BLOCKED`
+means `needs_attention` (error `account_restricted`, step `check`); `LIMITED` still connects; an answer we cannot read
+means `needs_attention` (`check_failed`). Disconnecting deletes the token but keeps the encrypted PIN, and a reconnect of
+the same number by the same clinic reuses it (Meta remembers the PIN). Another number, or another clinic, gets its own.
+
 Security: the token and the registration PIN are Fernet-encrypted (`SECRETS_KEY`) and no API returns them. Logs and
 audit entries hold no token, PIN, number or webhook body. Connect, retry and disconnect need `team.manage` (owners).
 Coexistence: we do not subscribe to, request or store chat history or contacts. `smb_message_echoes` events are
@@ -92,7 +97,10 @@ item against the live docs and with a real test business before turning `meta` m
 - [ ] `POST /{waba}/subscribed_apps` without a callback override, and `DELETE` on disconnect.
 - [ ] `POST /{phone}/register` with `messaging_product` and a 6-digit `pin`. Error code `133005` means "PIN mismatch" (we ask the owner for the PIN). Meta is phasing out the PIN for some numbers: check that a random PIN is still accepted, and the 72 hour registration rate limit.
 - [ ] Token life: does the business token expire? Which error says it was revoked (we treat code `190` or HTTP 401 as `needs_reconnect`)?
-- [ ] Webhook events in `account_update`: `PARTNER_REMOVED`, `PARTNER_APP_UNINSTALLED`, `ACCOUNT_DELETED` (we set needs reconnect), `DISABLED_UPDATE`, `ACCOUNT_VIOLATION` (we set needs attention). Confirm the names, that `entry[].id` is the WABA id, and find any event or deauthorize callback that tells us a token was revoked.
+- [ ] Webhook events in `account_update`: `PARTNER_REMOVED`, `PARTNER_APP_UNINSTALLED`, `ACCOUNT_DELETED` (we set needs reconnect), `DISABLED_UPDATE`, `ACCOUNT_VIOLATION`, `ACCOUNT_RESTRICTION` (we set needs attention).
+- [ ] Where the account id sits: partner events carry it in `value.waba_info.waba_id` (and `entry[].id` is then *not* the account); the others carry no `waba_info` and `entry[].id` is the account. We read `waba_info.waba_id` first, then `entry[].id`.
+- [ ] `DISABLED_UPDATE` carries `ban_info.waba_ban_state` (`DISABLE`, `SCHEDULE_FOR_DISABLE`, `REINSTATE`). `REINSTATE` is a lifting, not a restriction. `ACCOUNT_RESTRICTION` with an empty `restriction_info` is also treated as lifted (this one is from a third-party reference, not Meta's page).
+- [ ] `GET /{phone_number_id}?fields=health_status` returns `health_status.can_send_message` of `AVAILABLE`, `LIMITED` or `BLOCKED`. Check on a real number that a freshly onboarded one is not `BLOCKED` for a harmless reason (that would show "Almost connected"). Confirm the names, that `entry[].id` is the WABA id, and find any event or deauthorize callback that tells us a token was revoked.
 - [ ] `X-Hub-Signature-256` is `sha256=` plus the HMAC-SHA256 of the raw body keyed with the app secret, and Meta retries a non-200 answer.
 
 **Operations**

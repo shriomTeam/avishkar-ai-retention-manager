@@ -40,7 +40,7 @@ NO_ACCESS = "That WhatsApp account is not available with this sign-in"
 NOT_ON_ACCOUNT = "That number does not belong to that WhatsApp account"
 
 LOST_EVENTS = {"PARTNER_REMOVED", "PARTNER_APP_UNINSTALLED", "ACCOUNT_DELETED"}
-RESTRICTED_EVENTS = {"DISABLED_UPDATE", "ACCOUNT_VIOLATION"}
+RESTRICTED_EVENTS = {"DISABLED_UPDATE", "ACCOUNT_VIOLATION", "ACCOUNT_RESTRICTION"}
 SEEN_DAYS = 7
 
 
@@ -118,6 +118,20 @@ def _new_pin() -> str:
             return pin
 
 
+def _earlier_pin(db: Session, tenant_id: uuid.UUID, phone_number_id: str) -> str | None:
+    return db.scalars(
+        select(WhatsAppAccount.pin_enc)
+        .where(
+            WhatsAppAccount.tenant_id == tenant_id,
+            WhatsAppAccount.phone_number_id == phone_number_id,
+            WhatsAppAccount.status == "disconnected",
+            WhatsAppAccount.pin_enc.is_not(None),
+        )
+        .order_by(WhatsAppAccount.disconnected_at.desc().nullslast(), WhatsAppAccount.created_at.desc())
+        .limit(1)
+    ).first()
+
+
 def connect(
     db: Session,
     tenant_id: uuid.UUID,
@@ -182,7 +196,9 @@ def connect(
             if coexistence:
                 a.pin_enc = None
             elif a.pin_enc is None:
-                a.pin_enc = encrypt_secret(_new_pin())
+                # Disconnecting keeps the PIN. This clinic's own earlier PIN for this very number is the one Meta
+                # knows, so it is reused. A new number, or another clinic's number, gets a fresh one.
+                a.pin_enc = _earlier_pin(db, tenant_id, phone_number_id) or encrypt_secret(_new_pin())
             a.status, a.failed_step, a.last_error, a.connected_by = "connecting", None, None, email[:200]
             db.add(a)
             db.flush()
@@ -207,6 +223,11 @@ def _run_steps(db: Session, a: WhatsAppAccount, email: str) -> WhatsAppAccount:
             step = "register"
             api.register(token, a.phone_number_id, decrypt_secret(a.pin_enc or ""))
             a.registered_at = now
+        step = "check"  # earlier steps may be old. Ask Meta now, so a restricted account is never shown as connected
+        if api.can_send(token, a.phone_number_id) == "BLOCKED":
+            a.status, a.failed_step, a.last_error = "needs_attention", "check", "account_restricted"
+            db.flush()
+            return a
     except MetaError as e:
         a.failed_step = step
         if e.code == "invalid_token":
@@ -248,7 +269,7 @@ def disconnect(db: Session, tenant_id: uuid.UUID, email: str) -> None:
             meta.client().unsubscribe(decrypt_secret(a.token_enc), a.waba_id)
         except (MetaError, InvalidToken):
             pass  # the token may be revoked already. Our side is cleaned up either way
-    a.token_enc = a.pin_enc = None
+    a.token_enc = None  # the PIN stays (encrypted): the number keeps it at Meta, and a reconnect needs it
     a.status, a.disconnected_at = "disconnected", _now()
     audit.record(
         db,
@@ -277,8 +298,26 @@ def _find(db: Session, waba_id: str | None, phone_id: str | None) -> WhatsAppAcc
     return None
 
 
+def _text(v) -> str | None:
+    return str(v) if isinstance(v, (str, int)) and str(v) else None
+
+
+def _is_restriction(event: str, value: dict) -> bool:
+    """Does this event say the account is now restricted? Meta also uses these events to say it is lifted."""
+    if event == "DISABLED_UPDATE":  # ban_info.waba_ban_state is DISABLE, SCHEDULE_FOR_DISABLE or REINSTATE
+        info = value.get("ban_info") if isinstance(value.get("ban_info"), dict) else {}
+        return info.get("waba_ban_state") != "REINSTATE"
+    if event == "ACCOUNT_RESTRICTION":  # restriction_info lists what is active. An empty list means none
+        return value.get("restriction_info") != []
+    return True
+
+
 def _account_events(payload) -> list[tuple[str | None, str | None, str]]:
-    """(waba id, phone number id, event) for each account status event. Everything else is left unread."""
+    """(waba id, phone number id, event) for each account status event. Everything else is left unread.
+
+    Partner events (PARTNER_REMOVED ...) carry the account in value.waba_info.waba_id, and entry.id is then not the
+    account. Other events (ACCOUNT_DELETED, DISABLED_UPDATE ...) carry no waba_info, and entry.id is the account.
+    """
     found = []
     entries = payload.get("entry") if isinstance(payload, dict) else None
     for entry in entries if isinstance(entries, list) else []:
@@ -289,15 +328,19 @@ def _account_events(payload) -> list[tuple[str | None, str | None, str]]:
                 continue
             value = change.get("value") if isinstance(change.get("value"), dict) else {}
             event = value.get("event")
-            if event in LOST_EVENTS | RESTRICTED_EVENTS:
-                meta_ = value.get("metadata") if isinstance(value.get("metadata"), dict) else {}
-                found.append(
-                    (
-                        str(entry.get("id") or "") or None,
-                        str(meta_.get("phone_number_id") or "") or None,
-                        event,
-                    )
+            if event not in LOST_EVENTS | RESTRICTED_EVENTS:
+                continue
+            if event in RESTRICTED_EVENTS and not _is_restriction(event, value):
+                continue  # a reinstatement or an empty restriction list is good news, not a restriction
+            info = value.get("waba_info") if isinstance(value.get("waba_info"), dict) else {}
+            meta_ = value.get("metadata") if isinstance(value.get("metadata"), dict) else {}
+            found.append(
+                (
+                    _text(info.get("waba_id")) or _text(entry.get("id")),
+                    _text(meta_.get("phone_number_id")),
+                    event,
                 )
+            )
     return found
 
 

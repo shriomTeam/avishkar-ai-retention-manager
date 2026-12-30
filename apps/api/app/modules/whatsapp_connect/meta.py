@@ -89,6 +89,10 @@ class MetaClient:
 
     def register(self, token: str, phone_number_id: str, pin: str) -> None: ...
 
+    def can_send(self, token: str, phone_number_id: str) -> str:
+        """Meta's own word on whether this number may send now: AVAILABLE, LIMITED or BLOCKED."""
+        ...
+
 
 def _digits(v: str) -> str:
     return "".join(c for c in v if c.isdigit())
@@ -208,13 +212,21 @@ class GraphClient(MetaClient):
             json={"messaging_product": "whatsapp", "pin": pin},
         )
 
+    def can_send(self, token: str, phone_number_id: str) -> str:
+        body = self._call("GET", phone_number_id, token=token, params={"fields": "health_status"})
+        status = (body.get("health_status") or {}).get("can_send_message")
+        if status not in ("AVAILABLE", "LIMITED", "BLOCKED"):
+            raise MetaError("failed")  # an answer we cannot read is not a yes
+        return status
+
 
 class MockClient(MetaClient):
     """A pretend Meta for a laptop. The code decides what happens:
 
     mock-ok · mock-expired · mock-invalid · mock-revoked (Meta says the token is no good) · mock-no-access (token lacks the account) · mock-wrong-account
     (number is not on the account) · mock-subscribe-fails · mock-register-fails (these two fail once, then work)
-    · mock-pin-needed (the number has its own PIN: register works only with 123456).
+    · mock-pin-needed (the number has its own PIN: register works only with 123456)
+    · mock-blocked (Meta says the number cannot send, so it is never shown as connected).
     """
 
     _failed: set[str] = set()
@@ -273,6 +285,9 @@ class MockClient(MetaClient):
         self._once(token, "register", "mock-register-fails")
         if self._scenario(token) == "mock-pin-needed" and pin != MOCK_PIN:
             raise MetaError("pin_required")
+
+    def can_send(self, token: str, phone_number_id: str) -> str:
+        return "BLOCKED" if self._scenario(token) == "mock-blocked" else "AVAILABLE"
 
 
 _override: MetaClient | None = None

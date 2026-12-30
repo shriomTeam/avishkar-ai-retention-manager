@@ -109,6 +109,15 @@ def _event(waba="mock-waba-1", event="PARTNER_REMOVED", stamp=1) -> bytes:
     ).encode()
 
 
+def _raw(value: dict, entry_id="999-not-the-waba", field="account_update") -> bytes:
+    return json.dumps(
+        {
+            "object": "whatsapp_business_account",
+            "entry": [{"id": entry_id, "changes": [{"field": field, "value": value}]}],
+        }
+    ).encode()
+
+
 def _post(c, raw: bytes, headers=None):
     return c.post("/webhooks/whatsapp/meta", content=raw, headers=_sign(raw) if headers is None else headers)
 
@@ -560,9 +569,8 @@ def test_disconnect_clears_the_secrets_and_frees_the_number(db, owner, other_own
     _connect(owner)
     assert owner.post("/api/whatsapp/connect/disconnect").json() == {"state": "not_connected"}
     row = db.scalars(select(WhatsAppAccount)).one()
-    assert (
-        row.status == "disconnected" and row.token_enc is None and row.pin_enc is None and row.disconnected_at
-    )
+    assert row.status == "disconnected" and row.token_enc is None and row.disconnected_at
+    assert row.pin_enc is not None  # kept, encrypted: the number still has it at Meta
     assert owner.get("/api/whatsapp/connect").json() == {"state": "not_connected"}
     assert _connect(other_owner).status_code == 200  # the number is free again
     assert _connect(owner, n=2).status_code == 200  # and the first clinic may connect another
@@ -767,3 +775,173 @@ def test_graph_client_reads_the_accounts_a_token_may_use(monkeypatch):
     g = _graph(monkeypatch, 200, {"data": {"is_valid": False}})
     with pytest.raises(MetaError):
         g.wabas_of_token("t")
+
+
+# ---------- review fixes: PIN kept, re-check before Connected, payload routing ----------
+
+
+def test_disconnect_keeps_the_pin_and_reconnecting_the_same_number_reuses_it(db, tenant, owner):
+    _connect(owner)
+    first = db.scalars(select(WhatsAppAccount)).one()
+    pin = decrypt_secret(first.pin_enc)
+    owner.post("/api/whatsapp/connect/disconnect")
+    seen = []
+
+    class Watching(MockClient):
+        def register(self, token, phone_number_id, pin_):
+            seen.append(pin_)
+            super().register(token, phone_number_id, pin_)
+
+    meta.set_client(Watching())
+    assert _connect(owner).json()["state"] == "connected"
+    assert seen == [pin]  # Meta knows this PIN already, so a new random one would have been refused
+    rows = db.scalars(select(WhatsAppAccount).where(WhatsAppAccount.status != "disconnected")).all()
+    assert len(rows) == 1 and decrypt_secret(rows[0].pin_enc) == pin
+
+
+def test_the_kept_pin_is_not_used_for_another_number_or_another_clinic(
+    db, tenant, other_tenant, owner, other_owner
+):
+    _connect(owner, n=1)
+    pin = decrypt_secret(db.scalars(select(WhatsAppAccount)).one().pin_enc)
+    owner.post("/api/whatsapp/connect/disconnect")
+    assert _connect(owner, n=2).json()["state"] == "connected"  # another number: its own PIN
+    owner.post("/api/whatsapp/connect/disconnect")
+    assert _connect(other_owner, n=1).json()["state"] == "connected"  # another clinic: not this clinic's PIN
+    pins = {
+        (r.tenant_id, r.phone_number_id): decrypt_secret(r.pin_enc)
+        for r in db.scalars(select(WhatsAppAccount)).all()
+    }
+    assert pins[(other_tenant.id, "mock-phone-1")] != pin
+    assert pins[(tenant.id, "mock-phone-2")] != pin
+
+
+def test_a_pin_the_owner_typed_is_kept_through_a_disconnect(db, owner):
+    _connect(owner, code="mock-pin-needed")
+    assert owner.post("/api/whatsapp/connect/retry", json={"pin": "123456"}).json()["state"] == "connected"
+    owner.post("/api/whatsapp/connect/disconnect")
+    assert _connect(owner, code="mock-pin-needed").json()["state"] == "connected"  # no PIN asked again
+
+
+def test_the_kept_pin_is_encrypted_and_never_returned(db, owner, caplog):
+    _connect(owner)
+    row = db.scalars(select(WhatsAppAccount)).one()
+    pin = decrypt_secret(row.pin_enc)
+    r = owner.post("/api/whatsapp/connect/disconnect")
+    db.refresh(row)
+    assert pin not in row.pin_enc and pin not in r.text and row.token_enc is None
+    assert pin not in owner.get("/api/whatsapp/connect").text
+
+
+def test_try_again_does_not_show_connected_when_meta_has_restricted_the_account(db, owner):
+    _connect(owner)
+    assert service.handle_webhook(db, _event(event="ACCOUNT_VIOLATION")) == 1
+    state = {"v": "BLOCKED"}
+
+    class Health(MockClient):
+        def can_send(self, token, phone_number_id):
+            return state["v"]
+
+    meta.set_client(Health())
+    v = owner.post("/api/whatsapp/connect/retry", json={}).json()
+    assert (
+        v["state"] == "needs_attention" and v["error"] == "account_restricted" and v["failed_step"] == "check"
+    )
+    state["v"] = "AVAILABLE"
+    assert owner.post("/api/whatsapp/connect/retry", json={}).json()["state"] == "connected"
+
+
+def test_a_limited_number_is_connected_and_an_unreadable_check_is_not(db, owner):
+    state = {"v": "LIMITED"}
+
+    class Health(MockClient):
+        def can_send(self, token, phone_number_id):
+            if state["v"] == "ERR":
+                raise MetaError("failed")
+            return state["v"]
+
+    meta.set_client(Health())
+    assert _connect(owner).json()["state"] == "connected"  # limited is still allowed to send
+    owner.post("/api/whatsapp/connect/disconnect")
+    state["v"] = "ERR"
+    v = _connect(owner).json()
+    assert v["state"] == "needs_attention" and v["failed_step"] == "check" and v["error"] == "check_failed"
+
+
+def test_a_blocked_number_is_never_connected_on_the_first_try_either(db, owner):
+    v = _connect(owner, code="mock-blocked").json()
+    assert v["state"] == "needs_attention" and v["error"] == "account_restricted"
+
+
+def test_graph_client_reads_the_health_status(monkeypatch):
+    for answer, want in (("AVAILABLE", "AVAILABLE"), ("LIMITED", "LIMITED"), ("BLOCKED", "BLOCKED")):
+        g = _graph(monkeypatch, 200, {"id": "1", "health_status": {"can_send_message": answer}})
+        assert g.can_send("tok", "1") == want
+    for body in ({"id": "1"}, {"health_status": {}}, {"health_status": {"can_send_message": "???"}}):
+        with pytest.raises(MetaError):
+            _graph(monkeypatch, 200, body).can_send("tok", "1")
+    with pytest.raises(MetaError) as e:
+        _graph(monkeypatch, 401, {"error": {"code": 190}}).can_send("tok", "1")
+    assert e.value.code == "invalid_token"
+
+
+def test_a_reinstated_account_is_not_treated_as_a_restriction(db, owner):
+    _connect(owner)
+    ban = lambda state: _raw(  # noqa: E731
+        {
+            "event": "DISABLED_UPDATE",
+            "ban_info": {"waba_ban_state": state, "waba_ban_date": "April 17, 2025"},
+        },
+        entry_id="mock-waba-1",
+    )
+    assert service.handle_webhook(db, ban("REINSTATE")) == 0
+    assert owner.get("/api/whatsapp/connect").json()["state"] == "connected"
+    assert service.handle_webhook(db, ban("DISABLE")) == 1
+    assert owner.get("/api/whatsapp/connect").json()["error"] == "account_restricted"
+
+
+def test_account_restriction_events_restrict_unless_the_list_is_empty(db, owner):
+    _connect(owner)
+    lifted = _raw({"event": "ACCOUNT_RESTRICTION", "restriction_info": []}, entry_id="mock-waba-1")
+    assert service.handle_webhook(db, lifted) == 0
+    assert owner.get("/api/whatsapp/connect").json()["state"] == "connected"
+    active = _raw(
+        {
+            "event": "ACCOUNT_RESTRICTION",
+            "restriction_info": [{"restriction_type": "RESTRICTED_BIZ_INITIATED_MESSAGING", "expiration": 1}],
+        },
+        entry_id="mock-waba-1",
+    )
+    assert service.handle_webhook(db, active) == 1
+    assert owner.get("/api/whatsapp/connect").json()["state"] == "needs_attention"
+
+
+def test_partner_events_are_routed_by_waba_info_not_by_entry_id(db, owner):
+    _connect(owner)
+    removed = _raw(
+        {"event": "PARTNER_REMOVED", "waba_info": {"waba_id": "mock-waba-1", "owner_business_id": "7"}}
+    )
+    assert service.handle_webhook(db, removed) == 1  # entry.id is some other id, as in Meta's samples
+    assert owner.get("/api/whatsapp/connect").json()["state"] == "needs_reconnect"
+
+
+def test_waba_info_wins_over_entry_id_and_entry_id_is_the_fallback(
+    db, tenant, other_tenant, owner, other_owner
+):
+    _connect(owner, n=1)
+    _connect(other_owner, n=2)
+    # entry.id names the second clinic's account, waba_info names the first: the first one is meant
+    ev = _raw({"event": "PARTNER_REMOVED", "waba_info": {"waba_id": "mock-waba-1"}}, entry_id="mock-waba-2")
+    assert service.handle_webhook(db, ev) == 1
+    assert owner.get("/api/whatsapp/connect").json()["state"] == "needs_reconnect"
+    assert other_owner.get("/api/whatsapp/connect").json()["state"] == "connected"
+    # no waba_info (ACCOUNT_DELETED): entry.id is the account
+    assert service.handle_webhook(db, _raw({"event": "ACCOUNT_DELETED"}, entry_id="mock-waba-2")) == 1
+    assert other_owner.get("/api/whatsapp/connect").json()["state"] == "needs_reconnect"
+
+
+def test_an_unknown_waba_info_does_not_fall_back_to_another_clinic_through_entry_id(db, owner):
+    _connect(owner)
+    ev = _raw({"event": "PARTNER_REMOVED", "waba_info": {"waba_id": "someone-else"}}, entry_id="mock-waba-1")
+    assert service.handle_webhook(db, ev) == 0
+    assert owner.get("/api/whatsapp/connect").json()["state"] == "connected"

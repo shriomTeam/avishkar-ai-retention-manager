@@ -1551,6 +1551,7 @@ export const fr: Record<string, string> = {
   "Avishkar forgets the connection and stops receiving updates. Your number and chats stay with you at Meta.": "Avishkar oublie la connexion et ne reçoit plus de mises à jour. Votre numéro et vos conversations restent chez vous, chez Meta.",
   "Almost connected": "Presque connecté",
   "This number already has a two-step verification PIN. Enter it to finish.": "Ce numéro a déjà un code PIN de validation en deux étapes. Saisissez-le pour terminer.",
+  "We could not check this WhatsApp account with Meta. Try again in a minute.": "Impossible de vérifier ce compte WhatsApp auprès de Meta. Réessayez dans une minute.",
   "Meta has limited this WhatsApp account. Check it in WhatsApp Manager, then try again.": "Meta a limité ce compte WhatsApp. Vérifiez-le dans WhatsApp Manager, puis réessayez.",
   "Meta did not confirm the connection. Nothing is connected yet.": "Meta n'a pas confirmé la connexion. Rien n'est encore connecté.",
   "The number could not be registered. Nothing is connected yet.": "Le numéro n'a pas pu être enregistré. Rien n'est encore connecté.",
