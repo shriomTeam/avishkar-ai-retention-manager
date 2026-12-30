@@ -6,6 +6,8 @@ A leaf file: it imports no module, so every module can use it.
 import re
 import unicodedata
 
+HIDDEN = "[…]"  # stands where a patient's detail was taken out of a text staff changed
+
 # Prescription-only medicines. Advertising them to the public is not allowed in France (ANSM), botulinum toxin included.
 MEDICINES = (
     "botox", "vistabel", "dysport", "azzalure", "bocouture", "xeomin", "nuceiva", "jeuveau", "letybo", "alluzience",

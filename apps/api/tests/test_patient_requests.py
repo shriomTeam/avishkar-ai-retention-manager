@@ -1,5 +1,6 @@
 """A patient's own requests (a copy of their data, or its deletion), and no names in the activity log."""
 
+import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
@@ -222,3 +223,15 @@ def test_nurture_forgets_the_patient(db, tenant, client, jane):
     _erase(client(), jane)
     nurture.refresh_journeys(db, tenant)
     assert not db.scalars(select(nurture.NurtureJourney).where(nurture.NurtureJourney.patient_id == jane.id)).all()
+
+
+def test_delete_removes_message_text_shared_with_avishkar(db, tenant, client, jane):
+    a = actions.create_action(db, jane, "recall", channel="sms")
+    db.add(actions.MessageFeedback(tenant_id=tenant.id, action_id=a.id, template_id=uuid.uuid4(), decision="edited",
+                                   reason="tone", subject="How is your back", body="{first_name}, how is your back?"))
+    db.flush()
+    _erase(client(), jane)
+    row = db.scalars(select(actions.MessageFeedback).where(actions.MessageFeedback.action_id == a.id)).one()
+    db.refresh(row)
+    assert (row.body, row.subject) == (None, None)
+    assert (row.decision, row.reason) == ("edited", "tone")  # the counts for the template stay
