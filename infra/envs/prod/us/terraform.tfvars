@@ -21,6 +21,5 @@ mfa_required        = true
 sql_tier      = "db-f1-micro"
 max_instances = 2
 
-# Set at the domain move, after everything is deployed: web_domain = "retention.avishkar.app". The domain mapping
-# itself is moved by hand from retention-dev-web to retention-prod-web (infra/README.md).
-web_domain = ""
+# Terraform maps this domain to retention-prod-web. The CI account must be a verified owner of avishkar.app.
+web_domain = "retention.avishkar.app"

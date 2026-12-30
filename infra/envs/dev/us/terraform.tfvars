@@ -19,10 +19,6 @@ sendgrid_from_email = "noreply@avishkar.app"
 # monitor's Alerts page.
 alert_emails = ["vishnu.arredhula@avishkar.app"]
 
-# retention.avishkar.app is mapped to this cell's web service today. Dev uses its run.app address: when the domain
-# moves to prod, delete this line. Until then it lets sign-in on the domain keep working.
-extra_allowed_origins = ["https://retention.avishkar.app"]
-
 # Two-step sign-in. Needs the Google provider in Identity Platform and the IDENTITY_API_KEY secret (infra/README.md).
 # If sign-in fails for everyone, set this back to false and merge.
 mfa_required = true
