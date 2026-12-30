@@ -166,7 +166,7 @@ export default function HowSendingWorksPage() {
         <Stage n={2} when={t("Within minutes")} title={t("An approved message is chosen and filled in")}>
           <ul className="how-rules">
             <Rule icon="ti-eye-off" title={t("No AI sees your patients")}>
-              {t("Messages come from the message templates your clinic has approved. Our own system picks one and adds the first name and the other details. No patient data is sent to an AI.")}
+              {t("Messages come from templates that Avishkar has read and approved for your clinic. Our own system picks one and adds the first name and the other details. No patient data is sent to an AI.")}
             </Rule>
             <Rule icon="ti-ban" title={t("Nothing is made up")}>
               {t("No prices, discounts or dates. A template that needs a detail we do not have for this patient is not used.")}

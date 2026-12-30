@@ -1,10 +1,10 @@
-"""Automatic checks on every template, before the clinic sees it and again when they approve it."""
+"""Automatic checks on every template, before an admin sees it and again when they approve it."""
 
 import re
 from difflib import SequenceMatcher
 from typing import get_args
 
-from app.core.message_rules import medicine_named, plain
+from app.core.message_rules import HIDDEN, medicine_named, plain
 from app.modules.ai_agent import Slot
 
 SLOTS = (*get_args(Slot), "service_name")  # the last one only in messages written by hand: the AI is not offered it
@@ -41,6 +41,8 @@ def problems(*, subject: str | None, body: str, channel: str, language: str, oth
         return ["The message is empty"]
     if unknown:
         out.append(f"Unknown detail: {', '.join(unknown)}")
+    if HIDDEN in text:
+        out.append(f"Write something in place of {HIDDEN}")
     if "{" in bare or "}" in bare:
         out.append("A curly brace is not closed")
     if "first_name" not in slots_in(body):

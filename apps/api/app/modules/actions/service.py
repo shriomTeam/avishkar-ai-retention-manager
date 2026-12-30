@@ -1,19 +1,22 @@
 import logging
+import re
+import unicodedata
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.events import emit
-from app.core.message_rules import has_unfilled_slot, medicine_named
+from app.core.message_rules import HIDDEN, has_unfilled_slot, medicine_named
 from app.core.tasks import enqueue
 from app.modules import audit
-from app.modules.actions.models import OPEN_STATUSES, Action, Outbox, TodayState
+from app.modules.actions.models import OPEN_STATUSES, Action, MessageFeedback, Outbox, TodayState
 from app.modules.patients import Patient
-from app.modules.tenancy import get_tenant
+from app.modules.tenancy import get_tenant, tenant_setting
 
 log = logging.getLogger(__name__)
 
@@ -118,6 +121,7 @@ TEMPLATE_SOURCES = ("rules", "manual", "nurture")
 TEMPLATE_POOL = "template-pool"  # Action.ai_model of a card that was filled from the template pool
 NO_MESSAGE = "No approved message for this patient yet. Write your own text, or call them."
 MESSAGE_LIMIT = 1000
+EMAIL_LIMIT = 3000  # an email template may hold 1500 characters, before the details and the sign-off
 
 
 def needs_template(action: Action) -> bool:
@@ -132,6 +136,117 @@ def has_draft(action: Action, channel: str) -> bool:
     if not d:
         return False
     return channel not in MESSAGE_CHANNELS or action.source not in TEMPLATE_SOURCES or bool(d.get("template_id"))
+
+
+# Why staff changed a message. "personal" is about this one patient, so the wording itself is never kept.
+EDIT_REASONS = ("tone", "length", "wrong", "personal", "other")
+
+# Small words inside names ("Le Gall", "van der Berg"). Taken out alone, they would spoil the rest of the text.
+NAME_PARTICLES = {"de", "del", "della", "der", "des", "di", "du", "la", "las", "le", "les", "los", "van", "von", "zu"}
+
+
+# Email addresses, and anything that opens a page: with a scheme, "www.", an IP address or a plain domain, or a loose
+# "?guest=...". Each with all that follows it up to the next space. "merci.Nous" goes too: better a gap than a detail.
+_LINK = re.compile(r"\S*@\S+|\w+://\S+|www\.\S+|[?&]\w+=\S*|(?<![\w-])(?:\d{1,3}(?:\.\d{1,3}){3}[:/?#]\S*"
+                   r"|(?:[\w-]+\.)+(?:[^\W\d_]{2,}|xn--)\S*)", re.IGNORECASE)
+_LINK_END = ".,;:!?…)]}>\"'»”’"  # belongs to the sentence, not to the link
+_INVISIBLE = re.compile("[\u00ad\u200b-\u200f\u2060\ufeff]")  # copied along from a web page, and it would split a name
+
+
+def _without_links(text: str, own: dict[str, str]) -> str:
+    """Every link goes out whole, so nothing that hangs on one (?guest=...) is left behind. Only a link that is exactly one
+    of the clinic's own (`own`: link -> its place) is turned back into its place."""
+    def swap(m: re.Match) -> str:
+        found = m.group(0)
+        link = found.rstrip(_LINK_END)
+        return own.get(found) or own.get(link, HIDDEN) + found[len(link):]
+    return _LINK.sub(swap, text)
+
+
+_LETTERS = str.maketrans("øØłŁđĐ", "oOlLdD")  # accents that Unicode does not take apart
+_PAIRS = {"oe": "(?:œ|oe)", "ae": "(?:æ|ae)", "ss": "(?:ß|ss)"}  # one letter or two
+
+
+def _plain(text: str) -> str:
+    """The text without accents, letter for letter: a match here has the same position in the text itself."""
+    text = text.translate(_LETTERS)
+    parts = [unicodedata.normalize("NFD", c) for c in text]
+    return "".join(p[0] if len(p) > 1 and unicodedata.combining(p[1]) else c for p, c in zip(parts, text, strict=True))
+
+
+def takes_feedback(a: Action) -> bool:
+    """Is a change to this card feedback on a template? Not when staff wrote the text from nothing, or answer a patient."""
+    return a.template_id is not None and needs_template(a)
+
+
+def without_details(db: Session, a: Action, patient: Patient, text: str | None) -> str | None:
+    """A text staff changed, with the details we had put in turned back into places, and the patient's name, email
+    addresses, links and long numbers taken out. The name is found with or without accents, whole or in part. A misspelled
+    name, or anything else staff wrote about the patient, is not found: that is why staff choose to share a text."""
+    if not text:
+        return text
+    draft = (a.drafts or {}).get(a.channel) or {}
+    values = {s: v for s, v in ((draft.get("made") or {}).get("details") or {}).items() if v}
+    tenant = get_tenant(db, a.tenant_id)
+    own = {v: f"{{{s}}}" for s in ("booking_link", "review_link")
+           for v in (values.pop(s, None), tenant_setting(tenant, s.replace("link", "url"))) if v}
+    if patient.first_name:
+        values.setdefault("first_name", patient.first_name)
+    if a.channel == "email" and "\n\n" in (draft.get("body") or ""):  # our code adds the sign-off to every email
+        text = text.removesuffix("\n\n" + draft["body"].rsplit("\n\n", 1)[1])
+    names = [patient.last_name or ""]
+    for name in (patient.first_name or "", patient.last_name or ""):
+        names += [w for w in re.split(r"[\W_]+", name) if len(w) > 1 and w.lower() not in NAME_PARTICLES]
+    places: dict[tuple[str, ...], str] = {}
+    for value, place in [(v, f"{{{s}}}") for s, v in values.items()] + [(n, HIDDEN) for n in names]:
+        words = tuple(re.split(r"[\s'’-]+", _plain(unicodedata.normalize("NFC", value)).lower().strip()))
+        if any(words):
+            places.setdefault(words, place)
+    text = _without_links(unicodedata.normalize("NFC", _INVISIBLE.sub("", text)), own)  # first: a link may hold a detail
+    # Longest first, so a full name wins over a part of it. "Marie-Claire" also finds "Marie Claire".
+    for words, place in sorted(places.items(), key=lambda x: -len(" ".join(x[0]))):
+        name = r"[\s'’_-]+".join(re.escape(w.replace("œ", "oe").replace("æ", "ae").replace("ß", "ss")) for w in words)
+        name = re.sub("oe|ae|ss", lambda m: _PAIRS[m.group(0)], name)
+        for m in reversed(list(re.finditer(rf"\{{[a-z_]+\}}|(?<![^\W\d_])({name})(?![^\W\d_])", _plain(text), re.IGNORECASE))):
+            if m.group(1):  # not a place that is there already
+                text = text[:m.start()] + place + text[m.end():]
+    return re.sub(r"\+?\(?\d(?:[\s()./·‑–—-]{0,3}\d){6,}", HIDDEN, text).strip()
+
+
+def record_feedback(db: Session, a: Action, decision: str, template_id: uuid.UUID | None = None, *, reason: str | None = None,
+                    share: bool = False) -> None:
+    """Remember what staff did with a suggested message. One row per card and template: the last decision counts.
+
+    The new wording is kept only when staff chose to `share` it. A card whose send failed is approved again, often with no
+    new answer, so what staff said the first time still counts: "personal" stays personal whatever comes later."""
+    ref = template_id or a.template_id
+    if ref is None or not needs_template(a):
+        return
+    row = {"decision": decision, "reason": reason, "subject": None, "body": None}
+    f = MessageFeedback
+    before = db.execute(select(f.decision, f.reason, f.subject, f.body).where(f.action_id == a.id, f.template_id == ref)).first()
+    if before and before.reason == "personal":  # also when another message was on the card in between
+        row["reason"] = "personal"
+    if decision == "edited":
+        if before and before.decision == "edited" and reason is None:
+            row["reason"] = before.reason
+        if row["reason"] != "personal" and (share or (before and before.body)):
+            patient = db.get(Patient, a.patient_id)
+            new = {"subject": (without_details(db, a, patient, a.draft_subject) or "")[:200] or None, "body": without_details(db, a, patient, a.draft_body)}
+            if share or (new["subject"], new["body"]) == (before.subject, before.body):  # shared before, and still the same text
+                row |= new
+    db.execute(insert(MessageFeedback).values(id=uuid.uuid4(), tenant_id=a.tenant_id, action_id=a.id, template_id=ref, **row)
+               .on_conflict_do_update(index_elements=["action_id", "template_id"], set_={**row, "created_at": func.now()}))
+
+
+def feedback_counts(db: Session, template_ids: list[uuid.UUID]) -> dict[uuid.UUID, dict[str, int]]:
+    """{template: {"used": 8, "edited": 2, "swapped": 1}}"""
+    out: dict[uuid.UUID, dict[str, int]] = {}
+    f = MessageFeedback
+    for ref, decision, n in db.execute(select(f.template_id, f.decision, func.count()).where(f.template_id.in_(template_ids))
+                                       .group_by(f.template_id, f.decision)):
+        out.setdefault(ref, {})[decision] = n
+    return out
 
 
 def how_made(action: Action, channel: str) -> dict | None:
@@ -225,11 +340,12 @@ def _linked_copy(db: Session, a: Action, channel: str, user_email: str, *, appro
     if approved:
         c.status, c.approved_by, c.approved_at = "approved", user_email, datetime.now(timezone.utc)
         db.add(Outbox(tenant_id=c.tenant_id, action_id=c.id, kind="send"))
+        record_feedback(db, c, "used")
     return c
 
 
 def send_card(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email: str,
-              body: str | None = None, subject: str | None = None) -> dict:
+              body: str | None = None, subject: str | None = None, why: str | None = None, share: bool = False) -> dict:
     """Send a card on every message channel ticked on it; a ticked Call becomes a call task for staff."""
     a = _load(db, tenant_id, action_id, lock=True)
     chosen = selected_channels(a)
@@ -238,7 +354,7 @@ def send_card(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_emai
         raise ActionError("Calls are completed with 'Mark as called'")
     if a.channel != messages[0]:
         use_draft(a, messages[0])
-    approve(db, tenant_id, action_id, user_email, body, subject)
+    approve(db, tenant_id, action_id, user_email, body, subject, why, share)
     for extra in messages[1:]:
         _linked_copy(db, a, extra, user_email, approved=True)
     call_task = "call" in chosen
@@ -357,7 +473,7 @@ def get_action_for_tenant(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUI
 
 
 def approve(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email: str,
-            body: str | None = None, subject: str | None = None) -> Action:
+            body: str | None = None, subject: str | None = None, why: str | None = None, share: bool = False) -> Action:
     """Approve, optionally with edits. Writes the outbox row in the same transaction."""
     a = _load(db, tenant_id, action_id, lock=True)
     if a.status != "awaiting_approval":
@@ -366,8 +482,9 @@ def approve(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email:
         raise ActionError("This task is completed with 'mark as done', not sent")
     patient = db.get(Patient, a.patient_id)
     if body is not None and body.strip() != (a.draft_body or "").strip():
-        if not body.strip() or len(body) > MESSAGE_LIMIT:
-            raise ActionError(f"Message must be 1 to {MESSAGE_LIMIT} characters")
+        limit = EMAIL_LIMIT if a.channel == "email" else MESSAGE_LIMIT
+        if not body.strip() or len(body) > limit:
+            raise ActionError(f"Message must be 1 to {limit} characters")
         a.draft_body, a.edited = body.strip(), True
         audit.record(db, tenant_id, "edit", f"{patient.full_name} - message edited before sending",
                      actor_type="user", actor_id=user_email, patient_id=patient.id, action_id=a.id)
@@ -378,6 +495,7 @@ def approve(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email:
     if not a.draft_body:
         raise ActionError("There is no message to send")
     a.status, a.approved_by, a.approved_at = "approved", user_email, datetime.now(timezone.utc)
+    record_feedback(db, a, "edited" if a.edited else "used", reason=why if a.edited else None, share=share)
     a.block_reason = None  # a card that came back after an error is being tried again
     row = db.scalar(select(Outbox).where(Outbox.action_id == a.id, Outbox.kind == "send"))
     if row is None:

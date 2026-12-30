@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.core.db import get_db
-from app.core.security import Principal, current_principal
+from app.core.security import ADMIN_COOKIE_NAME, Principal, create_admin_token, current_principal
 from app.main import create_app
 from app.modules import actions, brand, nurture, outreach, patients, rules, templates
 from app.modules.ai_agent import TemplateDraft, TemplateSpec
@@ -19,6 +19,11 @@ from app.modules.templates.starters import STARTERS
 from app.modules.tenancy import merge_settings
 
 NOW = datetime(2026, 11, 28, 19, 0, tzinfo=timezone.utc)  # 12:00 in Phoenix: not quiet hours
+
+
+def at(db):
+    """The admin address of this clinic's messages."""
+    return f"/api/admin/clinics/{db.info['clinic']}/templates"
 
 
 def ask_ai(db, **kw):
@@ -456,16 +461,16 @@ def test_the_ai_request_is_shown_first_then_sent_once_and_every_draft_comes_back
 
     monkeypatch.setattr(pool.ai_agent, "ai_on", lambda *, patient_data: True)
     monkeypatch.setattr(pool.ai_agent, "draft_templates", fake)
-    root = "/api/templates/criteria"
+    root = at(db) + "/criteria"
     cid = client.post(root, json={"purpose": "reactivation", "category": "skin", "name": "Our private name"}).json()["id"]
     ready = client.post(f"{root}/{cid}/generate", json={"channel": "sms", "count": 2}).json()
     assert ready["status"] == "ready" and seen == []  # shown, not sent yet
     assert client.get(f"{root}/{cid}").json()["jobs"] == []
-    done = client.post(f"/api/templates/jobs/{ready['id']}/run").json()
+    done = client.post(f"{at(db)}/jobs/{ready['id']}/run").json()
     assert seen[0].model_dump(mode="json") == ready["prompt"] and "Our private name" not in str(ready["prompt"])
     assert done["status"] == "done" and [d["body"] for d in done["kept_drafts"]] == [FACIAL] and len(done["dropped"]) == 1
-    assert client.post(f"/api/templates/jobs/{ready['id']}/run").status_code == 409 and len(seen) == 1
-    assert client.post(f"/api/templates/jobs/{uuid.uuid4()}/run").status_code == 404
+    assert client.post(f"{at(db)}/jobs/{ready['id']}/run").status_code == 409 and len(seen) == 1
+    assert client.post(f"{at(db)}/jobs/{uuid.uuid4()}/run").status_code == 404
     page = client.get(f"{root}/{cid}").json()
     assert page["ai_rules"] and page["jobs"][0]["kept_drafts"] == done["kept_drafts"]
 
@@ -491,6 +496,7 @@ def test_a_card_says_how_its_message_was_made(client, db, visited):
         return next(c for c in cards if c["id"] == str(a.id))["previews"][0]["made"]
 
     made = shown()
+    assert made["approved_by"] == "clinic"  # an owner did, before templates moved to admin
     assert made["segment_key"] == "skin" and made["source"] == "clinic" and made["details"]["first_name"] == p.first_name
     a.draft_body, a.edited = "Hello, our own words.", True
     db.flush()
@@ -591,14 +597,14 @@ def test_the_choices_are_the_clinics_own_services_and_staff(client, db, tenant, 
     _visit(db, tenant, p, 220, "Option masque", category="Soins Coréens")  # an add-on
     _visit(db, tenant, p, 230, "Ozempic", category="Minceur")  # never the subject of outreach
     patients.upsert_service(db, tenant.id, "test", "s9", name="Peeling doux", category="Peelings")  # on the price list, nobody had it yet
-    page = client.get("/api/templates").json()
+    page = client.get(at(db)).json()
     assert sorted(s["name"].lower() for s in page["services"]) == ["peeling doux", "soin glass skin"]
     assert {g["name"] for g in page["groups"]} == {"Soins Coréens", "Peelings"} and {s["name"] for s in page["staff"]} == {"Shauna", "AMINA"}
     assert {x["code"] for x in page["treatments"]} == {"peel", "facial"} or {x["code"] for x in page["treatments"]} == {"peel"}
     assert page["genders_known"] is False
     p.gender = "f"
     db.flush()
-    assert client.get("/api/templates").json()["genders_known"] is True
+    assert client.get(at(db)).json()["genders_known"] is True
 
 
 @pytest.mark.parametrize("choice, change", [
@@ -652,7 +658,7 @@ def test_a_sensitive_or_unknown_service_name_is_never_put_in_a_message(db, tenan
 
 def test_criteria_need_something_from_the_clinics_own_records(client, db, tenant, make_patient):
     _visit(db, tenant, make_patient(), 200, "Glow facial", category="Face care")
-    root, base = "/api/templates/criteria", {"purpose": "reactivation"}
+    root, base = at(db) + "/criteria", {"purpose": "reactivation"}
     ok = {**base, "service": segments.own_id("Glow facial"), "staff": segments.own_id("Shauna"), "spend": 50, "when": "weekday"}
     assert client.post(f"{root}/preview", json=ok).json()["patients"] == 1
     cid = client.post(root, json=ok).json()["id"]
@@ -677,7 +683,9 @@ def client(db, tenant):
     app = create_app()
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[current_principal] = lambda: principal
-    return TestClient(app)
+    c = TestClient(app)
+    c.cookies.set(ADMIN_COOKIE_NAME, create_admin_token(db, "admin@example.com"))
+    return c
 
 
 @pytest.fixture
@@ -687,16 +695,17 @@ def queued(monkeypatch):
     return out
 
 
-def test_staff_may_look_but_only_an_owner_changes_messages(client, db):
+def test_only_a_platform_admin_reaches_the_messages(client, db):
     t = pool.list_criteria(db, db.info["clinic"])[0]
-    seen = client.app.dependency_overrides[current_principal]()
-    client.app.dependency_overrides[current_principal] = lambda: Principal(seen.user_id, seen.tenant_id, "staff", "staff@example.com")
-    assert client.get("/api/templates").status_code == 200 and client.get(f"/api/templates/criteria/{t.id}").status_code == 200
     any_id = uuid.uuid4()
-    for path in ("/starters", "/criteria", "/criteria/preview", f"/criteria/{t.id}/rename", f"/criteria/{t.id}/archive", f"/criteria/{t.id}/messages",
-                 f"/criteria/{t.id}/generate", f"/jobs/{any_id}/run", f"/{any_id}/approve", f"/{any_id}/reject", f"/{any_id}/edit", f"/{any_id}/retire"):
-        assert client.post(f"/api/templates{path}").status_code == 403, path
-    assert client.get("/api/admin/templates").status_code == 404  # nothing is left in the admin panel
+    gets = ("", f"/criteria/{t.id}")
+    posts = ("/starters", "/criteria", "/criteria/preview", f"/criteria/{t.id}/rename", f"/criteria/{t.id}/archive", f"/criteria/{t.id}/messages",
+             f"/criteria/{t.id}/generate", f"/jobs/{any_id}/run", f"/{any_id}/approve", f"/{any_id}/reject", f"/{any_id}/edit", f"/{any_id}/retire")
+    assert all(client.get(at(db) + path).status_code == 200 for path in gets)
+    assert client.get(f"/api/admin/clinics/{any_id}/templates").status_code == 404  # no such clinic
+    client.cookies.clear()  # the clinic's owner is still signed in to the clinic app
+    assert client.get("/api/today").status_code == 200 and client.get("/api/templates").status_code == 404
+    assert {client.get(at(db) + path).status_code for path in gets} == {401} == {client.post(at(db) + path).status_code for path in posts}
 
 
 def test_a_clinic_never_sees_or_changes_the_messages_of_another(client, db, tenant, visited, monkeypatch):
@@ -708,17 +717,17 @@ def test_a_clinic_never_sees_or_changes_the_messages_of_another(client, db, tena
     t = pool.create(db, other.id, purpose="reactivation", channel="sms", language="en", level=4, key="skin", subject=None, body=FACIAL, by="o@x.com")
     monkeypatch.setattr(pool.ai_agent, "ai_on", lambda *, patient_data: True)
     job = pool.prepare_job(db, other.id, purpose="reactivation", channel="sms", language="en", level=4, key="skin", by="o@x.com", count=1)
-    first = client.get("/api/templates")
+    first = client.get(at(db))
     assert "Theirs" not in first.text and str(t.id) not in first.text and str(theirs.id) not in first.text
     text = {"channel": "sms", "body": FACIAL}
-    assert client.get(f"/api/templates/criteria/{theirs.id}").status_code == 404
+    assert client.get(f"{at(db)}/criteria/{theirs.id}").status_code == 404
     for path, body in ((f"/criteria/{theirs.id}/rename", {"name": "x"}), (f"/criteria/{theirs.id}/archive", None), (f"/criteria/{theirs.id}/messages", text),
                        (f"/criteria/{theirs.id}/generate", {"channel": "sms"}), (f"/jobs/{job.id}/run", None), (f"/{t.id}/approve", None),
                        (f"/{t.id}/reject", {"reason": "x"}), (f"/{t.id}/edit", {"body": FACIAL + " Yes?"}), (f"/{t.id}/retire", None)):
-        assert client.post(f"/api/templates{path}", json=body).status_code == 404, path
+        assert client.post(f"{at(db)}{path}", json=body).status_code == 404, path
     assert t.status == "in_review" and theirs.name == "Theirs" and theirs.archived_at is None and job.status == "ready"
     # The same criteria and the same words are free for this clinic, and an approval next door leaves its cards alone.
-    assert client.post("/api/templates/criteria/preview", json=choices).json()["exists"] is None
+    assert client.post(at(db) + "/criteria/preview", json=choices).json()["exists"] is None
     a = card(db, visited((200, "Facial")))
     before = a.template_id
     assert pool.approve(db, other.id, t.id, "o@x.com") == [] and a.status == "awaiting_approval" and a.template_id == before
@@ -731,8 +740,8 @@ def test_a_new_clinic_starts_with_the_starters_in_its_own_language(client, db, t
     merge_settings(db, tenant, {"language": "fr"})
     db.flush()
     n = sum(s["language"] == "fr" for s in STARTERS)
-    assert client.post("/api/templates/starters").json() == {"added": n} and client.post("/api/templates/starters").json() == {"added": 0}
-    page = client.get("/api/templates").json()
+    assert client.post(at(db) + "/starters").json() == {"added": n} and client.post(at(db) + "/starters").json() == {"added": 0}
+    page = client.get(at(db)).json()
     assert page["language"] == "fr" and len(page["in_review"]) == n and {m["language"] for m in page["in_review"]} == {"fr"}
 
 
@@ -749,7 +758,7 @@ def test_the_ai_is_asked_a_limited_number_of_times_a_day(db, monkeypatch):
 def test_review_flow_over_the_api(client, db, visited, queued):
     only(db)
     a = card(db, visited((200, "Facial")))
-    root, choices = "/api/templates/criteria", {"purpose": "reactivation", "category": "skin"}
+    root, choices = at(db) + "/criteria", {"purpose": "reactivation", "category": "skin"}
     seen = client.post(f"{root}/preview", json=choices).json()
     assert seen["patients"] == 1 and seen["exists"] is None
     cid = client.post(root, json={**choices, "name": "Skin"}).json()["id"]
@@ -760,22 +769,237 @@ def test_review_flow_over_the_api(client, db, visited, queued):
     assert client.post(f"{root}/{cid}/generate", json=base).json()["detail"].startswith("The AI is off")
     t = client.post(f"{root}/{cid}/messages", json={**base, "body": FACIAL}).json()
     assert t["status"] == "in_review" and t["required_slots"] == ["first_name", "clinic_name", "treatment_name"]
-    first = client.get("/api/templates").json()
+    first = client.get(at(db)).json()
     assert [(x["id"], x["criteria_id"]) for x in first["in_review"]] == [(t["id"], cid)]
     mine = next(c for c in first["criteria"] if c["id"] == cid)
     assert mine["messages"] == [{**base, "approved": 0, "in_review": 1}] and first["waiting_cards"] == 1
     assert not {"other", "weight_loss"} & {x["code"] for x in first["treatments"]}
-    r = client.post(f"/api/templates/{t['id']}/approve").json()
+    r = client.post(f"{at(db)}/{t['id']}/approve").json()
     assert r["cards_written_again"] == 1
     payload, name = queued[-1]
     assert payload == {"action_id": str(a.id)} and name != f"ai-{a.id}"  # Cloud Tasks refuses a name it has seen
-    assert client.post(f"/api/templates/{t['id']}/approve").status_code == 409
-    assert client.post(f"/api/templates/{uuid.uuid4()}/approve").status_code == 404
+    assert client.post(f"{at(db)}/{t['id']}/approve").status_code == 409
+    assert client.post(f"{at(db)}/{uuid.uuid4()}/approve").status_code == 404
     one = client.get(f"{root}/{cid}").json()
     assert [m["status"] for m in one["messages"]] == ["approved"] and one["ai_on"] is False and one["fallback"] is False
     assert client.post(f"{root}/{cid}/rename", json={"name": "Skin care"}).json() == {"name": "Skin care"}
     assert client.post(f"{root}/{cid}/archive").json() == {"ok": True, "cards_written_again": 0}  # the card is being written already
     assert client.get(f"{root}/{cid}").status_code == 404
+
+
+# ---------- feedback from the clinic's people ----------
+
+def test_what_staff_do_with_a_message_reaches_the_admin_without_the_patients_details(client, db, tenant, visited, queued):
+    t = add(db, 4, "skin", "Hi {first_name}, your skin may enjoy another {treatment_name} at {clinic_name}. {injector_name} is happy to see you.")
+    only(db, t)
+    cards = [card(db, visited((200, "Facial"), first_name=n, last_name="Zimmerdale")) for n in ("Zephyrine", "Ottoline", "Isolde")]
+    assert client.post(f"/api/actions/{cards[0].id}/approve").status_code == 200
+    text = f"Hello OTTOLINE Zimmerdale! Dr Moreau at {tenant.name} has a facial for you. Call +1 (602) 555-0142 or a.b@c.com, 2 slots left."
+    assert client.post(f"/api/actions/{cards[1].id}/approve", json={"body": text, "why": "tone", "share": True}).status_code == 200
+    assert client.post(f"/api/actions/{cards[2].id}/approve", json={"body": "Hi Isolde, how is your knee?", "why": "personal", "share": True}).status_code == 200
+    page = client.get(at(db)).json()
+    personal, changed = page["changes"]
+    assert changed["reason"] == "tone" and changed["template"]["id"] == str(t.id) and changed["criteria_id"]
+    assert changed["body"] == ("Hello {first_name} […]! {injector_name} at {clinic_name} has a {treatment_name} for you. Call […] or […], 2 slots left.")
+    assert personal["reason"] == "personal" and personal["body"] is None  # about one patient: the wording is not kept
+    assert "knee" not in str(page) and "Ottoline" not in str(page) and "Zimmerdale" not in str(page)
+    one = client.get(f"{at(db)}/criteria/{changed['criteria_id']}").json()
+    assert next(m for m in one["messages"] if m["id"] == str(t.id))["feedback"] == {"used": 1, "edited": 2} and len(one["changes"]) == 2
+    assert client.post(f"/api/actions/{cards[0].id}/approve", json={"why": "because"}).status_code == 422
+    # The admin makes a good change the next version. It waits for approval like any other.
+    new = client.post(f"{at(db)}/{t.id}/edit", json={"body": "Hello {first_name}! {injector_name} at {clinic_name} has a {treatment_name} for you."}).json()
+    assert new["status"] == "in_review" and new["version"] == 2 and t.status == "approved"
+    assert client.post(f"{at(db)}/{t.id}/edit", json={"body": changed["body"]}).status_code == 409  # a hidden detail is not wording
+
+
+def feedback(db, a):
+    f = actions.MessageFeedback
+    return tuple(db.execute(select(f.decision, f.reason, f.body).where(f.action_id == a.id)).one())
+
+
+def test_a_changed_text_is_kept_only_when_staff_share_it(client, db, visited, queued):
+    only(db, add(db, 4, "skin", FACIAL))
+    a = card(db, visited((200, "Facial"), first_name="Anna", last_name="Bell"))
+    text = "Hi Anna, born 3 May 1988. How is the pregnancy, and is Tom well?"
+    assert client.post(f"/api/actions/{a.id}/approve", json={"body": text, "why": "tone"}).status_code == 200
+    assert feedback(db, a) == ("edited", "tone", None)
+    page = client.get(at(db)).json()
+    assert page["changes"][0]["reason"] == "tone" and page["changes"][0]["body"] is None and "pregnancy" not in str(page)
+
+
+@pytest.mark.parametrize("again", [{}, {"why": "tone", "share": True}, {"body": "Hi Zephyrine, and how is your knee now?", "share": True}])
+def test_a_personal_text_stays_out_when_the_card_is_approved_again(client, db, visited, queued, again):
+    only(db, add(db, 4, "skin", FACIAL))
+    a = card(db, visited((200, "Facial"), first_name="Zephyrine"))
+    client.post(f"/api/actions/{a.id}/approve", json={"body": "Hi Zephyrine, how is your knee after surgery?", "why": "personal"})
+    actions.mark_failed(db, a, "provider error")
+    assert a.status == "awaiting_approval" and a.edited  # back on Today with the text staff wrote
+    assert client.post(f"/api/actions/{a.id}/approve", json=again).status_code == 200
+    assert feedback(db, a) == ("edited", "personal", None)
+    assert "knee" not in str(client.get(at(db)).json())
+
+
+def test_a_personal_text_stays_out_after_another_message_was_on_the_card(client, db, visited, queued):
+    only(db, add(db, 4, "skin", FACIAL),
+         add(db, 4, "skin", "Hi {first_name}, we would love to see you again at {clinic_name}. When could you come by?"))
+    a = card(db, visited((200, "Facial"), first_name="Zephyrine"))
+    first = a.template_id
+    client.post(f"/api/actions/{a.id}/approve", json={"body": "Hi Zephyrine, how is your knee after surgery?", "why": "personal"})
+    actions.mark_failed(db, a, "provider error")
+    client.post(f"/api/actions/{a.id}/rewrite")
+    client.post(f"/api/actions/{a.id}/rewrite")
+    assert a.template_id == first
+    client.post(f"/api/actions/{a.id}/approve", json={"body": "Hi Zephyrine, is the knee better?", "why": "tone", "share": True})
+    f = actions.MessageFeedback
+    assert db.execute(select(f.reason, f.body).where(f.action_id == a.id, f.template_id == first)).one() == ("personal", None)
+
+
+def test_a_long_email_can_be_edited_and_a_long_text_cannot(client, db, visited, queued):
+    only(db, add(db, 4, "skin", FACIAL), add(db, 4, "skin", FACIAL, channel="email", subject="A visit?"))
+    p = visited((200, "Facial"), email="z@example.com", email_opt_in=True)
+    mail = card(db, p, channel="email")
+    assert client.post(f"/api/actions/{mail.id}/approve", json={"body": "word " * 400}).status_code == 200
+    text = card(db, visited((200, "Facial")))
+    assert client.post(f"/api/actions/{text.id}/approve", json={"body": "word " * 400}).status_code == 409
+
+
+def test_a_shared_text_stays_shared_until_it_changes(client, db, visited, queued):
+    only(db, add(db, 4, "skin", FACIAL))
+    a = card(db, visited((200, "Facial"), first_name="Zephyrine"))
+    client.post(f"/api/actions/{a.id}/approve", json={"body": "Hi Zephyrine, shall we plan a visit?", "why": "length", "share": True})
+    actions.mark_failed(db, a, "provider error")
+    client.post(f"/api/actions/{a.id}/approve", json={})
+    assert feedback(db, a) == ("edited", "length", "Hi {first_name}, shall we plan a visit?")
+    actions.mark_failed(db, a, "provider error")
+    client.post(f"/api/actions/{a.id}/approve", json={"body": "Hi Zephyrine, how is your knee?"})  # a new text, and nobody shared it
+    assert feedback(db, a) == ("edited", "length", None)
+
+
+@pytest.mark.parametrize(("first", "last", "typed", "left"), [
+    ("Marie-Claire", "Dupont Martin", "Bonjour Marie, Mme Dupont, à bientôt", "Bonjour […], Mme […], à bientôt"),
+    ("Marie-Claire", "Dupont Martin", "Bonjour Marie Claire Dupont Martin !", "Bonjour {first_name} […] !"),
+    ("Zoé", "Lefèvre", "Chère Zoe Lefevre, à très bientôt", "Chère {first_name} […], à très bientôt"),
+    ("Zoe", "Lefevre", "Chère ZOÉ LEFÈVRE, à très bientôt", "Chère {first_name} […], à très bientôt"),
+    ("Yann", "Le Gall", "Yann, le soin est prêt. Mme Gall", "{first_name}, le soin est prêt. Mme […]"),
+    ("Ann", "O’Brien", "Ann O'Brien, annual visit?", "{first_name} […], annual visit?"),
+    ("Zoé", "Roy", "Zoe\u0301 Roy, royal day?", "{first_name} […], royal day?"),
+    ("Lœtitia", "Søren", "Loetitia Soren, LŒTITIA, loetitia_soren", "{first_name} […], {first_name}, {first_name}_[…]"),
+    ("Loetitia", "Strauß", "Lœtitia Strauss, à bientôt", "{first_name} […], à bientôt"),
+    ("Łukasz", "Name", "Lukasz, what a name", "{first_name}, what a […]"),
+])
+def test_names_are_taken_out_with_or_without_accents_and_in_part(client, db, visited, queued, first, last, typed, left):
+    only(db, add(db, 4, "skin", FACIAL))
+    a = card(db, visited((200, "Facial"), first_name=first, last_name=last))
+    assert client.post(f"/api/actions/{a.id}/approve", json={"body": typed, "share": True}).status_code == 200
+    assert feedback(db, a) == ("edited", None, left)
+
+
+BOOK = "https://clinic.example/book"
+
+
+@pytest.mark.parametrize(("typed", "left"), [
+    (f"Book: {BOOK}?guest=ab-77&dob=1988-05-03", "Book: […]"),
+    ("Book: www.clinic.example/p/ab77", "Book: […]"),
+    ("Book: clinic.example/p/ab77", "Book: […]"),
+    (f"Book: {BOOK}/ab77, or {BOOK}#ab77", "Book: […], or […]"),
+    ("Book: WWW.CLINIC.EXAMPLE or clinic.Example?guest=ab", "Book: […] or […]"),
+    ("Book...clinic.example:8080/p/ab77", "Book...[…]"),
+    (f"Book: {BOOK} ?guest=ab-77", "Book: {booking_link} […]"),
+    (f"Book here ({BOOK}). Thanks!", "Book here ({booking_link}). Thanks!"),
+    ("We are open 10.30 to 5 p.m., rated 4.9/5... See you", "We are open 10.30 to 5 p.m., rated 4.9/5... See you"),
+    ("Hi Ze\u200bphyrine, call 06/12/34/56/78", "Hi {first_name}, call […]"),
+])
+def test_only_the_clinics_own_links_stay_in_a_shared_text(client, db, tenant, visited, queued, typed, left):
+    tenant.settings = {**(tenant.settings or {}), "booking_url": BOOK}
+    only(db, add(db, 4, "skin", FACIAL + " {booking_link}"))
+    a = card(db, visited((200, "Facial"), first_name="Zephyrine"))
+    assert BOOK in a.draft_body
+    assert client.post(f"/api/actions/{a.id}/approve", json={"body": typed, "share": True}).status_code == 200
+    assert feedback(db, a) == ("edited", None, left)
+
+
+def test_a_long_subject_does_not_stop_the_message(client, db, visited, queued):
+    only(db, add(db, 4, "skin", FACIAL, channel="email", subject="A visit, {first_name}?"))
+    a = card(db, visited((200, "Facial"), first_name="Al", email="al@example.com", email_opt_in=True), channel="email")
+    assert client.post(f"/api/actions/{a.id}/approve", json={"subject": "Al " + "x" * 197, "share": True}).status_code == 200
+    row = db.scalars(select(actions.MessageFeedback).where(actions.MessageFeedback.action_id == a.id)).one()
+    assert row.subject.startswith("{first_name} xxx") and len(row.subject) == 200
+
+
+def test_a_card_and_the_admin_page_say_who_approved_the_wording(client, db, visited, queued):
+    only(db)
+    t = add(db, 4, "skin", FACIAL, approve=False)
+    assert client.post(f"{at(db)}/{t.id}/approve").status_code == 200
+    old = add(db, 4, "skin", "Hi {first_name}, we would love to see you again at {clinic_name}. When could you come by?")  # by an owner
+    cid = next(c["id"] for c in client.get(at(db)).json()["criteria"] if c["segment_key"] == "skin")
+    shown = {m["id"]: (m["approved_by"], m["reviewed_by"]) for m in client.get(f"{at(db)}/criteria/{cid}").json()["messages"]}
+    assert shown[str(old.id)] == ("clinic", "a@x.com") and shown[str(t.id)][0] == "avishkar" and "platform admin" not in shown[str(t.id)][1]
+    old.status = "retired"
+    a = card(db, visited((200, "Facial")))
+    assert a.template_id == t.id and a.drafts["sms"]["made"]["approved_by"] == "avishkar"
+
+
+def test_wording_from_the_clinic_becomes_a_template_that_follows_its_greeting_and_says_who_wrote_it(client, db, tenant, visited, queued):
+    t = add(db, 4, "skin", FACIAL)
+    t.source, t.job_id = "ai", uuid.uuid4()
+    only(db, t)
+    brand.save_voice(db, db.info["clinic"], brand.BrandVoice(greeting="Hello"), "o@x.com")
+    a = card(db, visited((200, "Facial"), first_name="Zephyrine"))
+    assert a.draft_body.startswith("Hello Zephyrine,") and a.drafts["sms"]["made"]["source"] == "ai"
+    client.post(f"/api/actions/{a.id}/approve", json={"body": f"Hello Zephyrine, your skin may enjoy a visit to {tenant.name}. Shall we plan it?", "share": True})
+    shared = feedback(db, a)[2]
+    new = client.post(f"{at(db)}/{t.id}/edit", json={"body": shared}).json()
+    assert new["body"] == "Hi {first_name}, your skin may enjoy a visit to {clinic_name}. Shall we plan it?"
+    client.post(f"{at(db)}/{new['id']}/approve")
+    b = card(db, visited((200, "Facial"), first_name="Ottoline"))
+    assert b.draft_body.startswith("Hello Ottoline,") and b.drafts["sms"]["made"]["source"] == "ai_changed"
+
+
+def test_a_text_staff_wrote_from_nothing_asks_for_no_feedback(client, db, visited, queued):
+    only(db)
+    a = card(db, visited((200, "Facial")))
+    client.post(f"/api/actions/{a.id}/approve", json={"body": "Hi, shall we plan a visit?"})
+    actions.mark_failed(db, a, "provider error")
+    shown = next(c for c in client.get("/api/today").json()["cards"] if c["id"] == str(a.id))
+    assert shown["ready"] and not shown["takes_feedback"]
+
+
+def test_a_swapped_message_counts_as_feedback_and_the_last_decision_wins(client, db, visited, queued):
+    x = add(db, 4, "skin", FACIAL)
+    y = add(db, 4, "skin", "Hi {first_name}, we would love to see you again at {clinic_name}. When could you come by?")
+    only(db, x, y)
+    a = card(db, visited((200, "Facial")))
+    first = a.template_id
+    assert client.post(f"/api/actions/{a.id}/rewrite").json()["rewrite"] == "ok"
+    second = a.template_id
+    assert actions.feedback_counts(db, [x.id, y.id]) == {first: {"swapped": 1}}
+    client.post(f"/api/actions/{a.id}/rewrite")
+    assert a.template_id == first and client.post(f"/api/actions/{a.id}/approve").status_code == 200
+    assert actions.feedback_counts(db, [x.id, y.id]) == {first: {"used": 1}, second: {"swapped": 1}}
+
+
+def test_an_email_change_is_kept_without_the_sign_off(client, db, visited, queued):
+    t = add(db, 4, "skin", FACIAL, channel="email", subject="A visit, {first_name}?")
+    only(db, t)
+    a = card(db, visited((200, "Facial"), first_name="Zephyrine", email="z@example.com", email_opt_in=True), channel="email")
+    sign_off = a.draft_body.rsplit("\n\n", 1)[1]
+    client.post(f"/api/actions/{a.id}/approve", json={"subject": "Zephyrine, a word", "body": f"Dear Zephyrine, come back soon.\n\n{sign_off}", "share": True})
+    row = db.scalars(select(actions.MessageFeedback).where(actions.MessageFeedback.action_id == a.id)).one()
+    assert (row.decision, row.reason, row.subject, row.body) == ("edited", None, "{first_name}, a word", "Dear {first_name}, come back soon.")
+
+
+def test_a_message_staff_wrote_alone_is_not_feedback_on_a_template(client, db, visited, queued):
+    only(db)
+    a = card(db, visited((200, "Facial")))
+    assert client.post(f"/api/actions/{a.id}/approve", json={"body": "Hi, shall we plan a visit?"}).status_code == 200
+    assert db.scalars(select(actions.MessageFeedback).where(actions.MessageFeedback.action_id == a.id)).all() == []
+
+
+def test_the_list_of_clinics_shows_the_state_of_their_messages(client, db, tenant):
+    only(db)
+    add(db, 4, "skin", FACIAL, approve=False)
+    row = next(c for c in client.get("/api/admin/clinics").json() if c["id"] == str(tenant.id))
+    assert row["messages"] == {"in_use": 0, "in_review": 1, "waiting_cards": 0}
 
 
 def test_a_card_tells_staff_what_to_do_and_hides_the_template(client, db, visited, queued):
