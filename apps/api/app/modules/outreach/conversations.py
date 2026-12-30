@@ -5,6 +5,7 @@ action endpoints (/actions/{id}/approve and /actions/{id}/skip).
 """
 
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
@@ -20,9 +21,11 @@ from app.modules.actions import Action
 from app.modules.outreach.models import Message
 from app.modules.outreach.service import (
     AUTO_REPLY_BY,
+    PHONE_APP,
     SMS_FOOTERS,
     StaffTextError,
     auto_reply_enabled,
+    reply_channel,
     resolve_conversation,
     send_staff_text,
     waiting_inbound,
@@ -57,12 +60,16 @@ def _state(last: Message, pending: Action | None, auto_by: bool) -> tuple[str, s
         return "human", "Needs a person"
     if last.direction == "in":
         return "patient", "Patient wrote"
+    if last.status == "unconfirmed":
+        return "sent", "Not confirmed"
     return ("auto", "AI replied") if auto_by else ("sent", "Sent")
 
 
 def _sender(m: Message, action: Action | None) -> str:
     if m.direction == "in":
         return "Patient"
+    if m.provider == PHONE_APP:
+        return "Sent from the clinic's phone"
     if action is None:
         return "Automatic reply"  # for example the HELP answer
     who = action.approved_by or ""
@@ -113,7 +120,8 @@ def get_conversation(patient_id: uuid.UUID, p: Principal = Depends(require(perm.
     tenant = get_tenant(db, p.tenant_id)
     return {
         "patient": {"id": str(pat.id), "name": pat.full_name, "phone": pat.phone, "email": pat.email, "sms_opt_in": pat.sms_opt_in,
-                    "sms_opted_out": pat.sms_opted_out_at is not None},
+                    "sms_opted_out": pat.sms_opted_out_at is not None, "whatsapp_opted_out": pat.whatsapp_opted_out_at is not None},
+        "reply_channel": reply_channel(db, tenant, patient_id),  # what a typed answer goes out as
         "auto_reply": auto_reply_enabled(tenant), "auto_reply_available": ai_agent.patient_data_allowed(),
         "waiting": len(waiting_inbound(db, p.tenant_id, patient_id)),  # patient texts nobody has answered yet
         "messages": [{"id": str(m.id), "direction": m.direction, "channel": m.channel, "subject": m.subject, "text": _text(m),
@@ -137,6 +145,7 @@ def resolve(patient_id: uuid.UUID, p: Principal = Depends(require(perm.MESSAGES_
 
 class SendBody(BaseModel):
     text: str
+    channel: Literal["sms", "whatsapp"] | None = None  # what the page showed; None = decide now
     confirm_medicine: bool = False
 
 
@@ -146,7 +155,7 @@ def send(patient_id: uuid.UUID, body: SendBody, p: Principal = Depends(require(p
     if patients.get_patients(db, p.tenant_id, [patient_id]).get(patient_id) is None:
         raise HTTPException(404, "Patient not found")
     try:
-        msg = send_staff_text(db, p.tenant_id, patient_id, body.text, p.email, body.confirm_medicine)
+        msg = send_staff_text(db, p.tenant_id, patient_id, body.text, p.email, body.channel, body.confirm_medicine)
     except StaffTextError as exc:
         raise HTTPException(409, str(exc)) from None
     except MedicineNamed as exc:

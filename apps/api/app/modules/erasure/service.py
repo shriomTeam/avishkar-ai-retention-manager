@@ -32,7 +32,7 @@ def export(db: Session, patient: patients.Patient) -> dict:
     return {
         "profile": {n: getattr(patient, n) for n in (
             "first_name", "last_name", "email", "phone", "gender", "source", "external_id", "sms_opt_in",
-            "email_opt_in", "sms_opted_out_at", "email_opted_out_at", "visit_count", "last_visit_at", "next_appt_at",
+            "email_opt_in", "whatsapp_opt_in", "sms_opted_out_at", "email_opted_out_at", "whatsapp_opted_out_at", "visit_count", "last_visit_at", "next_appt_at",
             "ltv", "main_treatment", "primary_provider", "segment", "risk_level", "signals", "created_at")},
         "appointments": _rows(db, patients.Appointment, patient, "service_name", "provider_name", "start_at",
                               "booked_at", "status", "price", "booking_channel"),

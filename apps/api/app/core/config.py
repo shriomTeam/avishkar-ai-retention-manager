@@ -64,6 +64,10 @@ class Settings(BaseSettings):
     # Outreach providers
     sms_provider: Literal["mock", "twilio"] = "mock"
     email_provider: Literal["mock", "sendgrid"] = "mock"
+    # WhatsApp for clinics that a platform admin has not set up in /admin/whatsapp. "twilio" uses the same Twilio account,
+    # from a WhatsApp sender registered there. Meta's own API is set up per clinic in the admin panel, with its keys.
+    whatsapp_provider: Literal["mock", "twilio"] = "mock"
+    meta_graph_url: str = "https://graph.facebook.com"
     twilio_account_sid: str = ""
     twilio_auth_token: str = ""
     # Optional. A Messaging Service that holds the registered US A2P 10DLC campaign. New numbers join it.
@@ -89,7 +93,8 @@ class Settings(BaseSettings):
     meta_app_secret: str = ""
     meta_es_config_id: str = ""
     meta_webhook_verify_token: str = ""
-    meta_graph_version: str = "v25.0"
+    # For every call to Meta. A version lasts about two years: https://developers.facebook.com/docs/graph-api/changelog
+    meta_graph_version: str = "v27.0"
 
     # PMS
     zenoti_base_url: str = "https://api.zenoti.com"

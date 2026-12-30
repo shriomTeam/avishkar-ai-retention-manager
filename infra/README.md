@@ -41,7 +41,7 @@ What the EU cells do **not** keep in the EU:
 
 1. EU only, once: `infra/bootstrap/github-cicd.sh OWNER/NAME europe-west9`. It makes the EU state bucket and grants the load balancer roles.
 2. In GitHub, make the Environment (`dev-eu`, `prod` or `prod-eu`) with the variables `PROJECT_ID`, `REGION` and the same secrets as `dev`. Add required reviewers to the prod ones.
-3. Apply: run "Terraform apply" with `cells` = `[{"env":"dev-eu","dir":"dev/eu"}]`.
+3. Apply a dev cell: run "Terraform apply" with `cells` = `[{"env":"dev-eu","dir":"dev/eu"}]`. A prod cell: run "Terraform prod" (from `main`), choose the cell and `plan`, read the run summary, then run it again with `apply`. It stops if the plan deletes or replaces anything.
 4. Deploy: run "Deploy" with `cells` = `[{"env":"dev-eu","prefix":"retention-dev-eu"}]`.
 5. Add the cell's `web_url` and `monitor_url` to the OAuth client's authorized JavaScript origins.
 6. Create the first clinic on `/admin`.
@@ -99,6 +99,7 @@ The GCP project `avishkar-market-intelligence` already runs the prod app. This s
    ```
 8. Google sign-in: create an OAuth client (Web). Add the web URL (`terraform output web_url`) as an authorized JavaScript origin. Put the client id in `terraform.tfvars` as `google_client_id`. Merge the change.
 9. Twilio and SendGrid (when ready): add the GitHub secrets above. Then set `sms_provider = "twilio"` and `email_provider = "sendgrid"` in `terraform.tfvars`. Set the clinic's Twilio number in the app (Connections page). Replies and webhooks are not part of this version.
+   WhatsApp through Meta needs nothing here: its keys are entered in `/admin/whatsapp`. WhatsApp through Twilio uses the same Twilio secrets: set `whatsapp_provider = "twilio"` only after the clinic's number is a WhatsApp sender in Twilio **and** its incoming-message URL is the `twilio_inbound_webhook` output. Without that URL a patient's STOP on WhatsApp does not reach the app.
 
 ## Daily work
 

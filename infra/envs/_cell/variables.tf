@@ -20,6 +20,11 @@ variable "sms_provider" {
   default = "mock"
 }
 
+variable "whatsapp_provider" {
+  type    = string
+  default = "mock"
+}
+
 variable "email_provider" {
   type    = string
   default = "mock"
@@ -79,7 +84,7 @@ variable "meta_es_config_id" {
 
 variable "meta_graph_version" {
   type    = string
-  default = "v25.0"
+  default = "v27.0"
 }
 
 variable "meta_app_secret" {

@@ -22,7 +22,7 @@ PUBLIC = {
 }
 ANY_USER = {  # any signed-in person of the clinic: no patient data
     ("POST", "/api/auth/activity"), ("GET", "/api/me"), ("GET", "/api/team"), ("GET", "/api/settings"), ("GET", "/api/brand-voice"),
-    ("GET", "/api/connections"), ("GET", "/api/sending-rules"), ("GET", "/api/sms"),
+    ("GET", "/api/connections"), ("GET", "/api/sending-rules"), ("GET", "/api/sms"), ("GET", "/api/whatsapp"),
     ("GET", "/api/email"), ("POST", "/api/translate"),
     ("GET", "/api/whatsapp/connect"), ("GET", "/api/whatsapp/connect/config"),  # the status holds no secret
 }

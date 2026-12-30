@@ -23,6 +23,7 @@ module "stack" {
   platform_admin_emails = var.platform_admin_emails
   extra_allowed_origins = var.extra_allowed_origins
   sms_provider          = var.sms_provider
+  whatsapp_provider     = var.whatsapp_provider
   email_provider        = var.email_provider
   sendgrid_from_email   = var.sendgrid_from_email
 

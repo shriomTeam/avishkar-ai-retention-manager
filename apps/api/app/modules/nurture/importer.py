@@ -45,6 +45,7 @@ FIELDS: list[dict] = [
     {"key": "booking_channel", "label": "Booking channel", "group": "visit"},
     {"key": "sms_opt_in", "label": "SMS consent", "group": "consent"},
     {"key": "email_opt_in", "label": "Email consent", "group": "consent"},
+    {"key": "whatsapp_opt_in", "label": "WhatsApp consent", "group": "consent"},
 ]
 FIELD_KEYS = [f["key"] for f in FIELDS]
 CONTACT_KEYS = ("full_name", "first_name", "last_name", "email", "phone", "client_id")
@@ -84,6 +85,9 @@ ALIASES: dict[str, tuple[str, ...]] = {
                      "emailoptin", "marketingemail", "newsletter", "accordemail", "accordmail", "consentemail",
                      "consentementmail", "autorisationemail", "acceptelesemail", "acceptelesmail", "emailconsent",
                      "emailallowed"),
+    "whatsapp_opt_in": ("whatsappoptin", "whatsappmarketing", "optinwhatsapp", "consentementwhatsapp", "acceptewhatsapp",
+                        "accordwhatsapp", "consentwhatsapp", "autorisationwhatsapp", "whatsappconsent", "marketingwhatsapp",
+                        "whatsappallowed"),
 }
 
 YES_WORDS = {"oui", "yes", "y", "o", "1", "true", "vrai", "x", "venu", "venue", "present", "presente", "honore",

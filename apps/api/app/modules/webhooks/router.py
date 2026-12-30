@@ -17,12 +17,13 @@ router = APIRouter(prefix="/webhooks", tags=["webhooks"])
 
 MAX_WEBHOOK_BYTES = 2 * 1024 * 1024
 TWIML_EMPTY = '<?xml version="1.0" encoding="UTF-8"?><Response></Response>'
-TWILIO_STATUS = {"queued": "queued", "sent": "sent", "delivered": "delivered", "undelivered": "failed", "failed": "failed"}
+TWILIO_STATUS = {"queued": "queued", "sent": "sent", "delivered": "delivered", "undelivered": "failed", "failed": "failed",
+                 "read": "delivered"}  # WhatsApp tells when a message was read
 
 
 def _verify_twilio(request: Request, form: dict) -> None:
     s = get_settings()
-    if s.sms_provider != "twilio":
+    if "twilio" not in (s.sms_provider, s.whatsapp_provider):
         if s.env != "local":
             raise HTTPException(503, "Twilio is not configured")
         return  # local mock mode: unsigned test calls are allowed
@@ -36,10 +37,12 @@ def _verify_twilio(request: Request, form: dict) -> None:
 
 @router.post("/twilio/sms")
 async def twilio_inbound(request: Request, db: Session = Depends(get_db)):
+    """A patient's text or WhatsApp message. Twilio marks WhatsApp numbers with "whatsapp:" in front."""
     form = dict((await request.form()).items())
     _verify_twilio(request, form)
-    result = outreach.record_inbound_sms(db, form.get("To", ""), form.get("From", ""), form.get("Body", ""),
-                                         form.get("MessageSid", ""))
+    to, sender, wa = form.get("To", ""), form.get("From", ""), "whatsapp:"
+    record = outreach.record_inbound_whatsapp if to.startswith(wa) else outreach.record_inbound_sms
+    result = record(db, to.removeprefix(wa), sender.removeprefix(wa), form.get("Body", ""), form.get("MessageSid", ""))
     log.info("twilio inbound: %s", result)
     return Response(TWIML_EMPTY, media_type="application/xml")
 
@@ -76,7 +79,7 @@ async def sendgrid_events(request: Request, db: Session = Depends(get_db)):
     except ValueError:
         raise HTTPException(400, "Invalid JSON") from None
     for e in events if isinstance(events, list) else []:
-        mid, kind = e.get("sg_message_id", ""), e.get("event")
+        mid, kind = e.get("sg_message_id", "").split(".")[0], e.get("event")  # what follows the dot names the recipient, not the message
         if kind == "delivered":
             outreach.update_delivery(db, mid, "delivered")
         elif kind in ("bounce", "dropped"):

@@ -13,10 +13,10 @@ from app.core.config import get_settings
 from app.core.events import emit
 from app.core.message_rules import HIDDEN, MedicineNamed, has_unfilled_slot, medicine_named
 from app.core.tasks import enqueue
-from app.modules import audit
+from app.modules import audit, patients
 from app.modules.actions.models import OPEN_STATUSES, Action, MessageFeedback, Outbox, TodayState
 from app.modules.patients import Patient
-from app.modules.tenancy import get_tenant, sending_paused, tenant_setting
+from app.modules.tenancy import Tenant, get_tenant, sending_paused, tenant_setting, whatsapp_covered_by_sms
 
 log = logging.getLogger(__name__)
 
@@ -104,20 +104,45 @@ def create_action(db: Session, patient: Patient, kind: str, *, source: str = "ru
     return a
 
 
-CHANNEL_NAMES = {"sms": "text message", "email": "email", "call": "phone call"}
-SWITCHABLE = ("sms", "email", "call")
+CHANNEL_NAMES = {"sms": "text message", "email": "email", "whatsapp": "WhatsApp message", "call": "phone call"}
+SWITCHABLE = ("sms", "email", "whatsapp", "call")
+WHATSAPP_REASONS = {"no_whatsapp_consent": "No WhatsApp consent", "no_phone_number": "No mobile number",
+                    "whatsapp_us_number": "Not delivered to US numbers"}
 
 
-def channel_options(p: Patient | None) -> list[dict]:
-    """Which ways staff can reach this patient, and why a way is not available (consent first)."""
+def whatsapp_needs_own_consent(tenant: Tenant, phone: str | None = None) -> bool:
+    """In France each channel needs its own yes, so consent to texts never covers WhatsApp there: not for a clinic in
+    France, and not for a French number of another clinic."""
+    return tenant.timezone == "Europe/Paris" or (phone or "").startswith("+33")
+
+
+def whatsapp_block(p: Patient, tenant: Tenant) -> str | None:
+    """Why we may not start a WhatsApp conversation with this patient (a key of WHATSAPP_REASONS), or None."""
+    agreed = p.whatsapp_opt_in
+    if agreed is None:  # nobody asked. A "no" is never covered
+        agreed = (whatsapp_covered_by_sms(tenant) and not whatsapp_needs_own_consent(tenant, p.phone)
+                  and p.sms_opt_in and p.sms_opted_out_at is None)
+    if p.whatsapp_opted_out_at is not None or not agreed:
+        return "no_whatsapp_consent"
+    if not p.phone:
+        return "no_phone_number"
+    # Since April 2025 Meta does not deliver marketing messages to US numbers (Twilio error 63049). Canada is not concerned.
+    return "whatsapp_us_number" if patients.is_us_number(p.phone) else None
+
+
+def channel_options(p: Patient | None, tenant: Tenant) -> list[dict]:
+    """Which ways staff can reach this patient, and why a way is not available (consent first). WhatsApp is listed only
+    for a clinic that has a WhatsApp sender."""
     if p is None:
         return []
     sms_reason = ("Patient opted out of texts" if p.sms_opted_out_at else
                   "No text-message consent" if not p.sms_opt_in else "No mobile number" if not p.phone else None)
     email_reason = "No email consent" if not p.email_opt_in else "No email address" if not p.email else None
     call_reason = None if p.phone else "No phone number"
+    wa_reason = WHATSAPP_REASONS.get(whatsapp_block(p, tenant) or "")
+    whatsapp = [{"key": "whatsapp", "label": "WhatsApp", "available": wa_reason is None, "reason": wa_reason}] if tenant.whatsapp_from_number else []
     return [{"key": "sms", "label": "Text", "available": sms_reason is None, "reason": sms_reason},
-            {"key": "email", "label": "Email", "available": email_reason is None, "reason": email_reason},
+            {"key": "email", "label": "Email", "available": email_reason is None, "reason": email_reason}, *whatsapp,
             {"key": "call", "label": "Call", "available": call_reason is None, "reason": call_reason}]
 
 
@@ -274,7 +299,7 @@ def use_draft(action: Action, channel: str) -> bool:
     if not d:
         return False
     _set_template(action, d)
-    if channel == "sms":
+    if channel in ("sms", "whatsapp"):
         action.draft_body, action.draft_subject, action.call_script = d.get("body"), None, None
     elif channel == "email":
         action.draft_body, action.draft_subject, action.call_script = d.get("body"), d.get("subject"), None
@@ -284,8 +309,9 @@ def use_draft(action: Action, channel: str) -> bool:
     return True
 
 
-ORDER = ("sms", "email", "call")
-MESSAGE_CHANNELS = ("sms", "email")
+# The first ticked one is the message staff can edit. WhatsApp comes last: its wording is fixed.
+ORDER = ("sms", "email", "whatsapp", "call")
+MESSAGE_CHANNELS = ("sms", "email", "whatsapp")
 
 
 def selected_channels(a: Action) -> list[str]:
@@ -294,7 +320,7 @@ def selected_channels(a: Action) -> list[str]:
 
 def set_channels(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, channels: list[str],
                  user_email: str) -> Action:
-    """Staff ticked one or more of Text / Email / Call on a card. Uses the drafts already on it.
+    """Staff ticked one or more of Text / Email / WhatsApp / Call on a card. Uses the drafts already on it.
 
     Raises LookupError("no draft") when one is missing; the caller then looks for a template and calls again.
     """
@@ -303,10 +329,12 @@ def set_channels(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, channe
         raise ActionError(f"Action is {a.status}, not awaiting approval")
     wanted = [c for c in ORDER if c in set(channels)]
     if not wanted or a.channel not in SWITCHABLE or len(wanted) != len(set(channels)):
-        raise ActionError("Pick at least one of text, email or call")
+        raise ActionError("Pick at least one way to reach the patient")
     patient = db.get(Patient, a.patient_id)
-    options = {o["key"]: o for o in channel_options(patient)}
+    options = {o["key"]: o for o in channel_options(patient, get_tenant(db, tenant_id))}
     for c in wanted:
+        if c not in options:
+            raise ActionError("WhatsApp is not connected")
         if not options[c]["available"]:
             raise ActionError(options[c]["reason"])
     if not all(has_draft(a, c) for c in wanted):
@@ -345,6 +373,7 @@ def _linked_copy(db: Session, a: Action, channel: str, user_email: str, *, appro
         raise ActionError(f"An open {CHANNEL_NAMES[channel]} for this patient already exists") from None
     if approved:
         c.status, c.approved_by, c.approved_at = "approved", user_email, datetime.now(timezone.utc)
+        c.send_id = a.send_id  # one contact for the weekly limit, however many channels
         db.add(Outbox(tenant_id=c.tenant_id, action_id=c.id, kind="send"))
         record_feedback(db, c, "used")
     return c
@@ -373,6 +402,7 @@ def send_card(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_emai
 
 
 BULK_LIMIT = 200
+BOTH = ("sms", "email")  # what the bulk choice "text + email" sends
 
 
 def _awaiting(db: Session, tenant_id: uuid.UUID, ids: list[uuid.UUID] | None) -> list[Action]:
@@ -386,25 +416,28 @@ def bulk_preview(db: Session, tenant_id: uuid.UUID, ids: list[uuid.UUID] | None 
     """How many waiting patients each bulk button would reach (consent checked)."""
     rows = _awaiting(db, tenant_id, ids)
     pats = {p.id: p for p in db.scalars(select(Patient).where(Patient.id.in_([a.patient_id for a in rows])))}
-    out = {"total": len(rows), "sms": 0, "email": 0, "both": 0}
+    tenant, out = get_tenant(db, tenant_id), {"total": len(rows), "sms": 0, "email": 0, "whatsapp": 0, "both": 0}
     for a in rows:
         if a.channel not in SWITCHABLE:
             continue
-        ok = [o["key"] for o in channel_options(pats.get(a.patient_id)) if o["available"] and o["key"] in MESSAGE_CHANNELS
+        ok = [o["key"] for o in channel_options(pats.get(a.patient_id), tenant) if o["available"] and o["key"] in MESSAGE_CHANNELS
               and (a.ai_model != TEMPLATE_POOL or has_draft(a, o["key"]))]
         for k in ok:
             out[k] += 1
-        out["both"] += 1 if ok else 0
+        out["both"] += 1 if set(ok) & set(BOTH) else 0
     return out
 
 
 def bulk_send(db: Session, tenant_id: uuid.UUID, channel: str, user_email: str, *,
               ids: list[uuid.UUID] | None = None, write_draft=None) -> dict:
-    """Send every waiting card (or the ticked ones) as text, email, or both. `both` sends each patient every
+    """Send every waiting card (or the ticked ones) as text, email, WhatsApp, or text and email. `both` sends each patient every
     message channel they allow. Patients without consent are skipped and stay on the list.
     `write_draft(action)` looks for the drafts a card misses. With `both`, a channel that still has none is left out."""
-    if channel not in ("sms", "email", "both"):
-        raise ActionError("Bulk send is for text, email or both")
+    if channel not in (*MESSAGE_CHANNELS, "both"):
+        raise ActionError("Bulk send is for messages")
+    tenant = get_tenant(db, tenant_id)
+    if channel == "whatsapp" and not tenant.whatsapp_from_number:
+        raise ActionError("WhatsApp is not connected")
     sent, messages, skipped = 0, 0, {}
     for a in _awaiting(db, tenant_id, ids):
         try:
@@ -412,9 +445,9 @@ def bulk_send(db: Session, tenant_id: uuid.UUID, channel: str, user_email: str, 
                 if a.channel not in SWITCHABLE:
                     raise ActionError("Talking point for staff, not a message")
                 patient = db.get(Patient, a.patient_id)
-                ok = [o for o in channel_options(patient) if o["key"] in MESSAGE_CHANNELS]
+                ok = [o for o in channel_options(patient, tenant) if o["key"] in MESSAGE_CHANNELS]
                 if channel == "both":
-                    wanted = [o["key"] for o in ok if o["available"]]
+                    wanted = [o["key"] for o in ok if o["available"] and o["key"] in BOTH]
                     if not wanted:
                         raise ActionError("No text or email consent")
                 else:
@@ -455,7 +488,7 @@ def apply_draft(db: Session, action: Action, *, action_text: str, body: str | No
     if drafts is not None:
         action.drafts = drafts
     action.sentiment, action.ai_model, action.ai_fallback = sentiment, model, fallback
-    if channel in ("sms", "email", "call"):
+    if channel in SWITCHABLE:
         action.channel = channel
     _set_template(action, (drafts or {}).get(action.channel) if action.channel in MESSAGE_CHANNELS else None)
     action.status = "awaiting_approval"
@@ -496,6 +529,8 @@ def approve(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email:
         limit = EMAIL_LIMIT if a.channel == "email" else MESSAGE_LIMIT
         if not body.strip() or len(body) > limit:
             raise ActionError(f"Message must be 1 to {limit} characters")
+        if a.channel == "whatsapp" and needs_template(a):
+            raise ActionError("A WhatsApp message goes out exactly as approved. Pick another message, or send a text or an email to write your own")
         a.draft_body, a.edited = body.strip(), True
         audit.record(db, tenant_id, "edit", "message edited before sending",
                      actor_type="user", actor_id=user_email, patient_id=patient.id, action_id=a.id)
@@ -512,6 +547,7 @@ def approve(db: Session, tenant_id: uuid.UUID, action_id: uuid.UUID, user_email:
         audit.record(db, tenant_id, "medicine_confirmed", f"Sent with a medicine name ({medicine})",
                      actor_type="user", actor_id=user_email, patient_id=patient.id, action_id=a.id)
     a.status, a.approved_by, a.approved_at = "approved", user_email, datetime.now(timezone.utc)
+    a.send_id = uuid.uuid4()
     record_feedback(db, a, "edited" if a.edited else "used", reason=why if a.edited else None, share=share)
     a.block_reason = None  # a card that came back after an error is being tried again
     row = db.scalar(select(Outbox).where(Outbox.action_id == a.id, Outbox.kind == "send"))
@@ -657,20 +693,25 @@ def resolve_followup(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, u
     return len(rows)
 
 
-def record_staff_message(db: Session, patient: Patient, body: str, user_email: str) -> Action:
+def record_staff_message(db: Session, patient: Patient, body: str, user_email: str, channel: str = "sms") -> Action:
     """Keep a record of a text a staff member typed and sent by hand. It is already done, so it never blocks
     the one-open-action rule. Open reply drafts and 'needs a person' cards are closed: a person has answered."""
     now = datetime.now(timezone.utc)
-    a = Action(tenant_id=patient.tenant_id, patient_id=patient.id, kind="staff_message", source="staff", channel="sms",
+    a = Action(tenant_id=patient.tenant_id, patient_id=patient.id, kind="staff_message", source="staff", channel=channel,
                status="done", badge_type="watch", badge_label="Watch", draft_body=body, action_text="Text typed by staff",
                approved_by=user_email, approved_at=now, sent_at=now, completed_at=now)
     db.add(a)
-    for old in db.scalars(select(Action).where(Action.tenant_id == patient.tenant_id, Action.patient_id == patient.id,
-                                               Action.kind == "reply", Action.status == "awaiting_approval").with_for_update()):
-        old.status, old.skipped_by, old.completed_at = "skipped", user_email, now  # the staff text replaces the AI draft
-    resolve_followup(db, patient.tenant_id, patient.id, user_email)
+    close_reply_cards(db, patient, user_email)
     db.flush()
     return a
+
+
+def close_reply_cards(db: Session, patient: Patient, by: str) -> None:
+    """A person has answered the patient: the AI draft and the 'needs a person' card have done their job."""
+    for old in db.scalars(select(Action).where(Action.tenant_id == patient.tenant_id, Action.patient_id == patient.id,
+                                               Action.kind == "reply", Action.status == "awaiting_approval").with_for_update()):
+        old.status, old.skipped_by, old.completed_at = "skipped", by, datetime.now(timezone.utc)
+    resolve_followup(db, patient.tenant_id, patient.id, by)
 
 
 # ---------- outbox dispatcher ----------
@@ -713,6 +754,24 @@ def get_action(db: Session, action_id: uuid.UUID) -> Action | None:
 
 def mark_sent(db: Session, action: Action) -> None:
     action.status, action.sent_at = "sent", datetime.now(timezone.utc)
+
+
+NOT_CONFIRMED = "not_confirmed"
+
+
+def mark_unconfirmed(db: Session, action: Action, channel: str) -> None:
+    """The provider gave no clear answer, so the patient may have the message. The card keeps counting as sent and does not
+    come back, because one click there could send it twice. Staff see that it is not certain and can ask the patient."""
+    action.block_reason = NOT_CONFIRMED
+    audit.record(db, action.tenant_id, NOT_CONFIRMED, f"{channel} not confirmed: it may have been delivered, and is not sent again",
+                 status="escalated", patient_id=action.patient_id, action_id=action.id)
+
+
+def confirm_sent(db: Session, action_id: uuid.UUID | None) -> None:
+    """A receipt settled what became of an unconfirmed message."""
+    action = db.get(Action, action_id) if action_id else None
+    if action is not None and action.block_reason == NOT_CONFIRMED:
+        action.block_reason = None
 
 
 def _keep_on_today(db: Session, action: Action, reason: str) -> bool:

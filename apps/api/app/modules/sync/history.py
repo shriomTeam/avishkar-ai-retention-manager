@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.modules import audit, patients
 
-CLIENT_FIELDS = ("first_name", "last_name", "email", "phone", "gender", "sms_opt_in", "email_opt_in")
+CLIENT_FIELDS = ("first_name", "last_name", "email", "phone", "gender", "sms_opt_in", "email_opt_in", "whatsapp_opt_in")
 APPOINTMENT_FIELDS = ("status", "start_at", "booked_at", "price", "service_name", "service_category", "provider_name",
                       "booking_channel")
 

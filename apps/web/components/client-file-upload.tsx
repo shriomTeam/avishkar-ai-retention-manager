@@ -54,7 +54,7 @@ export function CsvUpload({ provider = "csv", entities = [], onDone, onClose }: 
       <label className="field">{t("CSV or Excel file")}<input key={inputKey} className="input" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(e) => { setFile(e.target.files?.[0] ?? null); setResult(null); }} required /></label>
       <label className="upload__consent">
         <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
-        <span>{t("These clients agreed to receive messages from the clinic (for example the reminder box in the booking software, or the client file opt-in). Without this, new clients get a call from the front desk instead of texts and emails.")}</span>
+        <span>{t("These clients agreed to receive messages from the clinic (for example the reminder box in the booking software, or the client file opt-in). Without this, new clients get a call from the front desk instead of texts and emails.")} {t("This does not cover WhatsApp: add a column named WhatsApp consent, with yes or no, to the file.")}</span>
       </label>
       {err && <div className="form-error" role="alert">{err}</div>}
       {result && (

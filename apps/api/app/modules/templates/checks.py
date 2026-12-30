@@ -8,7 +8,7 @@ from app.core.message_rules import HIDDEN, medicine_named, plain
 from app.modules.ai_agent import Slot
 
 SLOTS = (*get_args(Slot), "service_name")  # the last one only in messages written by hand: the AI is not offered it
-LIMITS = {"sms": 260, "email": 1500}  # characters, slots included; the system adds the opt-out line to a text
+LIMITS = {"sms": 260, "email": 1500, "whatsapp": 600}  # characters, slots included; the system adds the opt-out line to a text
 SUBJECT_LIMIT = 80
 NEAR_DUPLICATE = 0.92
 
@@ -18,6 +18,7 @@ _CLAIM = re.compile(r"\bguarante|\bgaranti|\bpermanent|\bcures?\b|\bgueri|risk.?
 _OFFER = re.compile(r"[$€£%]|(?<!feel )\bfree\b|\bgratuit|\boffert|discount|\bremise\b|\breduction|\bpromo|special offer|offre speciale|\bdeal\b")
 _OPT_OUT = re.compile(r"\bstop\b|unsubscribe|opt.?out|desabonn|desinscri")
 _NAMED_GREETING = re.compile(r"^\s*(?:Hi|Hello|Hey|Dear|Bonjour|Salut|Cher|Chère)\s+[A-ZÀ-Ý][a-zà-ÿ]+")
+_SIDE_BY_SIDE = re.compile(r"\}\s*\{")
 _CONTACT = re.compile(r"https?:|www\.|@|\.(com|fr|net|org)\b")
 _WORDS = {"fr": {"le", "la", "les", "vous", "votre", "nous", "pour", "chez", "de", "du", "et", "est", "un", "une", "ce", "avec"},
           "en": {"the", "you", "your", "we", "to", "for", "at", "and", "is", "it", "a", "this", "with", "of", "would"}}
@@ -67,7 +68,14 @@ def problems(*, subject: str | None, body: str, channel: str, language: str, oth
         out.append(f"Longer than {LIMITS[channel]} characters")
     if channel == "email" and not subject:
         out.append("The email has no subject")
-    if channel == "sms" and subject:
+    if channel == "whatsapp":  # Meta turns these down
+        if _SIDE_BY_SIDE.search(body):
+            out.append("WhatsApp needs words between two details")
+        if body.startswith("{"):
+            out.append("A WhatsApp message may not start with a detail")
+        if re.search(r"\n\s*\n|\t", body):
+            out.append("A WhatsApp message may not hold empty lines")
+    if channel != "email" and subject:
         out.append("A text message has no subject")
     if len(subject) > SUBJECT_LIMIT or "\n" in subject:
         out.append(f"The subject must be one line of at most {SUBJECT_LIMIT} characters")

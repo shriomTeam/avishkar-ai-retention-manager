@@ -28,7 +28,7 @@ Not covered: database backups, copies held by Twilio, SendGrid or the booking pl
 
 **Monthly report** (Reports page): grouped by the month of the message or call, in the clinic's time zone. Contacted means a text or email sent or delivered, or a call where the patient was reached. Estimated revenue uses the appointment price, then the catalog price, else the booking is counted as "no price". Visit-day sales are sales to the same patient on the day of the visit. The two are never added. A month is "still updating" until the attribution window after its last day has closed.
 
-**WhatsApp cost**: there is no WhatsApp integration. When a message with channel `whatsapp` is delivered, the clinic's rate for its country and category is stored on it; without one it is unpriced. No rates are built in.
+**WhatsApp cost**: when a message with channel `whatsapp` is delivered, the clinic's rate for its country and category is stored on it; without one it is unpriced. No rates are built in.
 
 A made-up clinic with known figures, for checking by hand (local only):
 
@@ -173,7 +173,7 @@ docker compose run --rm --build test
   (clinic, platform admin and monitor). Set-up steps: [infra/README.md](infra/README.md).
 - **Sign-in sessions:** you are signed out after 15 minutes with no input (`SESSION_IDLE_MINUTES`), and after 12 hours in
   any case. Pages that refresh by themselves do not count as input. Log out ends the session on the server.
-- **Settings:** clinic name, time zone, SMS number, booking link, BAA date, and the four rule limits (dormant days, new actions a day, patients in Today, messages for each patient in 7 days).
+- **Settings:** clinic name, time zone, SMS number, booking link, BAA date, and the four rule limits (dormant days, new actions a day, patients in Today, messages for each patient in 7 days; messages sent together from one card or one campaign count as one, answers to a patient who wrote do not count).
   **Dormant after (days)** also decides who reaches Today: a patient whose last visit is more recent than that is never on the list, whatever they score. Changing it takes effect on the next page load.
 - **Connections:** connect Zenoti, see sync status (running, last sync, errors, counts), press **Sync now**.
 - A new **clinic** is still created by an Avishkar admin with the `bootstrap` job (see `infra/README.md`).
@@ -238,13 +238,31 @@ app has no page for them. Every change is in the clinic's audit log. Messages ar
 - **Before sending**, the worker checks again: consent, a new booking, "do not contact", an approved template, no empty
   slot, no medicine name.
 
-## Channels: SMS and email sending
+## Channels: SMS, WhatsApp and email sending
 
 Only **sending** is set up. Replies, STOP handling and delivery status webhooks are built in code but not turned on yet.
 
 - **SMS (Twilio), Connections → SMS → Configure.** The owner picks the clinic's sending number: use a free number from the shared Twilio account, or search by area code and **buy** one (the app shows Twilio's monthly price and asks for confirmation first; it never buys by accident). Clinics see only numbers whose Twilio name starts with `retention` (set `TWILIO_POOL_PREFIX=*` to show all). Set `TWILIO_MESSAGING_SERVICE_SID` if new numbers must join your A2P 10DLC Messaging Service.
 - **Email (SendGrid), Connections → Email → Configure.** The owner sets the from name, the from address (checked against your verified SendGrid domains) and the postal address. Emails are blocked until the postal address is set (CAN-SPAM). "Send test email to me" sends one sample to the owner.
-- **WhatsApp and phone call tasks** are placeholders.
+- **WhatsApp: which provider.** Each clinic has its own provider: Meta's API, Twilio, or test mode. An owner who finishes **Connect WhatsApp** (Settings → Connections, see `docs/whatsapp-connect.md`) sends through Meta from that number. A platform admin can choose another provider or enter keys in `/admin/whatsapp`, and that choice wins. Any other clinic uses `WHATSAPP_PROVIDER` (`mock` or `twilio`). Both ways use the same account row (`whatsapp_accounts`), so there is one state per clinic. After a change, the clinic's messages are sent to Meta for approval again for the new account, and cards offer WhatsApp once they are approved. To add a provider, see `apps/api/app/modules/whatsapp_send/base.py`.
+- **WhatsApp through Meta (Cloud API), `/admin/whatsapp`.** For a clinic that does not use Connect WhatsApp. Clinic keys are stored encrypted with `SECRETS_KEY`; if it changes, enter them again. The Meta app comes from the server's `META_APP_ID`, `META_APP_SECRET` and `META_WEBHOOK_VERIFY_TOKEN` when all three are set (then skip step 1); otherwise an admin saves it on this page.
+  1. In [Meta for Developers](https://developers.facebook.com/apps) create an app with the WhatsApp use case. Copy its app ID and app secret (App settings → Basic) into the admin page.
+  2. In the Meta app, WhatsApp → Configuration → Webhook: enter the callback URL and verify token the admin page shows, and subscribe to the fields it lists. This needs a public https address. On a laptop, open a tunnel to port 8000 and start the stack with `PUBLIC_BASE_URL` set to its address.
+  3. For the clinic, enter the WhatsApp Business Account ID, the phone number ID (WhatsApp → API Setup) and an access token with `whatsapp_business_messaging` and `whatsapp_business_management`. The token on the API Setup page ends within a day. For lasting use, make one for a system user in Meta's Business settings.
+  4. "Send test" sends a message Meta already approved. With Meta's free test number, first add the receiving phone in the Meta app: WhatsApp → API Setup → To.
+  - Messages the clinic types in the WhatsApp Business app on its own phone show up in Messages when the number is shared with the app. Only chats with known patients are kept. Those messages do not count toward the weekly limit, and the app cannot hold them back for STOP or quiet hours.
+- **WhatsApp through Twilio, Connections → WhatsApp → Connect.** For clinics on Twilio (it uses the same Twilio keys; in test mode every message counts as approved and nothing is delivered). To go live:
+  1. Register the clinic's number as a WhatsApp sender in Twilio, and set its incoming-message URL to `<API>/webhooks/twilio/sms`. Without it replies and STOP do not arrive.
+  2. The owner enters the number in Connections, and confirms whether text consent covers WhatsApp (see consent below).
+  3. In `/admin`, add and approve WhatsApp messages. The app sends each one to Meta and reads the answer every few minutes; only wording that Meta approved is offered on cards. Staff cannot edit it, but can pick another message or answer freely for 24 hours after the patient wrote.
+- **WhatsApp, with every provider:**
+  - **Consent.** A patient says yes to WhatsApp itself by a `WhatsApp consent` column in an imported file (yes / no; a blank keeps what we know), when staff record it under Permission on the patient (who, when and how is kept), or by sending START. A "no" always counts, and only the patient can undo a STOP. An owner can confirm that text consent covers patients nobody asked. That never applies in France: not to a clinic in the `Europe/Paris` time zone, and not to a `+33` number.
+  - **No clear answer.** When Meta or Twilio does not answer after the message left, it is marked "not confirmed" and never sent again, because the patient may have it. It counts toward the weekly limit. With Meta a later receipt settles it. Texts work the same way. Only a message that surely did not leave (no connection, a rate limit) is tried again.
+  - **Access token.** When Meta refuses the token (error 190) or it ends, the clinic shows "needs reconnect" and nothing more is sent until somebody connects again. From 14 days before the end the owner can renew it in Connections.
+  - **US numbers.** Meta does not deliver marketing messages to them (Twilio error 63049), so they are left out, by area code. Canada and the Caribbean are not.
+  - **Category.** The thank-you after a visit is sent to Meta as `utility`, everything else as `marketing`. Meta decides; its answer is saved with the message and used for the cost.
+  - Bulk campaigns do not use WhatsApp.
+- **Phone call tasks** have no settings.
 
 ## Nurture (treatment-cycle reminders)
 
@@ -319,6 +337,6 @@ Health, alerts and the team dashboard are a separate service in `apps/monitor` (
 
 **Compliance notes:** quiet hours use the clinic's time zone (9:00 to 21:00), not the patient's. Every SMS ends with "Reply STOP to opt out." A STOP reply is saved and a PMS sync cannot opt the patient back in. Have counsel review HIPAA (BAA with Google, Twilio, SendGrid) and TCPA before real patients receive messages.
 
-**Not built (deferred in the MVP scope):** WhatsApp, automated voice calls, predictive churn models, Growth and Upsell note types, pipes for platforms other than Zenoti (the registry and contracts are ready; Connect shows "coming soon").
+**Not built (deferred in the MVP scope):** WhatsApp in bulk campaigns, automated voice calls, predictive churn models, Growth and Upsell note types, pipes for platforms other than Zenoti (the registry and contracts are ready; Connect shows "coming soon").
 
 **UI notes:** the CSS is copied from your demo file (`apps/web/app/design.css`). Additions for mobile (menu drawer), a Skip button, modals and empty/error states are in `extras.css`.

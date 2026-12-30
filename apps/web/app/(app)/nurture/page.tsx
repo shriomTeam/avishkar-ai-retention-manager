@@ -12,7 +12,7 @@ import { locale, T, useT } from "@/lib/i18n";
 
 type Step = { step: string; name: string; at: string; action_id: string | null; status: string; channel: string | null; draft: string | null; takes_feedback?: boolean; subject: string | null; script?: string | null; outcome?: string | null; attempts?: number; note?: string | null; made?: Made | null };
 type Row = {
-  id: string; patient_id: string; name: string; contact: { sms: boolean; email: boolean; phone: boolean };
+  id: string; patient_id: string; name: string; contact: { sms: boolean; email: boolean; phone: boolean; whatsapp?: boolean };  // no whatsapp: the clinic has not connected it
   family: string; service: string; last_visit: string; interval_days: number; due_on: string; days_until_due: number;
   next_appt: string | null; stage: string; paused: boolean; steps: Step[]; next_step: string | null; next_step_name: string | null; no_consent?: boolean; prepare_step?: string | null;
 };
@@ -222,6 +222,7 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
                 <div className="note__context nurture__contact">
                   <i className={`ti ti-message${r.contact.sms ? "" : "-off"}`} title={r.contact.sms ? t("Can receive texts") : t("No text consent or number")} />
                   <i className={`ti ti-mail${r.contact.email ? "" : "-off"}`} title={r.contact.email ? t("Can receive emails") : t("No email consent or address")} />
+                  {r.contact.whatsapp && <i className="ti ti-brand-whatsapp" title={t("Can receive WhatsApp messages")} />}
                   <i className={`ti ti-phone${r.contact.phone ? "" : "-off"}`} title={r.contact.phone ? t("Has a phone number") : t("No phone number")} />
                 </div>
               </div>
@@ -249,16 +250,19 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
             </div>
             {pending && (
               <div className={`note__preview${isCall ? " note__preview--plain" : ""}`}>
-                <span className="note__preview-label">{isCall ? t("Call script") : `${t(pending.name)} · ${pending.channel === "email" ? t("Email") : t("Text message")}`}</span>
+                <span className="note__preview-label">{isCall ? t("Call script") : `${t(pending.name)} · ${pending.channel === "email" ? t("Email") : pending.channel === "whatsapp" ? "WhatsApp" : t("Text message")}`}</span>
                 {canSend && !isCall && pending.status === "awaiting_approval" && pending.action_id && (
                   <div className="nurture__channels" role="group" aria-label={t("Send as")}>
-                    {(["sms", "email"] as const).map((ch) => {
-                      const allowed = ch === "sms" ? r.contact.sms : r.contact.email;
+                    {([{ ch: "sms", name: t("Text"), no: t("No text consent or number"), ok: t("Will be sent as a text") },
+                      { ch: "email", name: t("Email"), no: t("No email consent or address"), ok: t("Will be sent as an email") },
+                      { ch: "whatsapp", name: "WhatsApp", no: t("No WhatsApp consent, no number, or a US number"), ok: t("Will be sent on WhatsApp") }] as const).map(({ ch, name, no, ok }) => {
+                      const allowed = r.contact[ch];
+                      if (allowed === undefined) return null;
                       return <button key={ch} type="button" className={`chip${pending.channel === ch ? " chip--active" : ""}`}
                         disabled={busy === r.id || !allowed || pending.channel === ch}
-                        title={allowed ? undefined : ch === "sms" ? t("No text consent or number") : t("No email consent or address")}
-                        onClick={() => act(r.id, `/actions/${pending.action_id}/channel`, ch === "sms" ? t("Will be sent as a text") : t("Will be sent as an email"), { channel: ch })}>
-                        {ch === "sms" ? t("Text") : t("Email")}</button>;
+                        title={allowed ? undefined : no}
+                        onClick={() => act(r.id, `/actions/${pending.action_id}/channel`, ok, { channel: ch })}>
+                        {name}</button>;
                     })}
                     {pending.draft && <button type="button" className="chip" disabled={busy === r.id}
                       title={t("Pick another approved message for this patient")}
@@ -274,7 +278,7 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
                   </>
                 ) : (
                   <>
-                    <div className={`nurture__clamp${open.has(r.id) ? " nurture__clamp--open" : ""}`}>{text ? (isCall ? mt(text) : <>&ldquo;{mt(text)}&rdquo;</>) : pending.status === "pending_ai" ? t("Preparing the message…") : <span className="note__none">{t("No approved message fits yet. Write your own, or skip.")}</span>}</div>
+                    <div className={`nurture__clamp${open.has(r.id) ? " nurture__clamp--open" : ""}`}>{text ? (isCall ? mt(text) : <>&ldquo;{mt(text)}&rdquo;</>) : pending.status === "pending_ai" ? t("Preparing the message…") : <span className="note__none">{pending.channel === "whatsapp" ? t("No approved WhatsApp message fits this patient yet. Choose another way to reach them.") : t("No approved message fits yet. Write your own, or skip.")}</span>}</div>
                     {text && text.length > 140 && (  // about four lines on a card
                       <button type="button" className="nurture__more" aria-expanded={open.has(r.id)} onClick={() => toggleOpen(r.id)}>
                         {open.has(r.id) ? t("Show less") : t("Show more")}</button>
@@ -297,7 +301,7 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
                 <button className="note__btn note__btn--secondary" disabled={busy === r.id}
                   onClick={() => act(r.id, `/actions/${pending.action_id}/skip`, t("Skipped"))}>{t("Skip")}</button>
               )}
-              {pending && pending.action_id && !isCall && pending.status === "awaiting_approval" && (
+              {pending && pending.action_id && !isCall && pending.channel !== "whatsapp" && pending.status === "awaiting_approval" && (
                 <button className="note__btn note__btn--secondary" disabled={busy === r.id}
                   onClick={() => setEditing(edit ? null : { id: r.id, text: pending.draft ?? "", said: NOTHING_SAID })}>{edit ? t("Cancel") : pending.draft ? t("Edit") : t("Write your own")}</button>
               )}

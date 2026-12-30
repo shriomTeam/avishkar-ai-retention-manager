@@ -40,6 +40,22 @@ def test_sendgrid_unsubscribe_event_keeps_the_patient_out(db, tenant, make_patie
     assert patients.upsert_patient(db, tenant.id, p.source, p.external_id, email_opt_in=True).email_opt_in is False
 
 
+def test_sendgrid_receipt_finds_its_message(db, tenant, make_patient):
+    from fastapi.testclient import TestClient
+
+    from app.core.db import get_db
+    from app.main import create_app
+
+    m = Message(tenant_id=tenant.id, patient_id=make_patient().id, channel="email", direction="out", body="Hi", provider="sendgrid",
+                provider_message_id="sg-2", status="sent")
+    db.add(m)
+    db.flush()
+    app = create_app()
+    app.dependency_overrides[get_db] = lambda: db
+    assert TestClient(app).post("/webhooks/sendgrid/events", json=[{"sg_message_id": "sg-2.filter0001", "event": "delivered"}]).status_code == 204
+    assert m.status == "delivered"
+
+
 def test_only_the_patient_can_opt_back_in(db, tenant, make_patient):
     p = make_patient(email_opt_in=True)
     patients.mark_email_opted_out(db, p.id)

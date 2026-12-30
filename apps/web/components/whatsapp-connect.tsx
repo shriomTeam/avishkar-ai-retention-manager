@@ -1,9 +1,10 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { post, useApi } from "@/lib/api";
+import { api, post, useApi } from "@/lib/api";
+import { WhatsAppConsent, WhatsAppReady, type WhatsAppStatus } from "@/components/channel-modals";
 import { useToast } from "@/components/toast";
 import { Loading, Modal } from "@/components/ui";
-import { useT } from "@/lib/i18n";
+import { locale, useT } from "@/lib/i18n";
 
 /* Connect a clinic's own WhatsApp number through Meta's Embedded Signup.
    The browser only opens Meta's window and passes on what it returns. The server checks every id with Meta. */
@@ -12,7 +13,7 @@ export type WaState = "unavailable" | "not_connected" | "connecting" | "connecte
 type Cfg = { available: boolean; mode: "meta" | "mock" | "off"; app_id: string; config_id: string; graph_version: string };
 type Status = {
   state: WaState; display_number?: string | null; verified_name?: string | null; coexistence?: boolean;
-  failed_step?: string | null; error?: string | null; needs_pin?: boolean;
+  failed_step?: string | null; error?: string | null; needs_pin?: boolean; reconnect_by?: string | null;  // set when Meta's access ends soon
 };
 type Phase = "idle" | "waiting" | "saving" | "cancelled" | "error";
 type Fb = {
@@ -50,7 +51,33 @@ const MOCK = [
   ["mock-wrong-account", "The number is not on the account"], ["mock-revoked", "Meta refuses the token"], ["cancel", "Close the window"],
 ] as const;
 
-export function WhatsAppModal({ owner, onClose, onDone }: { owner: boolean; onClose: () => void; onDone: () => void }) {
+/** After the connection: how many messages can go out, and what the clinic's consent covers. */
+function Sending({ canEdit }: { canEdit: boolean }) {
+  const { t } = useT();
+  const toast = useToast();
+  const { data, error, reload } = useApi<WhatsAppStatus>("/whatsapp");
+  const [busy, setBusy] = useState(false);
+  const cover = async (on: boolean) => {
+    if (!data) return;
+    setBusy(true);
+    try {
+      await api("/whatsapp", { method: "PUT", body: JSON.stringify({ number: data.number ?? data.managed_number, covered_by_sms: on }) });
+      toast(t("WhatsApp saved.")); await reload();
+    } catch (e) { toast(e instanceof Error ? e.message : t("Could not save"), true); }
+    setBusy(false);
+  };
+  if (error) return <div className="form-error" role="alert">{error}</div>;
+  if (!data) return <Loading rows={1} height={40} />;
+  return (
+    <>
+      {data.needs_admin && <p style={{ fontSize: 13, color: "var(--badge-critical)" }} role="alert">{t("WhatsApp messages do not go out right now. Ask your Avishkar administrator to check the connection.")}</p>}
+      <WhatsAppReady data={data} />
+      <WhatsAppConsent checked={data.covered_by_sms} disabled={!canEdit || busy} ownOnly={data.own_consent_only} onChange={(on) => void cover(on)} />
+    </>
+  );
+}
+
+export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: boolean; canEdit: boolean; onClose: () => void; onDone: () => void }) {
   const { t } = useT();
   const toast = useToast();
   const cfg = useApi<Cfg>("/whatsapp/connect/config");
@@ -154,7 +181,7 @@ export function WhatsAppModal({ owner, onClose, onDone }: { owner: boolean; onCl
   const s = st.data, c = cfg.data;
   const connecting = phase === "waiting" || phase === "saving";
   const notAvailable = c && !c.available && (!s || s.state === "unavailable" || s.state === "not_connected");
-  const offer = !!c?.available && (!s || s.state === "not_connected" || s.state === "unavailable" || s.state === "needs_reconnect");
+  const offer = !!c?.available && (!s || s.state === "not_connected" || s.state === "unavailable" || s.state === "needs_reconnect" || !!s.reconnect_by);
 
   return (
     <Modal title={t("WhatsApp Business")} sub={t("Connect your clinic's own WhatsApp number through Meta. Avishkar never sees your WhatsApp password.")} onClose={onClose}>
@@ -170,12 +197,13 @@ export function WhatsAppModal({ owner, onClose, onDone }: { owner: boolean; onCl
                 <div className="breakdown__row"><span className="breakdown__label">{t("Name shown to patients")}</span><span className="breakdown__value">{s.verified_name ?? "—"}</span></div>
                 <div className="breakdown__row"><span className="breakdown__label">{t("Also in the WhatsApp Business app")}</span><span className="breakdown__value">{s.coexistence ? t("Yes") : t("No")}</span></div>
               </div>
-              <p className="table__sub" style={{ textTransform: "none", letterSpacing: 0 }}>{t("The number is connected. Sending messages comes later.")}</p>
+              {s.reconnect_by && <p style={{ fontSize: 13, color: "var(--badge-critical)" }} role="alert">{t("Meta's access ends on {date}. Sign in with Meta again before then, or WhatsApp messages stop.", { date: new Date(s.reconnect_by).toLocaleDateString(locale(), { day: "numeric", month: "long" }) })}</p>}
+              <Sending canEdit={canEdit} />
               {owner && !confirmOff && <div className="modal__actions"><button className="conn__btn" onClick={() => setConfirmOff(true)}>{t("Disconnect")}</button></div>}
               {owner && confirmOff && (
                 <div className="state" style={{ marginTop: 12, textAlign: "left" }} role="alertdialog" aria-label={t("Disconnect WhatsApp")}>
                   <div className="state__title">{t("Disconnect WhatsApp?")}</div>
-                  <div>{t("Avishkar forgets the connection and stops receiving updates. Your number and chats stay with you at Meta.")}</div>
+                  <div>{t("Cards no longer offer WhatsApp, and messages that are approved but not sent yet are stopped. Your number and chats stay with you at Meta.")}</div>
                   <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
                     <button className="conn__btn" disabled={busy} onClick={() => setConfirmOff(false)}>{t("Cancel")}</button>
                     <button className="conn__btn conn__btn--primary" disabled={busy} onClick={disconnect}>{busy ? t("Saving…") : t("Disconnect")}</button>
@@ -245,7 +273,7 @@ export function WhatsAppModal({ owner, onClose, onDone }: { owner: boolean; onCl
               {phase === "cancelled" && <p style={{ fontSize: 13 }} role="status">{t("You closed the Meta window before the end. Nothing was connected.")}</p>}
               <div className="modal__actions">
                 <button className="conn__btn conn__btn--primary" disabled={connecting} onClick={start}>
-                  {connecting ? t("Connecting…") : s?.state === "needs_reconnect" ? t("Reconnect") : phase === "cancelled" || phase === "error" ? t("Try again") : t("Connect WhatsApp")}
+                  {connecting ? t("Connecting…") : s?.state === "needs_reconnect" || s?.reconnect_by ? t("Reconnect") : phase === "cancelled" || phase === "error" ? t("Try again") : t("Connect WhatsApp")}
                 </button>
               </div>
             </>

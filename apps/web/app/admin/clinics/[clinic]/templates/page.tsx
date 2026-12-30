@@ -15,7 +15,7 @@ type Own = { id: string; name: string };
 type Lists = { treatments: Treatment[]; services: (Own & { group: string | null; sensitive: boolean })[]; groups: Own[]; staff: Own[]; genders_known: boolean };
 type Overview = Lists & {
   clinic: { id: string; name: string }; changes: Change[];
-  criteria: Criteria[]; proposals: { segment_key: string; patients: number }[]; in_review: Message[]; waiting_cards: number;
+  criteria: Criteria[]; proposals: { segment_key: string; patients: number }[]; in_review: Message[]; whatsapp_stopped: Message[]; waiting_cards: number;
   language: Language; missing_links: string[]; names: Names;
 };
 const NEW: Choices = { purpose: "reactivation", treatment: null, category: null, lapse_window: null, visit_tier: null, injector: false,
@@ -53,7 +53,7 @@ export default function TemplatesPage() {
       <div className="tpl__bar">
         <div className="chips" style={{ marginBottom: 0 }}>
           <button className={`chip${tab === "criteria" ? " chip--active" : ""}`} aria-pressed={tab === "criteria"} onClick={() => setTab("criteria")}>{t("Criteria")} {d?.criteria.length ?? ""}</button>
-          <button className={`chip${tab === "review" ? " chip--active" : ""}`} aria-pressed={tab === "review"} onClick={() => setTab("review")}>{t("Waiting for approval")} {d?.in_review.length ?? ""}</button>
+          <button className={`chip${tab === "review" ? " chip--active" : ""}`} aria-pressed={tab === "review"} onClick={() => setTab("review")}>{t("Waiting for approval")} {d ? d.in_review.length + d.whatsapp_stopped.length : ""}</button>
           <button className={`chip${tab === "feedback" ? " chip--active" : ""}`} aria-pressed={tab === "feedback"} onClick={() => setTab("feedback")}>{t("Feedback from the clinic")} {d?.changes.length || ""}</button>
         </div>
         {!!d?.criteria.length && (
@@ -108,8 +108,9 @@ export default function TemplatesPage() {
             <div className="notes">{d.changes.map((c) => <ChangeCard key={c.id} c={c} missing={d.missing_links} onChanged={reload} where={<Where m={c.template} id={c.criteria_id} names={d.names} />} />)}</div>
           </>
         )
-      ) : d.in_review.length === 0 ? <Empty title={t("Nothing to approve")} text={t("New messages wait here until you approve them.")} /> : (
+      ) : d.in_review.length + d.whatsapp_stopped.length === 0 ? <Empty title={t("Nothing to approve")} text={t("New messages wait here until you approve them.")} /> : (
         <div className="notes">
+          {d.whatsapp_stopped.map((m) => <MessageCard key={m.id} m={m} missing={d.missing_links} onChanged={reload} where={<Where m={m} id={m.criteria_id} names={d.names} />} />)}
           {d.in_review.map((m) => <MessageCard key={m.id} m={m} missing={d.missing_links} onChanged={reload} where={<Where m={m} id={m.criteria_id} names={d.names} />} />)}
         </div>
       )}

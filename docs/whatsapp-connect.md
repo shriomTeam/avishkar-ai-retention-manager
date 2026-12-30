@@ -1,7 +1,9 @@
 # Connect WhatsApp (Meta Embedded Signup)
 
 Each clinic connects its own WhatsApp number from **Settings > Connections > WhatsApp Business**. This page covers the
-connection only. Sending messages, templates, consent, STOP handling and costs are not part of it.
+connection. Once connected, the clinic sends from this number (`whatsapp_send`; see "Channels" in the README): the owner
+confirms what consent covers, Meta approves each message, and staff approve each card. Disconnecting stops the sending.
+A platform admin can connect a clinic with keys instead (`/admin/whatsapp`); it is the same row, and the admin's choice wins.
 
 ## How it works
 
@@ -15,7 +17,8 @@ connection only. Sending messages, templates, consent, STOP handling and costs a
 5. Steps that follow, each safe to repeat: subscribe our app to the WABA, register the number (skipped for coexistence
    numbers). A row says `connected` only when every step worked. Otherwise it says `needs_attention` (with the failed
    step, and a PIN field when Meta asked for one) or `needs_reconnect`.
-6. Meta calls `POST /webhooks/whatsapp/meta` (one URL for all clinics). Only account status events change anything.
+6. Meta calls `POST /webhooks/whatsapp/meta` (one URL for all clinics). Account status events change this row; patient messages, receipts,
+   STOP and Meta's answers about templates go to the sending code.
 
 | State | Meaning | Owner can |
 |---|---|---|
@@ -33,8 +36,8 @@ the same number by the same clinic reuses it (Meta remembers the PIN). Another n
 
 Security: the token and the registration PIN are Fernet-encrypted (`SECRETS_KEY`) and no API returns them. Logs and
 audit entries hold no token, PIN, number or webhook body. Connect, retry and disconnect need `team.manage` (owners).
-Coexistence: we do not subscribe to, request or store chat history or contacts. `smb_message_echoes` events are
-acknowledged and not read.
+Coexistence: we do not subscribe to, request or store chat history or contacts. `smb_message_echoes` (what the clinic
+types on its phone) is shown in Messages, only for chats with patients we know.
 
 ## Settings
 
@@ -45,7 +48,7 @@ acknowledged and not read.
 | `META_ES_CONFIG_ID` | no | Embedded Signup configuration id |
 | `META_APP_SECRET` | **yes** | Exchanges the code, signs webhooks (`X-Hub-Signature-256`) |
 | `META_WEBHOOK_VERIFY_TOKEN` | **yes** | A long random string, also typed into the Meta app's webhook settings |
-| `META_GRAPH_VERSION` | no | Default `v25.0` |
+| `META_GRAPH_VERSION` | no | Default `v27.0`. Connecting and sending both use it |
 
 With any of the first four empty, the app starts normally and the card says "WhatsApp is not available yet".
 Terraform keeps the two secrets in Secret Manager (`TF_VAR_meta_app_secret`, `TF_VAR_meta_webhook_verify_token` from the
@@ -79,7 +82,7 @@ item against the live docs and with a real test business before turning `meta` m
 - [ ] App Review passed for advanced access to `whatsapp_business_management` and `whatsapp_business_messaging`.
 - [ ] The Embedded Signup configuration (Facebook Login for Business) exists and its id is in `META_ES_CONFIG_ID`.
 - [ ] Our web domain is in the app's Allowed Domains and Valid OAuth Redirect URIs (HTTPS). Without it Meta returns no code.
-- [ ] Webhook callback URL is `<PUBLIC_BASE_URL>/webhooks/whatsapp/meta`, with the verify token. The `account_update` field is subscribed. The `history`, `smb_app_state_sync` fields are **not**.
+- [ ] Webhook callback URL is `<PUBLIC_BASE_URL>/webhooks/whatsapp/meta`, with the verify token. Subscribed fields: `messages`, `smb_message_echoes`, `message_template_status_update`, `user_preferences`, `account_update`. The `history`, `smb_app_state_sync` fields are **not**.
 - [ ] `META_GRAPH_VERSION` is still a supported version. The Embedded Signup version (v4 or v5) is the one chosen in the configuration.
 
 **Browser side** (`apps/web/components/whatsapp-connect.tsx`)
@@ -96,7 +99,9 @@ item against the live docs and with a real test business before turning `meta` m
 - [ ] `GET /{waba}?fields=owner_business_info` returns the business portfolio id (optional: we store nothing if it fails).
 - [ ] `POST /{waba}/subscribed_apps` without a callback override, and `DELETE` on disconnect.
 - [ ] `POST /{phone}/register` with `messaging_product` and a 6-digit `pin`. Error code `133005` means "PIN mismatch" (we ask the owner for the PIN). Meta is phasing out the PIN for some numbers: check that a random PIN is still accepted, and the 72 hour registration rate limit.
-- [ ] Token life: does the business token expire? Which error says it was revoked (we treat code `190` or HTTP 401 as `needs_reconnect`)?
+- [ ] Token life: it is set by the Facebook Login for Business configuration in the Meta app. Choose a token that does not expire if Meta offers it; with a 60-day token every clinic has to sign in again about every 60 days. We read `expires_at` from `debug_token` at connect (we take `0` as "does not end"), let the owner renew from 14 days before the end, and treat code `190` as `needs_reconnect`.
+- [ ] A clinic connected before the end date was saved has none: the first `190` marks it, or it is filled in at the next sign-in.
+- [ ] Delivery receipts return the `biz_opaque_callback_data` we send with a message. We use it to settle a message Meta did not answer in time. Check it on one real send.
 - [ ] Webhook events in `account_update`: `PARTNER_REMOVED`, `PARTNER_APP_UNINSTALLED`, `ACCOUNT_DELETED` (we set needs reconnect), `DISABLED_UPDATE`, `ACCOUNT_VIOLATION`, `ACCOUNT_RESTRICTION` (we set needs attention).
 - [ ] Where the account id sits: partner events carry it in `value.waba_info.waba_id` (and `entry[].id` is then *not* the account); the others carry no `waba_info` and `entry[].id` is the account. We read `waba_info.waba_id` first, then `entry[].id`.
 - [ ] `DISABLED_UPDATE` carries `ban_info.waba_ban_state` (`DISABLE`, `SCHEDULE_FOR_DISABLE`, `REINSTATE`). `REINSTATE` is a lifting, not a restriction. `ACCOUNT_RESTRICTION` with an empty `restriction_info` is also treated as lifted (this one is from a third-party reference, not Meta's page).
@@ -105,4 +110,4 @@ item against the live docs and with a real test business before turning `meta` m
 
 **Operations**
 - [ ] The API's public URL reaches `/webhooks/whatsapp/meta` (it is on the API service, not behind the web app's cookie sign-in).
-- [ ] The Alembic merge migration if `outreach-template-pool` or `feat/retention-reporting` merge too (see the PR description).
+- [ ] The worker has `META_APP_ID` too: it does the sending.

@@ -9,7 +9,7 @@ from app.core import permissions as perm
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.security import Principal, current_principal, require
-from app.modules import actions, audit, outreach, patients, reports, sync
+from app.modules import actions, audit, outreach, patients, reports, sync, templates, whatsapp_send
 from app.modules import whatsapp_connect as whatsapp
 from app.modules.connectors import service
 from app.modules.connectors.http import ConnectorError
@@ -66,11 +66,15 @@ def overview(p: Principal = Depends(current_principal), db: Session = Depends(ge
             card["webhook_url"] = None
 
     sms_ok, sms_label = outreach.sms_summary(tenant)
+    wa_ok, wa_label = outreach.whatsapp_summary(db, tenant, templates.whatsapp_counts(db, tenant)["ready"])
+    wa_setup = whatsapp_send.setup(db, tenant)
     email_ok, email_label = outreach.email_summary(tenant)
     channels = [
         {"key": "sms", "name": "SMS (Twilio)", "logo": "SMS", "healthy": sms_ok, "status_label": sms_label},
         {"key": "email", "name": "Email (SendGrid)", "logo": "EML", "healthy": email_ok, "status_label": email_label},
-        whatsapp.card(db, p.tenant_id),
+        # `state` is about the clinic's own Meta connection. `setup` says which window to open.
+        {**whatsapp.card(db, p.tenant_id), "setup": wa_setup, "status_label": wa_label, "connected": bool(tenant.whatsapp_from_number),
+         **({"healthy": wa_ok, "reconnect_by": None} if wa_setup == "number" else {})},
         {"key": "call", "name": "Phone call tasks", "logo": "CAL", "healthy": True,
          "status_label": "Enabled · routes to front desk"},
     ]

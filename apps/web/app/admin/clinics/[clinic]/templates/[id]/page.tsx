@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useState } from "react";
 import { ago, post, useApi } from "@/lib/api";
-import { CATEGORY, type Change, ChangeCard, CHANNEL, type Channel, conditions, DETAIL, Filled, LANG, type Language, type Message, MessageCard, type Names, purposeOf, Steps, TIER, TREATMENT, useBase, usePeople,
+import { CATEGORY, type Change, ChangeCard, CHANNEL, type Channel, conditions, DETAIL, Filled, inUse, LANG, type Language, type Message, MessageCard, type Names, purposeOf, Steps, TIER, TREATMENT, useBase, usePeople,
   useReasons, type Values, WINDOW, WriteModal } from "@/components/templates";
 import { useToast } from "@/components/toast";
 import { Empty, ErrorState, Loading, Modal } from "@/components/ui";
@@ -13,7 +13,7 @@ type Draft = { subject: string | null; body: string };
 type Job = { kept_drafts: Draft[]; id: string; prompt: Record<string, unknown>; model: string; status: string; kept: number; dropped: (Draft & { reasons: string[] })[]; created_by: string; created_at: string };
 type Criteria = {
   clinic: { id: string; name: string }; id: string; name: string; purpose: string; segment_key: string; patients: number; messages: Message[]; changes: Change[]; jobs: Job[]; language: Language; missing_links: string[];
-  ai_on: boolean; ai_rules: string; max_versions: number; example: Values; names: Names; fallback: boolean;
+  ai_on: boolean; ai_rules: string; max_versions: number; example: Values; names: Names; fallback: boolean; whatsapp: boolean;
 };
 
 export default function CriteriaPage() {
@@ -38,8 +38,9 @@ export default function CriteriaPage() {
   const live = here.filter((m) => m.status === "in_review" || m.status === "approved");
   const old = here.filter((m) => m.status === "rejected" || m.status === "retired");
   const full = live.length >= c.max_versions;
-  const any = (s: string) => c.messages.some((m) => m.status === s);
-  const done = any("in_review") ? 2 : any("approved") ? 4 : 1;
+  const review = (m: Message) => m.status === "in_review", asked = (m: Message) => m.status === "approved" && !inUse(m);
+  const done = c.messages.some(review) ? 2 : c.messages.some(inUse) ? 4 : 1;
+  const channels: Channel[] = ["sms", "email", ...(c.whatsapp || c.messages.some((m) => m.channel === "whatsapp") ? ["whatsapp" as const] : [])];
   const desc = conditions(t, c.segment_key, c.names);
 
   const rename = async () => {
@@ -68,14 +69,16 @@ export default function CriteriaPage() {
       <h2 className="h3">{t("Messages for these patients")}</h2>
       <div className="tpl__bar">
         <div className="chips" style={{ marginBottom: 0 }}>
-          {(["sms", "email"] as const).map((ch) => {
-            const n = (s: string) => c.messages.filter((m) => m.channel === ch && m.status === s).length;
-            const ok = n("approved"), wait = n("in_review");
+          {channels.map((ch) => {
+            const n = (is: (m: Message) => boolean) => c.messages.filter((m) => m.channel === ch && is(m)).length;
+            const ok = n(inUse), wait = n(review);
             return <button key={ch} className={`chip${ch === channel ? " chip--active" : ""}`} aria-pressed={ch === channel} onClick={() => setPicked(ch)}>
               {t(CHANNEL[ch])}{ok > 0 && ` · ${tn(ok, "{n} in use", "{n} in use")}`}{wait > 0 && ` · ${tn(wait, "{n} to approve", "{n} to approve")}`}</button>;
           })}
         </div>
       </div>
+
+      {channel === "whatsapp" && <p className="tpl__waiting">{t("A WhatsApp message is approved twice: by you, then by WhatsApp. It is used only after both, and the clinic cannot change its words.")}</p>}
 
       <div className="make">
           <div className="make__way">
@@ -92,18 +95,18 @@ export default function CriteriaPage() {
       </div>
       {full && <p className="tpl__waiting">{t("There are {n} versions here, which is the most. Stop using one to add another.", { n: c.max_versions })}</p>}
 
-      {live.length === 0 ? <Empty title={channel === "sms" ? t("No text yet") : t("No email yet")}
+      {live.length === 0 ? <Empty title={channel === "sms" ? t("No text yet") : channel === "email" ? t("No email yet") : t("No WhatsApp message yet")}
         text={c.fallback ? t("Until you approve one, these patients have no message.") : t("Until you approve one, these patients get the message of wider criteria.")} /> : (
         <>
           <div className="tpl__bar">
-            <span className="crit__hint">{live.length > 1 ? t("With several approved versions, patients are split evenly between them.") : ""}</span>
+            <span className="crit__hint">{live.filter(inUse).length > 1 ? t("With several approved versions, patients are split evenly between them.") : ""}</span>
             <label className="nurture__flag"><input type="checkbox" checked={example} onChange={(e) => setExample(e.target.checked)} /> {t("Show with a made-up patient")}</label>
           </div>
-          {(["in_review", "approved"] as const).map((s) => {
-            const rows = live.filter((m) => m.status === s);
+          {([[t("Waiting for approval"), review], [t("Approved by you, not by WhatsApp yet"), asked], [t("In use"), inUse]] as const).map(([title, is]) => {
+            const rows = live.filter(is);
             return rows.length > 0 && (
-              <div key={s} className="tpl__part">
-                <h3 className="tpl__parthead">{s === "in_review" ? t("Waiting for approval") : t("In use")} ({rows.length})</h3>
+              <div key={title} className="tpl__part">
+                <h3 className="tpl__parthead">{title} ({rows.length})</h3>
                 <div className="notes">{rows.map((m) => <MessageCard key={m.id} m={m} missing={c.missing_links} values={example ? c.example : null} onChanged={reload} />)}</div>
               </div>
             );
