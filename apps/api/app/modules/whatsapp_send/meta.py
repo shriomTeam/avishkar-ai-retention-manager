@@ -1,5 +1,5 @@
 """WhatsApp straight from Meta (Cloud API). One Meta app serves all clinics; each clinic has its own WhatsApp account,
-number and access token. The keys come from the admin panel (see service.py), never from the server's environment.
+number and access token (see service.py for where the keys come from).
 
 Formats: https://developers.facebook.com/documentation/business-messaging/whatsapp/
 """
@@ -84,8 +84,8 @@ class MetaGateway:
     name = "meta"
     live = True
 
-    def __init__(self, account, app_secret: str, token: str):
-        self._waba, self._sender, self._number = account.account_ref, account.sender_ref, account.number
+    def __init__(self, waba_id: str, phone_number_id: str, number: str | None, app_secret: str, token: str):
+        self._waba, self._sender, self._number = waba_id, phone_number_id, number
         self._secret, self._token = app_secret, token
         self.account = f"meta:{self._waba}"
 
@@ -215,7 +215,7 @@ def check_account(app_id: str, app_secret: str, token: str, waba: str, sender: s
     ends = info.get("expires_at") or 0  # 0: never
     return {"number": plus(row.get("display_phone_number")), "verified_name": row.get("verified_name") or "",
             "quality": row.get("quality_rating") or "",
-            "token_expires_at": datetime.fromtimestamp(ends, timezone.utc).isoformat() if ends else None}
+            "token_expires_at": datetime.fromtimestamp(ends, timezone.utc) if ends else None}
 
 
 # ---------- webhook ----------
@@ -251,7 +251,8 @@ def _text(m: dict) -> str | None:
 
 
 def events(payload: dict) -> list[Event]:
-    """Meta's webhook call in our own words. What we do not use is left out: old chats and the phone's contacts are never read."""
+    """Meta's webhook call in our own words. What we do not use is left out: old chats and the phone's contacts are never read.
+    account_update is read by whatsapp_connect."""
     out: list[Event] = []
     for entry in payload.get("entry") or []:
         waba = str(entry.get("id") or "")
@@ -288,12 +289,8 @@ def events(payload: dict) -> list[Event]:
                 if status in STATUSES:
                     out.append(Event("wording", account_ref=waba, status=status, detail=_reason(v.get("reason")) if status != "approved" else None,
                                      ref=f"{v.get('message_template_name')}/{v.get('message_template_language')}"))
-            elif field == "account_update" and v.get("event") in ("PARTNER_REMOVED", "ACCOUNT_OFFBOARDED", "ACCOUNT_RECONNECTED"):
-                out.append(Event("account", account_ref=str((v.get("waba_info") or {}).get("waba_id") or waba),
-                                 status="back" if v["event"] == "ACCOUNT_RECONNECTED" else "lost",
-                                 detail=_reason((v.get("disconnection_info") or {}).get("reason"))))
     return out
 
 
-def expired(token_expires_at: str | None, within: timedelta = timedelta(0)) -> bool:
-    return bool(token_expires_at) and datetime.fromisoformat(token_expires_at) <= datetime.now(timezone.utc) + within
+def expired(token_expires_at: datetime | None, within: timedelta = timedelta(0)) -> bool:
+    return token_expires_at is not None and token_expires_at <= datetime.now(timezone.utc) + within

@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 from app.core import permissions as perm
 from app.core.db import get_db
 from app.core.security import Principal, current_principal, require
-from app.modules import actions, audit, outreach, patients, sync, templates
+from app.modules import actions, audit, outreach, patients, reports, sync, templates, whatsapp_send
+from app.modules import whatsapp_connect as whatsapp
 from app.modules.connectors import service
 from app.modules.connectors.http import ConnectorError
 from app.modules.connectors.registry import PROVIDERS, get_provider
@@ -65,12 +66,14 @@ def overview(p: Principal = Depends(current_principal), db: Session = Depends(ge
 
     sms_ok, sms_label = outreach.sms_summary(tenant)
     wa_ok, wa_label = outreach.whatsapp_summary(db, tenant, templates.whatsapp_counts(db, tenant)["ready"])
+    wa_setup = whatsapp_send.setup(db, tenant)
     email_ok, email_label = outreach.email_summary(tenant)
     channels = [
         {"key": "sms", "name": "SMS (Twilio)", "logo": "SMS", "healthy": sms_ok, "status_label": sms_label},
         {"key": "email", "name": "Email (SendGrid)", "logo": "EML", "healthy": email_ok, "status_label": email_label},
-        {"key": "whatsapp", "name": "WhatsApp Business", "logo": "WA", "healthy": wa_ok, "status_label": wa_label,
-         "connected": bool(tenant.whatsapp_from_number)},
+        # `state` is about the clinic's own Meta connection. `setup` says which window to open.
+        {**whatsapp.card(db, p.tenant_id), "setup": wa_setup, "status_label": wa_label, "connected": bool(tenant.whatsapp_from_number),
+         **({"healthy": wa_ok} if wa_setup == "number" else {})},
         {"key": "call", "name": "Phone call tasks", "logo": "CAL", "healthy": True,
          "status_label": "Enabled · routes to front desk"},
     ]
@@ -148,7 +151,9 @@ def recent_events(connection_id: uuid.UUID, p: Principal = Depends(require(perm.
 @router.post("/{connection_id}/webhook/replay")
 def replay_webhooks(connection_id: uuid.UUID, p: Principal = Depends(require(perm.CONNECTIONS_MANAGE)), db: Session = Depends(get_db)):
     conn = _owned(db, p, connection_id)
-    return {"replayed": sync.replay_failed_webhooks(db, conn)}
+    replayed = sync.replay_failed_webhooks(db, conn)
+    reports.attribute_outcomes(db, conn.tenant_id)
+    return {"replayed": replayed}
 
 
 # ---------- CSV pipe ----------

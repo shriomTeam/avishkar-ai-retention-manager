@@ -70,6 +70,16 @@ const EXACT: Record<string, string> = {
   "Phone number must be in international format, for example +16025550100": "Le numéro doit être au format international, par exemple +33612345678",
   "This number is already used by another clinic": "Ce numéro est déjà utilisé par une autre clinique",
   "Only an approved WhatsApp message can be sent to Meta": "Seul un message WhatsApp approuvé peut être envoyé à Meta",
+  // Connect WhatsApp
+  "WhatsApp is not available yet": "WhatsApp n'est pas encore disponible",
+  "This WhatsApp number or account is already in use and cannot be connected here": "Ce numéro ou ce compte WhatsApp est déjà utilisé et ne peut pas être connecté ici",
+  "WhatsApp is already connected. Disconnect it first": "WhatsApp est déjà connecté. Déconnectez-le d'abord",
+  "Sign in with Meta again to reconnect": "Reconnectez-vous avec Meta pour rétablir la connexion",
+  "The sign-in window expired. Start again": "La fenêtre de connexion a expiré. Recommencez",
+  "Meta did not accept the sign-in. Start again": "Meta n'a pas accepté la connexion. Recommencez",
+  "Could not reach Meta. Try again in a minute": "Impossible de joindre Meta. Réessayez dans une minute",
+  "That WhatsApp account is not available with this sign-in": "Ce compte WhatsApp n'est pas accessible avec cette connexion",
+  "That number does not belong to that WhatsApp account": "Ce numéro n'appartient pas à ce compte WhatsApp",
   // why a message template is refused
   "WhatsApp needs words between two details": "WhatsApp exige des mots entre deux détails",
   "A WhatsApp message may not start with a detail": "Un message WhatsApp ne peut pas commencer par un détail",
@@ -136,6 +146,8 @@ const frDate = (m: RegExpMatchArray, i: number) => `${m[i + 2]}/${m[i + 1]}/${m[
 const stepFr = (name: string) => ({ "Thank-you": "Remerciement", Reminder: "Rappel", "Follow-up": "Relance", Call: "Appel" } as Record<string, string>)[name] ?? name;
 
 const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
+  [/^This message names a prescription medicine: "(.+)"$/, (m) => `Ce message nomme un médicament sur ordonnance : « ${m[1]} »`],
+  [/^Messages are paused\. Turn them on again to send\.$/, () => "Les messages sont en pause. Réactivez-les pour envoyer."],
   [/^Take out "(.+)": a message may not name a prescription medicine$/, (m) => `Retirez « ${m[1]} » : un message ne peut pas nommer un médicament sur ordonnance`],
   [/^Names a prescription medicine: (.+)$/, (m) => `Nomme un médicament sur ordonnance : ${m[1]}`],
   [/^Unknown detail: (.+)$/, (m) => `Détail inconnu : ${m[1]}`],
@@ -185,7 +197,7 @@ const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^(.+): choose when it happens and what it does$/, (m) => `${stepFr(m[1])} : choisissez quand elle a lieu et ce qu'elle fait`],
   [/^A workflow has at most (\d+) steps$/, (m) => `Un parcours compte au plus ${m[1]} étapes`],
   [/^(\d+) patients? needs? you today$/, (m) => `${m[1]} ${plural(+m[1], "patient a", "patients ont")} besoin de vous aujourd'hui`],
-  [/^(.+), (\d+) (\w+) · (\d+) contacted · (\d+) completed yesterday · \$([\d,]+) recovered this week$/,
+  [/^(.+), (\d+) (\w+) · (\d+) contacted · (\d+) completed yesterday · ((?:CA\$|CHF |\$|€|£)[\d,]+) recovered this week$/,
     (m) => `${DAYS[m[1]] ?? m[1]} ${m[2]} ${FULL_MONTHS[m[3]] ?? m[3]} · ${m[4]} ${plural(+m[4], "contacté", "contactés")} · ${m[5]} terminés hier · ${money(m[6])} récupérés cette semaine`],
   // Why a patient is on the Today list: "Top spender, 100 days overdue", "Package ends in 5 days" ...
   [/^(?:(?:Top spender|High spender|\d+ days overdue|Package ends (?:today|in \d+ days?)|Missed last appointment)(?:, |$))+$/, (m) =>
@@ -199,9 +211,9 @@ const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
       if ((x = part.match(/^Package ends in (\d+) days?$/))) return `Le forfait se termine dans ${x[1]} ${plural(+x[1], "jour", "jours")}`;
       return part;
     }).map((x, i) => (i ? x.charAt(0).toLowerCase() + x.slice(1) : x)).join(", ")],
-  [/^(.+?) · overdue by (\d+) days · (\$[\d,]+) LTV$/, (m) => `${m[1]} · ${m[2]} jours de retard · ${ltv(m[3])}`],
-  [/^(.+) · (\d+) days since last visit · (\$[\d,]+) LTV$/, (m) => `${m[1]} · ${m[2]} jours depuis la dernière visite · ${ltv(m[3])}`],
-  [/^(.+?) · (\$[\d,]+) LTV$/, (m) => `${m[1]} · ${ltv(m[2])}`],
+  [/^(.+?) · overdue by (\d+) days · ((?:CA\$|CHF |\$|€|£)[\d,]+) LTV$/, (m) => `${m[1]} · ${m[2]} jours de retard · ${ltv(m[3])}`],
+  [/^(.+) · (\d+) days since last visit · ((?:CA\$|CHF |\$|€|£)[\d,]+) LTV$/, (m) => `${m[1]} · ${m[2]} jours depuis la dernière visite · ${ltv(m[3])}`],
+  [/^(.+?) · ((?:CA\$|CHF |\$|€|£)[\d,]+) LTV$/, (m) => `${m[1]} · ${ltv(m[2])}`],
   [/^(.+?) · overdue by (\d+) days$/, (m) => `${m[1]} · ${m[2]} jours de retard`],
   [/^(\d+) days since last visit, usual gap is (\d+)$/, (m) => `${m[1]} jours depuis la dernière visite, intervalle habituel : ${m[2]}`],
   [/^(\d+) days since last visit$/, (m) => `${m[1]} jours depuis la dernière visite`],
@@ -214,7 +226,7 @@ const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^Spend down (\d+)% vs the 6 months before$/, (m) => `Dépenses en baisse de ${m[1]} % par rapport aux 6 mois précédents`],
   [/^(\d+) session\(s\) left on a package that expires in (\d+) days$/, (m) => `${m[1]} séance(s) restante(s) sur un forfait qui expire dans ${m[2]} jours`],
   [/^([↑↓]) (\d+) since last week$/, (m) => `${m[1]} ${m[2]} depuis la semaine dernière`],
-  [/^\+\$([\d,]+) revenue$/, (m) => `+${money(m[1])} de revenus`],
+  [/^\+((?:CA\$|CHF |\$|€|£)[\d,]+) revenue$/, (m) => `+${money(m[1])} de revenus`],
   [/^of ([\d,]+) patients$/, (m) => `sur ${m[1].replace(/,/g, " ")} patients`],
   [/^(\d+)% of dormant$/, (m) => `${m[1]} % des inactifs`],
   [/^(\d+) days$/, (m) => `${m[1]} jours`],
@@ -243,8 +255,11 @@ function frAction(s: string) {
   const [kind, rest] = s.split(/ by (?=text message|email|WhatsApp message|phone call)/);
   return `${EXACT[kind] ?? kind} par ${rest.split(" + ").map((c) => CH[c] ?? c).join(" + ")}`;
 }
-const money = (digits: string) => `${Math.round(Number(digits.replace(/,/g, ""))).toLocaleString("fr-FR")} $`;
-const ltv = (usd: string) => `${money(usd.slice(1))} de valeur à vie`;
+const money = (amount: string) => {
+  const symbol = amount.match(/^\D+/)?.[0] ?? "$";
+  return `${Math.round(Number(amount.slice(symbol.length).replace(/,/g, ""))).toLocaleString("fr-FR")} ${symbol.trim()}`;
+};
+const ltv = (amount: string) => `${money(amount)} de valeur à vie`;
 
 // Nurture card lines carry ISO dates (so the rules above can read them); in English show them as "Dec 16, 2026".
 const NURTURE_LINE = / · (visited|due|overdue by) /;

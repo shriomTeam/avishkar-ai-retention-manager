@@ -281,8 +281,9 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
             guest_external_id=key, service_name=service[:200], provider_name=(get(row, "provider") or None),
             service_category=get(row, "category")[:200] or None,
             start_at=start, booked_at=importer.to_utc(bd, bt, tz) if bd else None,
-            status=importer.visit_status(get(row, "status"), start, now),
-            price=importer.parse_money(get(row, "price")), invoice_external_id=None))
+            status=importer.visit_status(get(row, "status"), start, now), status_inferred=not get(row, "status"),
+            price=importer.parse_money(get(row, "price")), invoice_external_id=None,
+            booking_channel=patients.normalize_booking_channel(get(row, "booking_channel"))))
         skey = importer.norm(service)[:200]
         s = services.setdefault(skey, {"name": service[:300], "category": get(row, "category")[:300] or None, "visits": 0})
         s["visits"] += 1
@@ -291,23 +292,28 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
         raise NurtureError("No row could be read. Check the date and service columns." +
                            (f" First problem: {skipped[0]}" if skipped else ""))
 
-    norm = Normalizer(db, tenant.id, SOURCE)
+    norm = Normalizer(db, tenant.id, SOURCE, keep_blanks=True)
+    visit_events = [CanonicalEvent.upsert(v) for v in visits]
+    stored = patients.load_by_external(db, patients.Patient, tenant.id, SOURCE, clients)
+    norm.prefetch(visit_events)  # in batches: one query for each row is too slow for a large file
     for c in clients.values():
-        existing = patients.find_patient_by_external(db, tenant.id, SOURCE, c.key)
+        existing = stored.get(c.key)
         # No consent column: the tick box decides for new clients; known clients keep what they had.
-        sms = c.sms if c.sms is not None else (consent or bool(existing and existing.sms_opt_in))
-        mail = c.email_ok if c.email_ok is not None else (consent or bool(existing and existing.email_opt_in))
+        said = {"sms_opt_in": c.sms, "email_opt_in": c.email_ok}
         norm.apply_one(CanonicalEvent.upsert(GuestDTO(
             external_id=c.key, first_name=c.first[:100], last_name=c.last[:100], email=c.email or None,
-            phone=c.phone or None, sms_opt_in=sms, email_opt_in=mail, gender=c.gender)))
-    for v in visits:
-        norm.apply_one(CanonicalEvent.upsert(v))
+            phone=c.phone or None, gender=c.gender,
+            **{k: consent if v is None else v for k, v in said.items()},
+            no_column=frozenset(k for k, v in said.items() if v is None and existing))))
+    norm.apply(visit_events)
+    norm.record_history()
     patients.recompute_stats(db, tenant.id, now=now, patient_ids=norm.touched)
 
     new_services = learn_services(db, tenant, services)
     journeys = refresh_journeys(db, tenant, now)
     stats = {"rows": len(table.rows), "clients": len(clients), "visits": len(visits), "skipped": len(skipped),
              "services": len(services), "new_services": new_services, "journeys": journeys}
+    stats.update({k: norm.stats[k] for k in ("anonymised_skipped", "do_not_contact") if norm.stats[k]})
     db.add(NurtureImport(tenant_id=tenant.id, filename=filename[:200], sheet=table.sheet[:200],
                          signature=importer.header_signature(table.headers), mapping=mapping,
                          options={"consent": consent, "date_order": order}, stats=stats, created_by=user_email))
@@ -488,7 +494,9 @@ def refresh_journeys(db: Session, tenant: Tenant, now: datetime | None = None) -
     last: dict[tuple, tuple] = {}  # (patient, family) -> (start, service name, interval)
     next_appt: dict[uuid.UUID, datetime] = {}
     for a in db.scalars(select(patients.Appointment).where(patients.Appointment.tenant_id == tenant.id,
-                                                           patients.Appointment.status.in_(("closed", "booked")))):
+                                                           patients.Appointment.status.in_(("closed", "booked")),
+                                                           patients.Appointment.patient_id.not_in(select(patients.Patient.id).where(
+                                                               patients.Patient.anonymised_at.is_not(None))))):
         if a.status == "booked" and a.start_at > now:
             if a.patient_id not in next_appt or a.start_at < next_appt[a.patient_id]:
                 next_appt[a.patient_id] = a.start_at

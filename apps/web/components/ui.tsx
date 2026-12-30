@@ -15,12 +15,13 @@ export function Crumb({ items }: { items: string[] }) {
   );
 }
 
-export function Metric({ label, value, delta, down }: { label: string; value: string; delta?: string | null; down?: boolean }) {
+export function Metric({ label, value, delta, down, note, className }: { label: string; value: string; delta?: string | null; down?: boolean; note?: string | null; className?: string }) {
   return (
-    <div className="metric">
+    <div className={`metric${className ? ` ${className}` : ""}`}>
       <div className="metric__label">{label}</div>
       <div className="metric__value">{value}</div>
       {delta ? <div className={`metric__delta${down ? " metric__delta--down" : ""}`}>{delta}</div> : null}
+      {note ? <div className="metric__note">{note}</div> : null}
     </div>
   );
 }

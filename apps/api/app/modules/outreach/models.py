@@ -1,7 +1,8 @@
 import uuid
 from datetime import datetime
+from decimal import Decimal
 
-from sqlalchemy import DateTime, ForeignKey, String, Text
+from sqlalchemy import DateTime, ForeignKey, Numeric, String, Text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -25,6 +26,14 @@ class Message(Base):
     provider_message_id: Mapped[str | None] = mapped_column(String(128), index=True)
     status: Mapped[str] = mapped_column(String(16), default="queued")  # queued | sent | delivered | failed | received
     error: Mapped[str | None] = mapped_column(String(200))
+    sentiment: Mapped[str | None] = mapped_column(String(16))  # replies: positive | neutral | negative
+    # WhatsApp only. Set when delivered, with the rate in force then (see the whatsapp module). No cost: unpriced.
+    wa_country: Mapped[str | None] = mapped_column(String(2))
+    wa_category: Mapped[str | None] = mapped_column(String(16))  # set by whoever sends it
+    wa_rate: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    wa_cost: Mapped[Decimal | None] = mapped_column(Numeric(12, 6))
+    wa_currency: Mapped[str | None] = mapped_column(String(3))
+    wa_delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Stops a second send of the same action, even if the queue delivers the task twice.
     idempotency_key: Mapped[str | None] = mapped_column(String(80), unique=True)
     created_at: Mapped[datetime] = created_col()

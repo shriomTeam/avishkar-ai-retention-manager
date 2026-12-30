@@ -10,16 +10,20 @@ from app.modules.whatsapp_send.base import (
     slots_in_order,
     variables,
 )
+from app.modules.whatsapp_send.meta import events, signed
 from app.modules.whatsapp_send.service import (
+    disconnect,
     expected_accounts,
     gateway,
     managed_number,
-    mark_account,
     meta_keys,
     problem,
+    setup,
     tenant_by_sender,
     usable,
+    use_connected,
 )
 
-__all__ = ["ContentError", "ContentGone", "Event", "Gateway", "SetupError", "expected_accounts", "gateway", "managed_number",
-           "mark_account", "meta_keys", "numbered", "problem", "slots_in_order", "tenant_by_sender", "usable", "variables"]
+__all__ = ["ContentError", "ContentGone", "Event", "Gateway", "SetupError", "disconnect", "events", "expected_accounts", "gateway",
+           "managed_number", "meta_keys", "numbered", "problem", "setup", "signed", "slots_in_order", "tenant_by_sender", "usable",
+           "use_connected", "variables"]

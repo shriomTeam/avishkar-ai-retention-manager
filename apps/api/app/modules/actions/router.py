@@ -10,11 +10,12 @@ from sqlalchemy.orm import Session
 
 from app.core import permissions as perm
 from app.core.db import get_db
+from app.core.message_rules import MedicineNamed
 from app.core.security import Principal, require
 from app.modules import outreach, patients, reports, rules, templates
 from app.modules.actions import service
 from app.modules.actions.models import Action
-from app.modules.tenancy import get_tenant, tenant_setting
+from app.modules.tenancy import get_tenant, money_text, tenant_setting
 
 router = APIRouter(tags=["actions"])
 
@@ -27,6 +28,7 @@ class ApproveBody(BaseModel):
     subject: str | None = Field(None, max_length=200)
     why: Literal["tone", "length", "wrong", "personal", "other"] | None = None  # why staff changed the text, for Avishkar
     share: bool = False  # staff let Avishkar read the new text
+    confirm_medicine: bool = False
 
 
 class BulkBody(BaseModel):
@@ -67,6 +69,8 @@ def _handle(fn, *args, **kw):
         raise HTTPException(404, "Action not found") from None
     except service.ActionError as exc:
         raise HTTPException(409, str(exc)) from None
+    except MedicineNamed as exc:
+        raise HTTPException(428, str(exc)) from None  # 428: the screen asks "Send anyway?"
 
 
 def _day_bounds(tz: ZoneInfo, now: datetime):
@@ -213,7 +217,7 @@ def today(view: str = "today", p: Principal = Depends(require(perm.PATIENTS_VIEW
     return {
         "heading": f"{n} patient{'s' if n != 1 else ''} need{'' if n != 1 else 's'} you today",
         "sub": f"{local_now:%A}, {local_now.day} {local_now:%B} · {counts['contacted']} contacted · "
-               f"{yesterday_n} completed yesterday · ${week_rev:,.0f} recovered this week",
+               f"{yesterday_n} completed yesterday · {money_text(tenant, week_rev)} recovered this week",
         "counts": counts,
         "cards": [_card(a, by_id.get(a.patient_id), tenant) for a in rows],
         "footer": {"completed_today": done_n, "bookings_revenue": float(reports.revenue_between(db, p.tenant_id, day_start, day_end)[0])},
@@ -284,7 +288,8 @@ def bulk_send(body: BulkSendBody, p: Principal = Depends(require(perm.MESSAGES_B
 def approve(action_id: uuid.UUID, body: ApproveBody | None = None, p: Principal = Depends(require(perm.MESSAGES_SEND)),
             db: Session = Depends(get_db)):
     body = body or ApproveBody()
-    result = _handle(service.send_card, db, p.tenant_id, action_id, p.email, body.body, body.subject, body.why, body.share)
+    result = _handle(service.send_card, db, p.tenant_id, action_id, p.email, body.body, body.subject, body.why, body.share,
+                     body.confirm_medicine)
     db.commit()  # approvals and outbox rows are one transaction; then hand off
     service.dispatch_outbox(db)
     return {"ok": True, **result}
@@ -298,7 +303,7 @@ def approve_bulk(body: BulkBody, p: Principal = Depends(require(perm.MESSAGES_BU
             with db.begin_nested():
                 service.send_card(db, p.tenant_id, aid, p.email)  # every channel ticked on the card
             ok += 1
-        except (LookupError, service.ActionError) as exc:
+        except (LookupError, service.ActionError, MedicineNamed) as exc:
             failed.append({"id": str(aid), "error": str(exc)})
     db.commit()
     service.dispatch_outbox(db)

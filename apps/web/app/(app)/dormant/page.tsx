@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { post, useApi, money } from "@/lib/api";
@@ -6,6 +7,7 @@ import { useToast } from "@/components/toast";
 import { Crumb, Empty, ErrorState, Loading, MenuChip, Metric } from "@/components/ui";
 import { ClientFileModal } from "@/components/client-file-upload";
 import { useT } from "@/lib/i18n";
+import { PermissionLink } from "@/components/permission";
 import { useCan } from "@/components/me";
 import { CampaignWizard } from "@/components/bulk-email";
 
@@ -79,7 +81,7 @@ export default function DormantPage() {
             <tbody>
               {rows.map((p) => (
                 <tr key={p.patient_id}>
-                  <td><div className="table__name">{p.name}</div><div className="table__sub">{p.sub}</div></td>
+                  <td><div className="table__name"><Link href={`/patients/${p.patient_id}`} className="name-link">{p.name}</Link></div><div className="table__sub">{p.sub}</div><PermissionLink patientId={p.patient_id} /></td>
                   <td>{p.days ?? "–"} {t("days")}</td>
                   <td style={{ color: "var(--av-text-muted)", fontSize: 13 }}>{ts(p.history)}</td>
                   <td>{money(p.ltv)}</td>

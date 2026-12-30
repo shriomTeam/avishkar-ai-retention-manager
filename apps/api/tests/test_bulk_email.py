@@ -11,9 +11,10 @@ from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.core.db import get_db
+from app.core.message_rules import MedicineNamed
 from app.core.security import Principal, current_principal
 from app.main import create_app
-from app.modules import actions, outreach, patients
+from app.modules import actions, outreach, patients, tenancy
 from app.modules.campaigns import service as csvc
 from app.modules.campaigns import templating
 from app.modules.outreach.providers import ProviderError
@@ -65,6 +66,22 @@ def deliver(db, campaign, now=NOON):
     """What the queue does: send every waiting card of the campaign."""
     ids = list(db.scalars(select(actions.Action.id).where(actions.Action.campaign_id == campaign.id)))
     return [outreach.send_action(db, i, now) for i in ids]
+
+
+def test_a_campaign_that_names_a_medicine_asks_first(db, tenant, make_patient, mail):
+    dormant(db, make_patient)
+    botox = csvc.Template(subject="Botox week", body="Hi {first_name}, {clinic_name} has times free.")
+    with pytest.raises(MedicineNamed):
+        run(db, tenant, template=botox)
+    campaign, created = csvc.create(db, tenant, "owner@example.com", uuid.uuid4(), botox, ALL, confirm_medicine=True)
+    assert created and campaign.recipients == 1
+
+
+def test_no_campaign_while_messages_are_paused(db, tenant, make_patient, mail):
+    dormant(db, make_patient)
+    tenancy.set_sending_paused(db, tenant, True)
+    with pytest.raises(csvc.CampaignError, match="paused"):
+        run(db, tenant)
 
 
 # ---------- who is left out (decided on the server) ----------

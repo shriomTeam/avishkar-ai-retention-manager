@@ -14,12 +14,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.message_rules import MedicineNamed, medicine_named
 from app.modules import actions, audit, outreach, patients
 from app.modules.campaigns import templating
 from app.modules.campaigns.models import Campaign
 from app.modules.outreach import email_config
 from app.modules.patients import Patient
-from app.modules.tenancy import Tenant, demo_mode, quiet_hours_off, tenant_lang
+from app.modules.tenancy import Tenant, demo_mode, quiet_hours_off, sending_paused, tenant_lang
 
 REASONS = ("unsubscribed", "no_consent", "no_email", "no_phone", "skipped", "future_booking", "contacted_recently")
 CHANNELS = ("email", "sms")  # the order they are sent in
@@ -257,14 +258,20 @@ def _schedule(tenant: Tenant, n: int, now: datetime) -> list[datetime]:
 
 
 def create(db: Session, tenant: Tenant, user_email: str, request_id: uuid.UUID, t: Template, sel: Selection,
-           expected: int | None = None, channels=("email",)) -> tuple[Campaign, bool]:
+           expected: int | None = None, channels=("email",), confirm_medicine: bool = False) -> tuple[Campaign, bool]:
     """Queue the campaign. Returns (campaign, created). The same request id again returns the first campaign and
     sends nothing new, so a double click or a retry cannot send an email twice."""
     existing = db.scalar(select(Campaign).where(Campaign.tenant_id == tenant.id, Campaign.request_id == request_id))
     if existing is not None:
         return existing, False
+    if sending_paused(tenant):
+        raise CampaignError(actions.PAUSED, 409)
     channels = pick_channels(channels)
     clean = validate(t, channels)
+    written = [clean.subject, clean.body] if "email" in channels else []
+    medicine = medicine_named("\n".join(written + ([clean.sms_body] if "sms" in channels else [])), ignore=tenant.name)
+    if medicine and not confirm_medicine:
+        raise MedicineNamed(medicine)
     problem = outreach.email_setup_problem(tenant) if "email" in channels else None
     if problem:
         raise CampaignError(problem, 409)
@@ -315,6 +322,9 @@ def create(db: Session, tenant: Tenant, user_email: str, request_id: uuid.UUID, 
             queued.append(p.id)
     campaign.recipients = len(queued)
     actions.withdraw_today_cards(db, tenant.id, queued)
+    if medicine:
+        audit.record(db, tenant.id, "medicine_confirmed", f"Campaign sent with a medicine name ({medicine})",
+                     actor_type="user", actor_id=user_email, meta={"campaign_id": str(campaign.id)})
     what = {"email": "email", "sms": "text message"}
     audit.record(db, tenant.id, "campaign_created",
                  f"Campaign ({' and '.join(what[c] for c in channels)}) queued for {len(queued)} dormant patients: {clean.subject or clean.sms_body}"[:200],

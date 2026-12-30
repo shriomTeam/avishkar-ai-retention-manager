@@ -10,7 +10,7 @@ import { timeZones } from "@/lib/timezones";
 type User = { id: string; email: string; name: string; role: string };
 type Clinic = {
   id: string; name: string; location: string; timezone: string; sms_from_number: string | null; created_at: string;
-  users: User[]; patients: number;
+  users: User[]; patients: number; in_use: boolean;
   messages: { in_use: number; in_review: number; waiting_cards: number };
   connections: { provider: string; center: string; state: string; last_synced_at: string | null }[];
 };
@@ -22,7 +22,7 @@ export default function AdminPage() {
 function Clinics() {
   const { data, error, loading, reload } = useApi<Clinic[]>("/admin/clinics");
   const [creating, setCreating] = useState(false);
-  const [addingTo, setAddingTo] = useState<Clinic | null>(null);
+  const [correcting, setCorrecting] = useState<Clinic | null>(null);
   const toast = useToast();
 
   const signInUrl = typeof window !== "undefined" ? `${window.location.origin}/login` : "/login";
@@ -31,7 +31,7 @@ function Clinics() {
     <>
         <section className="page page--active" style={{ margin: "0 auto" }}>
           <h1 className="h1">Clinics</h1>
-          <div className="sub">Create a clinic and its first owner. The owner then signs in with Google at <strong>{signInUrl}</strong> and starts setup (Connections, Settings, Team). Each clinic has its own message templates: open them from its row.</div>
+          <div className="sub">Create a clinic and its first owner. The owner then signs in with Google at <strong>{signInUrl}</strong> and starts setup (Connections, Settings, Team). Only the clinic&apos;s owners add people. Each clinic has its own message templates: open them from its row.</div>
           <div className="chips"><button className="chip chip--active" onClick={() => setCreating(true)}>+ Create clinic</button></div>
 
           {error ? <ErrorState message={error} onRetry={reload} /> : loading && !data ? <Loading rows={3} height={56} /> : !data || data.length === 0 ? (
@@ -58,7 +58,7 @@ function Clinics() {
                         <Link href={`/admin/clinics/${c.id}/templates`} aria-label={`Message templates for ${c.name}`}>{c.messages.in_use} in use{c.messages.in_review > 0 && `, ${c.messages.in_review} to approve`}</Link>
                         {c.messages.waiting_cards > 0 && <div className="table__sub">{c.messages.waiting_cards} patient {c.messages.waiting_cards === 1 ? "card has" : "cards have"} no message</div>}
                       </td>
-                      <td><button className="table__btn table__btn--ghost" onClick={() => setAddingTo(c)}>Add user</button></td>
+                      <td>{!c.in_use && <button className="table__btn table__btn--ghost" onClick={() => setCorrecting(c)}>Correct owner email</button>}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -69,8 +69,8 @@ function Clinics() {
 
       {creating && <CreateModal signInUrl={signInUrl} onClose={() => setCreating(false)}
         onDone={(msg) => { setCreating(false); toast(msg); void reload(); }} />}
-      {addingTo && <UserModal clinic={addingTo} onClose={() => setAddingTo(null)}
-        onDone={() => { setAddingTo(null); toast("User added. They can sign in with Google now."); void reload(); }} />}
+      {correcting && <OwnerEmailModal clinic={correcting} onClose={() => setCorrecting(null)}
+        onDone={() => { setCorrecting(null); toast("Owner email changed. They can sign in with Google now."); void reload(); }} />}
     </>
   );
 }
@@ -112,35 +112,27 @@ function CreateModal({ signInUrl, onClose, onDone }: { signInUrl: string; onClos
   );
 }
 
-function UserModal({ clinic, onClose, onDone }: { clinic: Clinic; onClose: () => void; onDone: () => void }) {
-  const [email, setEmail] = useState("");
-  const [name, setName] = useState("");
-  const [role, setRole] = useState("owner");
+function OwnerEmailModal({ clinic, onClose, onDone }: { clinic: Clinic; onClose: () => void; onDone: () => void }) {
+  const current = clinic.users.find((u) => u.role === "owner")?.email ?? "";
+  const [email, setEmail] = useState(current);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true); setErr(null);
-    try { await post(`/admin/clinics/${clinic.id}/users`, { email, name, role }); onDone(); }
-    catch (x) { setErr(x instanceof Error ? x.message : "Could not add user"); setBusy(false); }
+    try { await post(`/admin/clinics/${clinic.id}/owner-email`, { email }); onDone(); }
+    catch (x) { setErr(x instanceof Error ? x.message : "Could not change the email"); setBusy(false); }
   };
 
   return (
-    <Modal title={`Add user to ${clinic.name}`} sub="One email can belong to one clinic only." onClose={onClose}>
+    <Modal title={`Owner email for ${clinic.name}`} sub="Only for a typing error. This closes when the owner signs in." onClose={onClose}>
       <form onSubmit={submit}>
-        <label className="field">Google email<input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus /></label>
-        <label className="field">Name<input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={200} /></label>
-        <label className="field">Role
-          <select className="input" value={role} onChange={(e) => setRole(e.target.value)}>
-            <option value="owner">Owner</option>
-            <option value="staff">Staff</option>
-          </select>
-        </label>
+        <label className="field">Owner Google email<input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus /></label>
         {err && <div className="form-error" role="alert">{err}</div>}
         <div className="modal__actions">
           <button type="button" className="conn__btn" onClick={onClose}>Cancel</button>
-          <button className="conn__btn conn__btn--primary" disabled={busy}>{busy ? "Adding…" : "Add user"}</button>
+          <button className="conn__btn conn__btn--primary" disabled={busy || email.trim().toLowerCase() === current}>{busy ? "Saving…" : "Save email"}</button>
         </div>
       </form>
     </Modal>

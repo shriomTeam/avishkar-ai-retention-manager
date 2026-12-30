@@ -6,10 +6,10 @@ import { useToast } from "@/components/toast";
 import { Empty, ErrorState, Loading, Modal } from "@/components/ui";
 
 type Provider = "mock" | "twilio" | "meta";
-type MetaApp = { app_id: string; name: string; secret_saved: boolean; verify_token: string; updated_by: string; updated_at: string };
+type MetaApp = { app_id: string; name: string; on_server: boolean; secret_saved: boolean; verify_token: string | null; updated_by: string; updated_at: string | null };
 type Clinic = {
   id: string; name: string; provider: Provider; number: string | null; problem: string | null; messages_ready: number; messages_waiting: number;
-  meta: { account_ref: string; sender_ref: string; number: string; verified_name: string; quality: string; token_saved: boolean; token_expires_at: string | null; token_ends_soon: boolean } | null;
+  meta: { account_ref: string; sender_ref: string; number: string | null; verified_name: string | null; quality: string | null; connected_by: string | null; token_saved: boolean; token_expires_at: string | null; token_ends_soon: boolean } | null;
 };
 type Overview = { app: MetaApp | null; webhook_url: string; webhook_public: boolean; webhook_fields: string[]; api_version: string; scopes: string[]; clinics: Clinic[] };
 
@@ -35,7 +35,9 @@ function WhatsApp() {
       {error ? <ErrorState message={error} onRetry={reload} /> : loading && !data ? <Loading rows={3} height={80} /> : data && (
         <>
           <h2 className="h2" style={{ marginTop: 24 }}>1. Meta app</h2>
-          <AppForm data={data} onSaved={() => { toast("Meta app saved."); void reload(); }} />
+          {data.app?.on_server
+            ? <p style={small}>App <strong>{data.app.app_id}</strong> is set in the server&apos;s settings (META_APP_ID, META_APP_SECRET, META_WEBHOOK_VERIFY_TOKEN). Change it there.</p>
+            : <AppForm data={data} onSaved={() => { toast("Meta app saved."); void reload(); }} />}
           {data.app && <><h2 className="h2" style={{ marginTop: 24 }}>2. Incoming messages</h2><Webhook data={data} app={data.app} /></>}
           <h2 className="h2" style={{ marginTop: 24 }}>{data.app ? "3. " : "2. "}Clinics</h2>
           {data.clinics.length === 0 ? <Empty title="No clinics yet" text="Create a clinic first." /> : (
@@ -115,7 +117,7 @@ function Webhook({ data, app }: { data: Overview; app: MetaApp }) {
       <p style={small}>Enter these in the Meta app: WhatsApp &gt; Configuration &gt; Webhook. Without them, patient replies, STOP and delivery receipts do not arrive.</p>
       {!data.webhook_public && <p style={{ fontSize: 13, color: "var(--badge-critical)" }} role="alert">This server has no public https address, so Meta cannot reach it. Sending works; replies, STOP and receipts do not.</p>}
       {line("Callback URL", data.webhook_url)}
-      {line("Verify token", app.verify_token)}
+      {app.verify_token ? line("Verify token", app.verify_token) : <p style={small}>The verify token is META_WEBHOOK_VERIFY_TOKEN in the server&apos;s settings.</p>}
       <p style={small}>Then subscribe to: {data.webhook_fields.join(", ")}.</p>
     </div>
   );
@@ -152,6 +154,7 @@ function ClinicModal({ clinic, hasApp, scopes, onClose, onDone }: { clinic: Clin
           </select>
         </label>
         {provider === "meta" && (hasApp ? <>
+          {clinic.meta?.connected_by && <p style={small}>Connected by {clinic.meta.connected_by}. Saving here replaces that connection; the clinic can no longer disconnect it by itself.</p>}
           <p style={small}>Copy both IDs from the Meta app: WhatsApp &gt; API Setup.</p>
           <label className="field">WhatsApp Business Account ID<input className="input" value={f.account_ref} onChange={(e) => setF({ ...f, account_ref: e.target.value })} inputMode="numeric" required maxLength={64} /></label>
           <label className="field">Phone number ID<input className="input" value={f.sender_ref} onChange={(e) => setF({ ...f, sender_ref: e.target.value })} inputMode="numeric" required maxLength={64} /></label>

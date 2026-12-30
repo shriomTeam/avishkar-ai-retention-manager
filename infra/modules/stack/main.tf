@@ -55,6 +55,9 @@ locals {
     WHATSAPP_PROVIDER     = var.whatsapp_provider
     EMAIL_PROVIDER        = var.email_provider
     SENDGRID_FROM_EMAIL   = var.sendgrid_from_email
+    META_APP_ID           = var.meta_app_id
+    META_ES_CONFIG_ID     = var.meta_es_config_id
+    META_GRAPH_VERSION    = var.meta_graph_version
   }
 
   vpc        = { network = module.network.vpc_id, subnet = module.network.subnet_id }
@@ -68,6 +71,8 @@ locals {
     SENDGRID_API_KEY            = local.secret_ids["sendgrid-api-key"]
     SENDGRID_WEBHOOK_PUBLIC_KEY = local.secret_ids["sendgrid-webhook-public-key"]
     IDENTITY_API_KEY            = local.secret_ids["identity-api-key"]
+    META_APP_SECRET             = local.secret_ids["meta-app-secret"]
+    META_WEBHOOK_VERIFY_TOKEN   = local.secret_ids["meta-webhook-verify-token"]
   }
   secret_env_job = {
     DATABASE_URL = local.secret_ids["database-url"]
@@ -128,6 +133,8 @@ module "secrets" {
     "sendgrid-api-key"            = var.sendgrid_api_key
     "sendgrid-webhook-public-key" = var.sendgrid_webhook_public_key
     "identity-api-key"            = var.identity_api_key
+    "meta-app-secret"             = var.meta_app_secret
+    "meta-webhook-verify-token"   = var.meta_webhook_verify_token
   }
   project_id   = var.project_id
   prefix       = local.prefix
@@ -188,6 +195,7 @@ module "worker" {
     EMAIL_PROVIDER        = var.email_provider
     SENDGRID_FROM_EMAIL   = var.sendgrid_from_email
     PUBLIC_BASE_URL       = local.api_public_url
+    META_APP_ID           = var.meta_app_id # it sends WhatsApp messages and reads Meta's approvals
   }
   secret_env = local.secret_env_all
   depends_on = [google_project_service.apis, google_secret_manager_secret_iam_member.runtime]
@@ -280,8 +288,9 @@ module "migrate_job" {
   max_retries           = 0
   labels                = local.labels
   env                   = { ENV = var.env }
-  secret_env            = { DATABASE_URL = local.secret_ids["database-url"] }
-  depends_on            = [google_project_service.apis, google_secret_manager_secret_iam_member.runtime]
+  # SECRETS_KEY: a migration that fills the opt-out list must use the same key as the app.
+  secret_env = local.secret_env_job
+  depends_on = [google_project_service.apis, google_secret_manager_secret_iam_member.runtime]
 }
 
 # ---------------- Schedules ----------------

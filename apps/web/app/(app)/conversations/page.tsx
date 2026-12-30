@@ -1,8 +1,10 @@
 "use client";
+import { useMedicineGuard } from "@/components/medicine";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useCan } from "@/components/me";
 import { ApiError, post, useApi } from "@/lib/api";
+import { PermissionLink } from "@/components/permission";
 import { Crumb, Empty, ErrorState, Loading } from "@/components/ui";
 import { useToast } from "@/components/toast";
 import { locale, tr, useT } from "@/lib/i18n";
@@ -103,11 +105,12 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
       <div className="conv__head">
         <button className="table__btn table__btn--ghost conv__back" onClick={onBack}><i className="ti ti-arrow-left" /> {t("Back")}</button>
         <div>
-          <div className="conv__title">{patient.name}</div>
+          <div className="conv__title"><Link href={`/patients/${patient.id}`} className="name-link">{patient.name}</Link></div>
           <div className="conv__meta">
             <ChannelIcon channel={newest} />{" "}
             {viaEmail ? (patient.email ?? t("No email")) : (patient.phone ?? t("No phone"))}
             {!viaEmail && patient.sms_opted_out ? ` · ${t("Opted out of texts")}` : ""}{patient.whatsapp_opted_out ? ` · ${t("Opted out of WhatsApp")}` : ""}
+            {" · "}<PermissionLink patientId={id} />
           </div>
         </div>
         {data.auto_reply && <span className="conv__auto conv__auto--on">{t("Auto-reply on")}</span>}
@@ -148,6 +151,7 @@ function Draft({ d, patientId, waiting, autoReply, agent, onDone }: { d: Pending
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const toast = useToast();
+  const { guard, dialog } = useMedicineGuard();
   const run = async (fn: () => Promise<unknown>, ok: string) => {
     setBusy(true); setErr(null);
     try { await fn(); toast(ok); onDone(); } catch (x) { setErr(x instanceof ApiError || x instanceof Error ? x.message : t("Could not do that")); }
@@ -179,9 +183,10 @@ function Draft({ d, patientId, waiting, autoReply, agent, onDone }: { d: Pending
       <div className="draft__title"><i className="ti ti-sparkles" /> {t("AI draft reply · waiting for your approval")}</div>
       <textarea className="note__edit" value={text} maxLength={1000} onChange={(e) => setText(e.target.value)} aria-label={t("Draft reply")} />
       {err && <div className="form-error" role="alert">{err}</div>}
+      {dialog}
       <div className="draft__actions">
         <button className="table__btn" disabled={busy || !text.trim()}
-          onClick={() => run(() => post(`/actions/${d.id}/approve`, text !== d.draft ? { body: text } : {}), t("Reply approved. It goes out now."))}>{t("Approve & send")}</button>
+          onClick={() => run(() => guard((confirm_medicine) => post(`/actions/${d.id}/approve`, { ...(text !== d.draft ? { body: text } : {}), confirm_medicine })), t("Reply approved. It goes out now."))}>{t("Approve & send")}</button>
         <button className="table__btn table__btn--ghost" disabled={busy}
           onClick={() => run(() => post(`/actions/${d.id}/skip`), t("Draft skipped."))}>{t("Skip")}</button>
       </div>
@@ -197,10 +202,11 @@ function Composer({ patientId, name, channel, late, blocked, humanNeeded, onSent
   const [err, setErr] = useState<string | null>(null);
   const toast = useToast();
   const wa = channel === "whatsapp";
+  const { guard, dialog } = useMedicineGuard();
   const send = async () => {
     if (busy || !text.trim()) return;
     setBusy(true); setErr(null);
-    try { await post(`/conversations/${patientId}/send`, { text: text.trim(), channel }); setText(""); toast(wa ? t("WhatsApp message sent.") : t("Text sent.")); onSent(); }
+    try { await guard((confirm_medicine) => post(`/conversations/${patientId}/send`, { text: text.trim(), channel, confirm_medicine })); setText(""); toast(wa ? t("WhatsApp message sent.") : t("Text sent.")); onSent(); }
     catch (x) { setErr(x instanceof ApiError || x instanceof Error ? x.message : wa ? t("Could not send the message") : t("Could not send the text")); }
     setBusy(false);
   };
@@ -217,6 +223,7 @@ function Composer({ patientId, name, channel, late, blocked, humanNeeded, onSent
       </div>
       {err && <div className="form-error" role="alert">{err}</div>}
       <div className="draft__help">{wa ? t("Goes out now on WhatsApp, because the patient wrote there. Sending your own message closes any open reply card for this patient. Messages go out only between 9:00 and 21:00 clinic time.") : t("Goes out now as a text. Sending your own text closes any open reply card for this patient. Texts go out only between 9:00 and 21:00 clinic time.")}</div>
+      {dialog}
     </form>
   );
 }

@@ -61,6 +61,7 @@ def create_app() -> FastAPI:
     from app.modules.brand.router import router as brand_router
     from app.modules.campaigns.router import router as campaigns_router
     from app.modules.connectors.router import router as connectors_router
+    from app.modules.erasure.router import router as erasure_router
     from app.modules.nurture.router import router as nurture_router
     from app.modules.outreach.router import public_router as unsubscribe_router
     from app.modules.outreach.router import router as outreach_router
@@ -69,15 +70,23 @@ def create_app() -> FastAPI:
     from app.modules.sync.router import router as sync_router
     from app.modules.templates.router import router as templates_router
     from app.modules.tenancy.router import router as tenancy_router
+    from app.modules.timeline.router import router as timeline_router
     from app.modules.translation.router import router as translation_router
     from app.modules.webhooks.router import router as webhooks_router
+    from app.modules.whatsapp.router import router as whatsapp_cost_router
+    from app.modules.whatsapp_connect import check_config as check_whatsapp_config
+    from app.modules.whatsapp_connect.router import router as whatsapp_router
+    from app.modules.whatsapp_connect.router import webhook_router as whatsapp_webhook_router
     from app.modules.whatsapp_send.router import router as whatsapp_admin_router
 
+    check_whatsapp_config()  # mock mode never starts outside a laptop
+
     guard = [Depends(check_origin)]
-    for r in (admin_router, tenancy_router, audit_router, brand_router, campaigns_router, connectors_router, outreach_router, sync_router, actions_router, rules_router, reports_router, translation_router, nurture_router, templates_router, whatsapp_admin_router):
+    for r in (admin_router, tenancy_router, audit_router, brand_router, campaigns_router, connectors_router, outreach_router, sync_router, actions_router, rules_router, reports_router, translation_router, nurture_router, templates_router, timeline_router, erasure_router, whatsapp_cost_router, whatsapp_router, whatsapp_admin_router):
         app.include_router(r, prefix="/api", dependencies=guard)
     app.include_router(unsubscribe_router, prefix="/api")  # public: the patient has no session; the token is the proof
     app.include_router(webhooks_router)  # public, signature checked
+    app.include_router(whatsapp_webhook_router)  # public: Meta signs every call
     return app
 
 

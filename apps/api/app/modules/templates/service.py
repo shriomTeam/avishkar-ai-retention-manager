@@ -511,21 +511,21 @@ def register_whatsapp(db: Session, tenant_id: uuid.UUID, template_id: uuid.UUID)
                 t.wa_sid = gw.create_wording(name=name, language=t.language, text=whatsapp_send.numbered(t.wa_body) + OPT_OUT_LINES[t.language],
                                              samples=[samples[s] for s in whatsapp_send.slots_in_order(t.wa_body)])
             answer = gw.ask(t.wa_sid, name)
-        except whatsapp.ContentError as exc:
+        except whatsapp_send.ContentError as exc:
             log.warning("whatsapp template %s was not sent to Meta: %s", t.id, exc)
             emit("whatsapp_template_failed", severity="WARNING", tenant_id=tenant_id, ref=t.id, error=exc)
             answer = ("error", str(exc))
         return t, list(dict.fromkeys(again + _whatsapp_answer(db, t, *answer)))
     try:
         return t, _whatsapp_check(db, t, gw)
-    except whatsapp.ContentError as exc:
+    except whatsapp_send.ContentError as exc:
         raise TemplateError(str(exc)) from None
 
 
-def _whatsapp_check(db: Session, t: MessageTemplate, gw: whatsapp.Gateway) -> list[uuid.UUID]:
+def _whatsapp_check(db: Session, t: MessageTemplate, gw: whatsapp_send.Gateway) -> list[uuid.UUID]:
     try:
         answer = gw.check(t.wa_sid)
-    except whatsapp.ContentGone as exc:
+    except whatsapp_send.ContentGone as exc:
         t.wa_sid, answer = None, ("error", str(exc))  # an admin can send it again
     return _whatsapp_answer(db, t, *answer)
 
@@ -567,7 +567,7 @@ def refresh_whatsapp(db: Session, limit: int = 10) -> list[uuid.UUID]:
         try:
             gw = whatsapp_send.gateway(db, get_tenant(db, t.tenant_id))
             ids += _whatsapp_check(db, t, gw) if whatsapp_send.usable(gw, t.wa_account) else register_whatsapp(db, t.tenant_id, t.id)[1]
-        except whatsapp.ContentError as exc:
+        except whatsapp_send.ContentError as exc:
             log.warning("could not check whatsapp template %s: %s", t.id, exc)
             t.wa_checked_at = now  # try again later, with the others first
     return list(dict.fromkeys(ids))

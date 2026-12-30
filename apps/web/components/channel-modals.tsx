@@ -267,9 +267,10 @@ function BuyNew({ hasNumber, onDone, setErr }: { hasNumber: boolean; onDone: (m:
 
 /* ---------------------------------------------------------------- WhatsApp */
 
-type WhatsAppStatus = { mode: "twilio" | "meta" | "mock"; number: string | null; managed_number: string | null; needs_admin: boolean; number_in_account: boolean | null; covered_by_sms: boolean; webhook_url: string | null; messages_ready: number; messages_waiting: number };
+export type WhatsAppStatus = { mode: "twilio" | "meta" | "mock"; number: string | null; managed_number: string | null; needs_admin: boolean; number_in_account: boolean | null; covered_by_sms: boolean; webhook_url: string | null; messages_ready: number; messages_waiting: number };
 
-export function WhatsAppModal({ owner, onClose, onDone }: { owner: boolean; onClose: () => void; onDone: () => void }) {
+/** A number an Avishkar admin set up, or a sender in Twilio. Owners who sign in with Meta use whatsapp-connect.tsx. */
+export function WhatsAppNumberModal({ owner, onClose, onDone }: { owner: boolean; onClose: () => void; onDone: () => void }) {
   const { t } = useT();
   const { data, error, loading } = useApi<WhatsAppStatus>("/whatsapp");
   return (
@@ -281,8 +282,33 @@ export function WhatsAppModal({ owner, onClose, onDone }: { owner: boolean; onCl
   );
 }
 
-function WhatsAppForm({ data, owner, onClose, onDone }: { data: WhatsAppStatus; owner: boolean; onClose: () => void; onDone: () => void }) {
+/** The same words in both WhatsApp windows. */
+export function WhatsAppConsent({ checked, disabled, onChange }: { checked: boolean; disabled: boolean; onChange: (on: boolean) => void }) {
+  const { t } = useT();
+  return (
+    <>
+      <label className="upload__consent"><input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+        <span>{t("Our patients who agreed to text messages also agreed to WhatsApp messages. I checked our consent form.")}</span></label>
+      <p style={{ fontSize: 13, color: "var(--av-text-muted)" }}>{t("Without this, WhatsApp is offered only for patients who sent START to your WhatsApp number.")}</p>
+    </>
+  );
+}
+
+export function WhatsAppReady({ data }: { data: Pick<WhatsAppStatus, "messages_ready" | "messages_waiting"> }) {
   const { t, tn } = useT();
+  return (
+    <>
+      <div className="breakdown" style={{ marginTop: 12 }}>
+        <div className="breakdown__row"><span className="breakdown__label">{t("Messages WhatsApp approved")}</span>
+          <span className="breakdown__value">{data.messages_ready}{data.messages_waiting > 0 && ` · ${tn(data.messages_waiting, "{n} waiting for WhatsApp", "{n} waiting for WhatsApp")}`}</span></div>
+      </div>
+      {data.messages_ready === 0 && <p style={{ fontSize: 13, color: "var(--av-text-muted)" }}>{t("No card offers WhatsApp yet. It appears once a message is approved by Avishkar and then by WhatsApp.")}</p>}
+    </>
+  );
+}
+
+function WhatsAppForm({ data, owner, onClose, onDone }: { data: WhatsAppStatus; owner: boolean; onClose: () => void; onDone: () => void }) {
+  const { t } = useT();
   const [number, setNumber] = useState(data.number ?? data.managed_number ?? "");
   const managed = data.managed_number !== null;  // an Avishkar admin set it up with Meta
   const [covered, setCovered] = useState(data.covered_by_sms);
@@ -305,22 +331,14 @@ function WhatsAppForm({ data, owner, onClose, onDone }: { data: WhatsAppStatus; 
       {data.mode === "mock" && <p style={small}>{t("WhatsApp is not turned on for this server, so messages are only logged. Ask your Avishkar administrator to turn it on.")}</p>}
       {data.needs_admin && <p style={{ fontSize: 13, color: "var(--badge-critical)" }} role="alert">{t("WhatsApp messages do not go out right now. Ask your Avishkar administrator to check the connection.")}</p>}
       {data.number_in_account === false && !managed && <p style={{ fontSize: 13, color: "var(--badge-critical)" }} role="alert">{t("{number} is not a WhatsApp sender in the Twilio account, so messages will fail.", { number: data.number ?? "" })}</p>}
-      {data.number && (
-        <div className="breakdown" style={{ marginTop: 12 }}>
-          <div className="breakdown__row"><span className="breakdown__label">{t("Messages WhatsApp approved")}</span>
-            <span className="breakdown__value">{data.messages_ready}{data.messages_waiting > 0 && ` · ${tn(data.messages_waiting, "{n} waiting for WhatsApp", "{n} waiting for WhatsApp")}`}</span></div>
-        </div>
-      )}
-      {data.number && data.messages_ready === 0 && <p style={small}>{t("No card offers WhatsApp yet. It appears once a message is approved by Avishkar and then by WhatsApp.")}</p>}
+      {data.number && <WhatsAppReady data={data} />}
 
       <label className="field">{t("WhatsApp number of the clinic")}
         <input className="input" type="tel" placeholder="+33612345678" value={number} disabled={!owner || busy} readOnly={managed} onChange={(e) => setNumber(e.target.value)} required />
         <span className="table__sub" style={{ textTransform: "none", letterSpacing: 0, display: "block", marginTop: 4 }}>
           {managed ? t("Set up by Avishkar. Ask your Avishkar administrator to change it.") : t("It must be registered as a WhatsApp sender in the Twilio account first. Use the international format.")}</span>
       </label>
-      <label className="upload__consent"><input type="checkbox" checked={covered} disabled={!owner || busy} onChange={(e) => setCovered(e.target.checked)} />
-        <span>{t("Our patients who agreed to text messages also agreed to WhatsApp messages. I checked our consent form.")}</span></label>
-      <p style={small}>{t("Without this, WhatsApp is offered only for patients who sent START to your WhatsApp number.")}</p>
+      <WhatsAppConsent checked={covered} disabled={!owner || busy} onChange={setCovered} />
 
       {owner && data.number && !managed && (
         <div style={{ marginTop: 12 }}>

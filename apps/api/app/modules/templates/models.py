@@ -44,7 +44,7 @@ class MessageTemplate(Base):
     # WhatsApp only: Meta approves the exact wording too, after the admin (see whatsapp.py). Not picked before that.
     wa_body: Mapped[str | None] = mapped_column(Text)  # the wording Meta was asked about, with the clinic's own greeting
     wa_sid: Mapped[str | None] = mapped_column(String(120))  # the provider's id of that wording (Meta: name/language)
-    wa_account: Mapped[str | None] = mapped_column(String(80))  # who was asked, see whatsapp.Gateway.account. Means nothing to another one
+    wa_account: Mapped[str | None] = mapped_column(String(80))  # who was asked, see whatsapp_send.Gateway.account. Means nothing to another one
     wa_status: Mapped[str | None] = mapped_column(String(12))  # pending | approved | rejected | paused | disabled | error
     wa_reason: Mapped[str | None] = mapped_column(String(300))
     wa_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

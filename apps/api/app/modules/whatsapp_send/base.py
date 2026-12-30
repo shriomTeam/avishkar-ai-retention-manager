@@ -1,7 +1,7 @@
 """What every WhatsApp provider offers. The rest of the app only knows this file, so a provider can be swapped per clinic.
 
 To add a provider: write one class with these methods, add it to PROVIDERS in service.py, and turn its webhook calls into
-`Event`s (see webhooks/router.py). Nothing else changes: cards, consent, STOP, limits and approvals stay as they are.
+`Event`s (see webhooks/router.py and whatsapp_connect/router.py). Nothing else changes: cards, consent, STOP, limits and approvals stay as they are.
 """
 
 import re
@@ -50,14 +50,14 @@ class Gateway(Protocol):
 class Event:
     """Something a provider told us through its webhook, in our own words."""
 
-    kind: Literal["message", "status", "phone_message", "choice", "wording", "account"]
+    kind: Literal["message", "status", "phone_message", "choice", "wording"]
     sender_ref: str = ""  # the provider's id of the clinic's number
     account_ref: str = ""  # the provider's id of the clinic's WhatsApp account
     phone: str = ""  # the patient's number, +33612345678
     message_id: str = ""
     text: str = ""
     at: datetime | None = None
-    status: str = ""  # status: sent | delivered | failed. choice: stop | start. wording: see STATUSES. account: lost | back
+    status: str = ""  # status: sent | delivered | failed. choice: stop | start. wording: see STATUSES
     detail: str | None = None  # an error code or a reason
     ref: str = ""  # the wording
 

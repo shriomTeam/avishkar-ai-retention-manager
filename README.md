@@ -4,6 +4,38 @@ A web application for medical spas. It reads patient data from the spa's booking
 
 The design comes from `inputs/avishkar-full-demo.html` (UI) and `inputs/retention-manager-mvp-straight.html` (architecture).
 
+## Booking attribution
+
+A booking counts when it was made within 30 days after our message or call (Settings, "Count bookings made within"), the visit is not before it, and no upcoming appointment was already on file. Cancelled and no-show appointments and demo-mode sends do not count. A booking dated the day of the send, with no time, counts. Appointments with no booking date are never counted: Reports lists them apart as possible bookings. Credited bookings are recalculated after every sync, file upload and webhook.
+
+To recalculate by hand (preview only; add `-e ATTRIBUTION_APPLY=1` to save):
+
+```
+docker compose run --rm -e APP_MODE=job -e JOB=attribution api python -m app.entrypoint
+```
+
+## Patient data requests (GDPR)
+
+An owner can **download** what is held about one patient from the patient page, as a JSON file: details, appointments, purchases, packages, do-not-contact entries, messages, cards, follow-up cycles and their activity log. Staff are not named in it. The download is logged.
+
+An owner can anonymise a patient from the patient page. It cannot be undone. Name, email, phone, gender, message texts, drafts, call notes and source IDs are removed, open cards are withdrawn and the patient is blocked from contact. Visit dates, services, amounts, statuses and channels stay under the same internal id, so reports do not change. Records that share the email or phone are listed with their contact details for the owner to tick; those with the same name and no differing email or phone are ticked already. The clinic's stored webhook payloads and cached translations are cleared, and so is message wording staff had shared with the platform.
+
+To stop a later file or sync bringing the person back, keyed hashes of their source ID, name, email and phone are kept (`erased_identities`). A row matching the ID, or the name with the email or phone, is skipped. A row matching only the email or phone is imported as do not contact. In a file with no client ID column the ID is made from the email or phone, so it counts only if the name does not differ: the same person under another spelling is then imported as do not contact. The hashes use `SECRETS_KEY`: changing that key ends the matching. They are still personal data, so have the legal basis for keeping them confirmed.
+
+Not covered: database backups, copies held by Twilio, SendGrid or the booking platform, exports already downloaded and application logs. Audit entries hold patient ids only; the name is looked up when the log is shown. Every deploy runs `scrub-log-names` afterwards, for entries the previous version wrote while it was still running.
+
+## Reports
+
+**Monthly report** (Reports page): grouped by the month of the message or call, in the clinic's time zone. Contacted means a text or email sent or delivered, or a call where the patient was reached. Estimated revenue uses the appointment price, then the catalog price, else the booking is counted as "no price". Visit-day sales are sales to the same patient on the day of the visit. The two are never added. A month is "still updating" until the attribution window after its last day has closed.
+
+**WhatsApp cost**: when a message with channel `whatsapp` is delivered, the clinic's rate for its country and category is stored on it; without one it is unpriced. No rates are built in.
+
+A made-up clinic with known figures, for checking by hand (local only):
+
+```
+docker compose run --rm -e APP_MODE=job -e JOB=sample-reports api python -m app.entrypoint
+```
+
 ## How the system works
 
 ```
@@ -134,7 +166,7 @@ docker compose run --rm --build test
 - **Team:** add people by Google email, change roles, remove people (they lose access at once). A clinic always keeps at least one owner.
   **Owner** can do everything. **Front desk** can see patients, approve, send and reply to one patient at a time, mark
   "do not contact", and read reports and the activity log. It cannot send in bulk or download the log. An owner can also
-  make **their own roles** by ticking permissions (`app/core/permissions.py`). Only owners manage the team and roles, so
+  make **their own roles** by ticking permissions (`app/core/permissions.py`). Downloading or anonymising a patient's data and setting WhatsApp rates are for owners only. The monthly report and WhatsApp cost need the reports permission; correcting a reply's sentiment or a booking channel needs the permission to send. Only owners manage the team and roles, so
   a custom role can never give itself more rights. Every API route has a permission; `tests/test_permissions.py` fails
   if a new route has none.
 - **Two-step sign-in:** with `MFA_REQUIRED=true`, a Google sign-in also needs a code from an authenticator app
@@ -212,14 +244,13 @@ Only **sending** is set up. Replies, STOP handling and delivery status webhooks 
 
 - **SMS (Twilio), Connections → SMS → Configure.** The owner picks the clinic's sending number: use a free number from the shared Twilio account, or search by area code and **buy** one (the app shows Twilio's monthly price and asks for confirmation first; it never buys by accident). Clinics see only numbers whose Twilio name starts with `retention` (set `TWILIO_POOL_PREFIX=*` to show all). Set `TWILIO_MESSAGING_SERVICE_SID` if new numbers must join your A2P 10DLC Messaging Service.
 - **Email (SendGrid), Connections → Email → Configure.** The owner sets the from name, the from address (checked against your verified SendGrid domains) and the postal address. Emails are blocked until the postal address is set (CAN-SPAM). "Send test email to me" sends one sample to the owner.
-- **WhatsApp: which provider.** Each clinic has its own provider: Meta's API, Twilio, or test mode. A platform admin chooses it in `/admin/whatsapp`; a clinic nobody has set up there uses `WHATSAPP_PROVIDER` (`mock` or `twilio`). After a change, the clinic's messages are sent to Meta for approval again for the new account, and cards offer WhatsApp once they are approved. To add a provider, see `apps/api/app/modules/whatsapp_send/base.py`.
-- **WhatsApp through Meta (Cloud API), `/admin/whatsapp`.** All keys are entered there and stored encrypted with `SECRETS_KEY`; none is in the server's environment. If `SECRETS_KEY` changes, enter them again.
+- **WhatsApp: which provider.** Each clinic has its own provider: Meta's API, Twilio, or test mode. An owner who finishes **Connect WhatsApp** (Settings → Connections, see `docs/whatsapp-connect.md`) sends through Meta from that number. A platform admin can choose another provider or enter keys in `/admin/whatsapp`, and that choice wins. Any other clinic uses `WHATSAPP_PROVIDER` (`mock` or `twilio`). Both ways use the same account row (`whatsapp_accounts`), so there is one state per clinic. After a change, the clinic's messages are sent to Meta for approval again for the new account, and cards offer WhatsApp once they are approved. To add a provider, see `apps/api/app/modules/whatsapp_send/base.py`.
+- **WhatsApp through Meta (Cloud API), `/admin/whatsapp`.** For a clinic that does not use Connect WhatsApp. Clinic keys are stored encrypted with `SECRETS_KEY`; if it changes, enter them again. The Meta app comes from the server's `META_APP_ID`, `META_APP_SECRET` and `META_WEBHOOK_VERIFY_TOKEN` when all three are set (then skip step 1); otherwise an admin saves it on this page.
   1. In [Meta for Developers](https://developers.facebook.com/apps) create an app with the WhatsApp use case. Copy its app ID and app secret (App settings → Basic) into the admin page.
   2. In the Meta app, WhatsApp → Configuration → Webhook: enter the callback URL and verify token the admin page shows, and subscribe to the fields it lists. This needs a public https address. On a laptop, open a tunnel to port 8000 and start the stack with `PUBLIC_BASE_URL` set to its address.
   3. For the clinic, enter the WhatsApp Business Account ID, the phone number ID (WhatsApp → API Setup) and an access token with `whatsapp_business_messaging` and `whatsapp_business_management`. The token on the API Setup page ends within a day. For lasting use, make one for a system user in Meta's Business settings.
   4. "Send test" sends a message Meta already approved. With Meta's free test number, first add the receiving phone in the Meta app: WhatsApp → API Setup → To.
   - Messages the clinic types in the WhatsApp Business app on its own phone show up in Messages when the number is shared with the app. Only chats with known patients are kept. Those messages do not count toward the weekly limit, and the app cannot hold them back for STOP or quiet hours.
-  - Not built yet: the button with which a clinic connects its own number by scanning a QR code. Meta must approve our app first.
 - **WhatsApp through Twilio, Connections → WhatsApp → Connect.** For clinics on Twilio (it uses the same Twilio keys; in test mode every message counts as approved and nothing is delivered). To go live:
   1. Register the clinic's number as a WhatsApp sender in Twilio, and set its incoming-message URL to `<API>/webhooks/twilio/sms`. Without it replies and STOP do not arrive.
   2. The owner enters the number in Connections, and confirms whether text consent covers WhatsApp. If not, only patients who send START on WhatsApp can be written to.

@@ -13,8 +13,9 @@ from sqlalchemy import select
 from app.core.config import get_settings
 from app.modules import actions, outreach, templates
 from app.modules.outreach import Message
+from app.modules.whatsapp_connect import WhatsAppAccount
 from app.modules.whatsapp_send import meta, service
-from app.modules.whatsapp_send.models import WhatsAppAccount, WhatsAppApp
+from app.modules.whatsapp_send.models import WhatsAppApp, WhatsAppProvider
 from tests.test_whatsapp import NOON, PHONE, _approved, _drafted, _template, client  # noqa: F401
 
 APP, SECRET, TOKEN, WABA, SENDER_ID, NUMBER = "1234567890", "app-secret", "EAAtoken", "555000111", "777000222", "+33644600009"
@@ -105,7 +106,7 @@ def wording(db, on_meta, graph):
 
 def _hook(client, field, value, secret=SECRET, waba=WABA):  # noqa: F811
     raw = json.dumps({"object": "whatsapp_business_account", "entry": [{"id": waba, "changes": [{"field": field, "value": value}]}]}).encode()
-    return client.post("/webhooks/meta/whatsapp", content=raw,
+    return client.post("/webhooks/whatsapp/meta", content=raw,
                        headers={"x-hub-signature-256": "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()})
 
 
@@ -222,13 +223,13 @@ def test_a_wording_deleted_at_meta_can_be_sent_again(db, on_meta, wording, graph
 
 def test_meta_checks_the_address_with_our_token(client, app_saved):  # noqa: F811
     q = {"hub.mode": "subscribe", "hub.challenge": "42", "hub.verify_token": app_saved["verify_token"]}
-    assert client.get("/webhooks/meta/whatsapp", params=q).text == "42"
-    assert client.get("/webhooks/meta/whatsapp", params={**q, "hub.verify_token": "x"}).status_code == 403
+    assert client.get("/webhooks/whatsapp/meta", params=q).text == "42"
+    assert client.get("/webhooks/whatsapp/meta", params={**q, "hub.verify_token": "x"}).status_code == 403
 
 
 def test_without_keys_every_webhook_call_is_refused(client, db):  # noqa: F811
-    assert client.get("/webhooks/meta/whatsapp", params={"hub.mode": "subscribe", "hub.verify_token": ""}).status_code == 403
-    assert _hook(client, "messages", _msg(), secret="").status_code == 403
+    assert client.get("/webhooks/whatsapp/meta", params={"hub.mode": "subscribe", "hub.verify_token": ""}).status_code == 403
+    assert _hook(client, "messages", _msg(), secret="").status_code == 503
 
 
 def test_a_patients_message_arrives_once(client, db, on_meta, make_patient):  # noqa: F811
@@ -303,7 +304,7 @@ def test_what_the_clinic_types_on_its_phone(client, db, on_meta, make_patient): 
 
 
 def test_meta_tells_when_a_wording_or_the_account_stops(client, db, on_meta, wording, monkeypatch, make_patient):  # noqa: F811
-    from app.modules.webhooks import router as hooks
+    from app.modules.whatsapp_connect import router as hooks
 
     asked = []
     monkeypatch.setattr(hooks.actions, "request_analysis", lambda ids, again: asked.extend(ids))
@@ -315,9 +316,9 @@ def test_meta_tells_when_a_wording_or_the_account_stops(client, db, on_meta, wor
     _hook(client, "message_template_status_update", value)
     assert wording.wa_status == "paused" and asked == [a.id]
 
-    gone = {"event": "PARTNER_REMOVED", "waba_info": {"waba_id": WABA}, "disconnection_info": {"reason": "PRIMARY_INACTIVITY"}}
+    gone = {"event": "PARTNER_REMOVED", "waba_info": {"waba_id": WABA}}
     _hook(client, "account_update", gone)
-    assert "Primary inactivity" in client.get("/api/admin/whatsapp").json()["clinics"][0]["problem"]
+    assert "disconnected this number" in client.get("/api/admin/whatsapp").json()["clinics"][0]["problem"]
     assert client.get("/api/whatsapp").json()["needs_admin"] is True
     _hook(client, "account_update", {"event": "ACCOUNT_RECONNECTED", "waba_info": {"waba_id": WABA}})
     assert client.get("/api/admin/whatsapp").json()["clinics"][0]["problem"] is None
@@ -362,7 +363,9 @@ def test_a_clinic_that_moves_to_meta_gets_its_messages_approved_there(client, db
 def test_removing_the_keys(client, db, on_meta):  # noqa: F811
     r = client.delete(f"/api/admin/whatsapp/clinics/{on_meta.id}")
     assert r.json()["provider"] == get_settings().whatsapp_provider and r.json()["meta"] is None
-    assert db.scalar(select(WhatsAppAccount)) is None and on_meta.whatsapp_from_number is None
+    row = db.scalars(select(WhatsAppAccount)).one()  # kept as history, without the token
+    assert row.status == "disconnected" and row.token_enc is None and on_meta.whatsapp_from_number is None
+    assert db.get(WhatsAppProvider, on_meta.id) is None
 
 
 def test_the_clinic_switches_it_on_and_off_but_does_not_change_the_number(client, on_meta):  # noqa: F811
@@ -371,3 +374,157 @@ def test_the_clinic_switches_it_on_and_off_but_does_not_change_the_number(client
     assert client.put("/api/whatsapp", json={"number": "+33644600001"}).status_code == 409
     assert client.put("/api/whatsapp", json={"number": None}).json()["number"] is None
     assert client.put("/api/whatsapp", json={"number": NUMBER}).json()["number"] == NUMBER
+
+
+# ---------- the admin panel and Connect WhatsApp share one account ----------
+
+@pytest.fixture
+def mock_connect(monkeypatch):
+    monkeypatch.setattr(get_settings(), "whatsapp_connect_mode", "mock")
+
+
+def _sign_in(client, n=1):  # noqa: F811
+    return client.post("/api/whatsapp/connect", json={"code": "mock-ok", "waba_id": f"mock-waba-{n}", "phone_number_id": f"mock-phone-{n}"})
+
+
+def _card(client):  # noqa: F811
+    return next(c for c in client.get("/api/connections").json()["channels"] if c["key"] == "whatsapp")
+
+
+def test_after_connect_whatsapp_the_clinic_sends_from_that_number(client, db, tenant, mock_connect, make_patient):  # noqa: F811
+    assert _card(client)["setup"] == "connect" and _card(client)["state"] == "not_connected"
+    assert _sign_in(client).json()["state"] == "connected"
+    assert tenant.whatsapp_from_number == "+15550100001" and _card(client)["setup"] == "connect"
+    row = client.get("/api/admin/whatsapp").json()["clinics"][0]
+    assert (row["provider"], row["number"], row["meta"]["account_ref"]) == ("meta", "+15550100001", "mock-waba-1")
+    # The owner confirms consent there, without changing the number.
+    assert client.put("/api/whatsapp", json={"number": "+15550100001", "covered_by_sms": True}).json()["covered_by_sms"] is True
+    t = _template(db, tenant)
+    templates.approve(db, tenant.id, t.id, "a")
+    templates.register_whatsapp(db, tenant.id, t.id)
+    a = _drafted(db, make_patient(phone=PHONE))
+    _approved(db, tenant, a)
+    assert outreach.send_action(db, a.id, NOON) == "sent"  # pretend Meta: nothing leaves the computer
+    assert client.post("/api/whatsapp/connect/disconnect").json() == {"state": "not_connected"}
+    assert tenant.whatsapp_from_number is None and db.get(WhatsAppProvider, tenant.id) is None
+
+
+def test_an_admin_sees_and_can_replace_what_the_owner_connected(client, db, tenant, mock_connect, app_saved):  # noqa: F811
+    _sign_in(client)
+    r = _connect(client, tenant)
+    assert r.status_code == 200 and r.json()["number"] == NUMBER
+    row = db.scalars(select(WhatsAppAccount)).one()  # the same row, so there is never a second truth
+    assert (row.waba_id, row.phone_number_id, row.status) == (WABA, SENDER_ID, "connected")
+    assert client.get("/api/whatsapp/connect").json()["phone_number_id"] == SENDER_ID
+    assert _card(client)["setup"] == "number"  # the clinic switches it on and off, the admin owns the keys
+
+
+def test_an_admins_provider_wins_over_a_saved_meta_account(client, db, tenant, mock_connect):  # noqa: F811
+    _sign_in(client)
+    url = f"/api/admin/whatsapp/clinics/{tenant.id}/provider"
+    assert client.put(url, json={"provider": "twilio"}).json()["number"] is None
+    assert client.post("/api/whatsapp/connect/retry", json={}).json()["state"] == "connected"
+    assert client.get("/api/admin/whatsapp").json()["clinics"][0]["provider"] == "twilio"
+    assert client.put(url, json={"provider": "meta"}).json()["number"] == "+15550100001"
+
+
+def test_a_number_another_clinic_sends_from_cannot_be_connected(client, db, mock_connect):  # noqa: F811
+    from app.modules.tenancy import create_tenant_with_owner
+
+    create_tenant_with_owner(db, "Other", "", "other@example.com", "O").whatsapp_from_number = "+15550100001"
+    db.flush()
+    assert _sign_in(client).status_code == 409
+
+
+def test_keys_on_the_server_win_and_are_not_shown(client, db, tenant, graph, app_saved, monkeypatch):  # noqa: F811
+    for k, v in (("meta_app_id", APP), ("meta_app_secret", "server-secret"), ("meta_webhook_verify_token", "server-verify")):
+        monkeypatch.setattr(get_settings(), k, v)
+    r = client.get("/api/admin/whatsapp")
+    assert r.json()["app"]["on_server"] is True and "server-secret" not in r.text and "server-verify" not in r.text
+    assert client.put("/api/admin/whatsapp/app", json={"app_id": APP, "app_secret": "x"}).status_code == 409
+    assert _hook(client, "messages", _msg(), secret=SECRET).status_code == 403
+    assert _hook(client, "messages", _msg(), secret="server-secret").status_code == 200
+    q = {"hub.mode": "subscribe", "hub.challenge": "42", "hub.verify_token": "server-verify"}
+    assert client.get("/webhooks/whatsapp/meta", params=q).text == "42"
+
+
+def test_a_late_stop_reaches_the_clinic_that_disconnected(client, db, on_meta, make_patient):  # noqa: F811
+    p = make_patient(phone=PHONE)
+    client.delete(f"/api/admin/whatsapp/clinics/{on_meta.id}")
+    assert _hook(client, "messages", _msg("STOP")).status_code == 200
+    db.refresh(p)
+    assert p.whatsapp_opted_out_at is not None
+
+
+# ---------- the rules every channel follows ----------
+
+def test_stop_is_on_the_opt_out_list_and_in_the_history(client, db, on_meta, make_patient):  # noqa: F811
+    from app.modules import patients
+
+    p = make_patient(phone=PHONE)
+    _hook(client, "messages", _msg("STOP"))
+    assert patients.opted_out(db, on_meta.id, "whatsapp", PHONE) and not patients.opted_out(db, on_meta.id, "sms", PHONE)
+    seen = client.get(f"/api/patients/{p.id}/consent").json()
+    assert seen["whatsapp"]["opted_out_at"] and seen["sms"]["opted_out_at"] is None
+    assert [(h["channel"], h["granted"], h["source"]) for h in seen["history"]][:1] == [("whatsapp", False, "reply")]
+    # A stranger's STOP counts for the record that is imported later.
+    stranger = "+33698765432"
+    late = _msg("STOP", mid="wamid.x")
+    late["messages"][0]["from"] = stranger[1:]
+    _hook(client, "messages", late)
+    new = patients.upsert_patient(db, on_meta.id, "csv", "new", first_name="A", last_name="B", phone=stranger, sms_opt_in=True)
+    assert new.whatsapp_opted_out_at is not None and new.sms_opt_in
+    assert outreach.check_eligibility(db, on_meta, new, "whatsapp", NOON) == "no_whatsapp_consent"
+
+
+def test_staff_can_record_a_whatsapp_stop(client, db, on_meta, make_patient):  # noqa: F811
+    p = make_patient(phone=PHONE)
+    assert client.get(f"/api/patients/{p.id}/consent").json()["whatsapp"]["allowed"] is True
+    assert client.post(f"/api/patients/{p.id}/opt-out", json={"channel": "whatsapp"}).status_code == 200
+    assert client.get(f"/api/patients/{p.id}/consent").json()["whatsapp"]["allowed"] is False
+
+
+def test_paused_means_whatsapp_too(client, db, on_meta, wording, graph, make_patient):  # noqa: F811
+    p = make_patient(phone=PHONE)
+    a = _drafted(db, p)
+    _approved(db, on_meta, a)
+    on_meta.settings = {**on_meta.settings, "sending_paused": True}
+    db.flush()
+    assert outreach.send_action(db, a.id, NOON) == "paused" and not graph.sent()
+    _hook(client, "messages", _msg())
+    assert client.post(f"/api/conversations/{p.id}/send", json={"text": "Hi", "channel": "whatsapp"}).status_code == 409
+
+
+def test_a_medicine_name_is_asked_about_on_whatsapp_too(client, db, on_meta, graph, make_patient):  # noqa: F811
+    on_meta.settings = {**on_meta.settings, "quiet_hours_off": True}
+    p = make_patient(phone=PHONE)
+    _hook(client, "messages", _msg())
+    body = {"text": "Your Botox visit is at 3 pm", "channel": "whatsapp"}
+    assert client.post(f"/api/conversations/{p.id}/send", json=body).status_code == 428 and not graph.sent()
+    assert client.post(f"/api/conversations/{p.id}/send", json={**body, "confirm_medicine": True}).status_code == 200
+
+
+def test_delivered_messages_get_a_price(client, db, on_meta, wording, make_patient):  # noqa: F811
+    from decimal import Decimal
+
+    from app.modules import whatsapp
+
+    whatsapp.set_rate(db, on_meta.id, "FR", "marketing", "EUR", Decimal("0.0712"))
+    a = _drafted(db, make_patient(phone=PHONE))
+    _approved(db, on_meta, a)
+    outreach.send_action(db, a.id, NOON)
+    m = db.scalar(select(Message).where(Message.action_id == a.id))
+    _hook(client, "messages", {"statuses": [{"id": m.provider_message_id, "status": "delivered"}]})
+    assert (m.wa_category, m.wa_country, m.wa_cost) == ("marketing", "FR", Decimal("0.0712"))
+
+
+def test_no_patient_name_in_the_activity_log(client, db, on_meta, wording, make_patient):  # noqa: F811
+    from app.modules import audit
+
+    p = make_patient(phone=PHONE, first_name="Zoraida")
+    a = _drafted(db, p)
+    _approved(db, on_meta, a)
+    outreach.send_action(db, a.id, NOON)
+    _hook(client, "messages", _msg("STOP"))
+    said = [e.summary for e in db.scalars(select(audit.AuditEvent).where(audit.AuditEvent.patient_id == p.id))]
+    assert said and not any("Zoraida" in s for s in said)

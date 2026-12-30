@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.core import permissions as perm
 from app.core.db import get_db
+from app.core.message_rules import MedicineNamed
 from app.core.security import Principal, require
 from app.modules import ai_agent, patients
 from app.modules.actions import Action
@@ -93,6 +94,8 @@ def list_conversations(filter: str = Query("all", pattern="^(all|needs_reply)$")
     out = []
     for m in latest:
         pat, pend = people.get(m.patient_id), pending.get(m.patient_id)
+        if pat and pat.anonymised_at:
+            continue
         act = actions_by_id.get(m.action_id) if m.action_id else None
         state, label = _state(m, pend, bool(act and act.kind == "reply" and act.approved_by == AUTO_REPLY_BY))
         # A patient's text with no open card is dealt with (STOP, "thanks", resolved by staff), once it has been processed.
@@ -141,6 +144,7 @@ def resolve(patient_id: uuid.UUID, p: Principal = Depends(require(perm.MESSAGES_
 class SendBody(BaseModel):
     text: str
     channel: Literal["sms", "whatsapp"] | None = None  # what the page showed; None = decide now
+    confirm_medicine: bool = False
 
 
 @router.post("/{patient_id}/send")
@@ -149,7 +153,9 @@ def send(patient_id: uuid.UUID, body: SendBody, p: Principal = Depends(require(p
     if patients.get_patients(db, p.tenant_id, [patient_id]).get(patient_id) is None:
         raise HTTPException(404, "Patient not found")
     try:
-        msg = send_staff_text(db, p.tenant_id, patient_id, body.text, p.email, body.channel)
+        msg = send_staff_text(db, p.tenant_id, patient_id, body.text, p.email, body.channel, body.confirm_medicine)
     except StaffTextError as exc:
         raise HTTPException(409, str(exc)) from None
+    except MedicineNamed as exc:
+        raise HTTPException(428, str(exc)) from None
     return {"id": str(msg.id), "status": msg.status}

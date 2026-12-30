@@ -61,28 +61,30 @@ def _clinic(db: Session, clinic_id: uuid.UUID) -> tenancy.Tenant:
 
 def _webhook_url() -> tuple[str, bool]:
     base = get_settings().public_base_url.rstrip("/")
-    return f"{base}/webhooks/meta/whatsapp", base.startswith("https://") and "localhost" not in base
+    return f"{base}/webhooks/whatsapp/meta", base.startswith("https://") and "localhost" not in base
 
 
 def _row(db: Session, t: tenancy.Tenant) -> dict:
-    a, n = service.get_account(db, t.id), templates.whatsapp_counts(db, t)
-    info = (a.info if a else None) or {}
-    ends = info.get("token_expires_at")
+    (provider, a), n = service.choice(db, t.id), templates.whatsapp_counts(db, t)
+    ends = a.token_expires_at if a else None
     return {
-        "id": str(t.id), "name": t.name, "provider": a.provider if a else get_settings().whatsapp_provider, "number": t.whatsapp_from_number,
-        "meta": {"account_ref": a.account_ref, "sender_ref": a.sender_ref, "number": a.number, "verified_name": info.get("verified_name"),
-                 "quality": info.get("quality"), "token_saved": bool(a.token_enc), "token_expires_at": ends,
-                 "token_ends_soon": meta.expired(ends, timedelta(days=7))} if a and a.account_ref else None,
+        "id": str(t.id), "name": t.name, "provider": provider, "number": t.whatsapp_from_number,
+        "meta": {"account_ref": a.waba_id, "sender_ref": a.phone_number_id, "number": service.number_of(a), "verified_name": a.verified_name,
+                 "quality": a.quality, "token_saved": bool(a.token_enc), "token_expires_at": ends.isoformat() if ends else None,
+                 "token_ends_soon": meta.expired(ends, timedelta(days=7)), "connected_by": a.connected_by} if a else None,
         "problem": service.problem(db, t), "messages_ready": n["ready"], "messages_waiting": n["waiting"],
     }
 
 
 def _app(db: Session) -> dict | None:
+    if service.on_server():  # an admin cannot change these here, and does not see the verify token
+        return {"app_id": service.meta_keys(db)[0], "name": "", "on_server": True, "secret_saved": True, "verify_token": None,
+                "updated_by": "", "updated_at": None}
     row = service.meta_app(db)
     if row is None:
         return None
     _, secret, verify = service.meta_keys(db)
-    return {"app_id": row.app_id, "name": row.name, "secret_saved": bool(secret), "verify_token": verify,
+    return {"app_id": row.app_id, "name": row.name, "on_server": False, "secret_saved": bool(secret), "verify_token": verify,
             "updated_by": row.updated_by, "updated_at": row.updated_at.isoformat()}
 
 
@@ -132,7 +134,7 @@ def switch(clinic_id: uuid.UUID, body: ProviderIn, admin: str = Depends(current_
 def forget(clinic_id: uuid.UUID, admin: str = Depends(current_admin), db: Session = Depends(get_db)):
     """Delete the clinic's saved keys. It goes back to the server's default provider."""
     t = _clinic(db, clinic_id)
-    if service.forget(db, t):
+    if service.forget(db, t, f"platform admin {admin}"):
         _log(db, t, admin, "removed the clinic's WhatsApp keys")
     return _row(db, t)
 

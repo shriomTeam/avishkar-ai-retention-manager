@@ -285,7 +285,7 @@ def test_twilio_trouble_keeps_the_approval_and_can_be_tried_again(client, db, te
     good = twilio_api._call
 
     def broken(*a, **k):
-        raise whatsapp.ContentError("Twilio said: no")
+        raise whatsapp_send.ContentError("Twilio said: no")
 
     t = _template(db, tenant)
     monkeypatch.setattr(twilio_api, "_call", broken)
