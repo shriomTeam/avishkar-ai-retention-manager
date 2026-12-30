@@ -41,7 +41,7 @@ class Action(Base):
     variant: Mapped[str] = mapped_column(String(16), default="standard")  # note colour: standard | recovery ...
     badge_type: Mapped[str] = mapped_column(String(16), default="watch")
     badge_label: Mapped[str] = mapped_column(String(32), default="Watch")
-    channel: Mapped[str] = mapped_column(String(16))  # sms | email | call | in_person
+    channel: Mapped[str] = mapped_column(String(16))  # sms | email | whatsapp | call | in_person
     status: Mapped[str] = mapped_column(String(24), default="pending_ai", index=True)
     priority: Mapped[int] = mapped_column(Integer, default=0)
     context: Mapped[str] = mapped_column(Text, default="")
@@ -90,6 +90,8 @@ class Action(Base):
     skip_reason: Mapped[str | None] = mapped_column(String(24))  # wrong_number | not_interested | other
     restored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # staff took the patient off Skipped
     campaign_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)  # a bulk email campaign
+    # The same on every message approved together from one card, new at each approval: the weekly limit counts them as one
+    send_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
 
 
 class MessageFeedback(Base):

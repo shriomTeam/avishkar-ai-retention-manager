@@ -37,6 +37,7 @@ class GuestDTO:
     email_opt_in: bool
     updated_at: datetime | None = None
     gender: str | None = None  # f | m, None when the source does not say
+    whatsapp_opt_in: bool | None = None  # None: the source does not say, so a stored answer stays
     # Consent fields the file has no column for. They read False above, but must not replace a stored value.
     no_column: frozenset[str] = frozenset()
 

@@ -151,3 +151,36 @@ def test_upgrade_removes_names_from_old_audit_entries_and_keeps_the_edit_block(m
     for stmt in ("update retention.audit_events set summary='changed'", "delete from retention.audit_events"):
         with pytest.raises(DBAPIError), eng.begin() as c:
             c.execute(text(stmt))
+
+
+def test_a_clinic_that_connected_whatsapp_before_sending_existed_can_send(migrated_url):
+    from sqlalchemy import text
+
+    cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+    eng = create_engine(migrated_url)
+    command.downgrade(cfg, "f3c9a6b2d4e1")  # a server with Connect WhatsApp, without sending
+    ids = {}
+    with eng.begin() as c:
+        # name: (its account's state, the number as Meta writes it, the number the clinic already sends from)
+        for name, (status, shown, now) in {
+                "connected": ("connected", "+33 6 44 60 00 01", None), "lost": ("needs_reconnect", "+33 6 44 60 00 02", None),
+                "gone": ("disconnected", "+33 6 44 60 00 03", None), "no number": ("connected", None, None),
+                "taken": ("connected", "+33 6 44 60 00 05", None), "owner of it": (None, None, "+33644600005"),
+                "own number": ("connected", "+33 6 44 60 00 06", "+33644600099")}.items():
+            t = ids[name] = c.execute(text(
+                "insert into retention.tenants (id,name,location,timezone,settings,created_at,whatsapp_from_number) "
+                "values (gen_random_uuid(),:n,'','UTC','{}',now(),:w) returning id"), {"n": name, "w": now}).scalar()
+            if status:
+                c.execute(text(
+                    "insert into retention.whatsapp_accounts (id,tenant_id,waba_id,phone_number_id,display_number,coexistence,"
+                    "status,connected_at,created_at) values (gen_random_uuid(),:t,:n,:n,:d,false,:s,now(),now())"),
+                    {"t": t, "n": name, "d": shown, "s": status})
+    command.upgrade(cfg, "head")
+    with eng.connect() as c:
+        number = dict(c.execute(text("select id, whatsapp_from_number from retention.tenants")).all())
+        meta = set(c.execute(text("select tenant_id from retention.whatsapp_providers where provider='meta' and not by_admin")).scalars())
+    assert {n: number[i] for n, i in ids.items()} == {
+        "connected": "+33644600001", "lost": "+33644600002", "gone": None, "no number": None, "taken": None,
+        "owner of it": "+33644600005", "own number": "+33644600099"}
+    assert {n for n, i in ids.items() if i in meta} == {"connected", "lost", "no number", "taken", "own number"}

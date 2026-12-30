@@ -14,7 +14,7 @@ GROUPS = {
     "approvals": ["approval", "edit", "skip"],
     "sent": ["message_sent", "email_sent", "call_done"],
     "replies": ["reply_received"],
-    "escalations": ["escalation", "blocked"],
+    "escalations": ["escalation", "blocked", "not_confirmed"],
 }
 
 # Events that only build a patient's timeline. The Audit log leaves them out: one upload writes thousands.

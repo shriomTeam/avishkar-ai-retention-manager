@@ -11,13 +11,14 @@ import { Modal } from "@/components/ui";
 /* Shared by the admin pages for one clinic's messages (/admin/clinics/…/templates) and "How this message was made" on the
    clinic's cards. */
 
-export type Channel = "sms" | "email";
+export type Channel = "sms" | "email" | "whatsapp";
 export type Language = "fr" | "en";
 export type Message = {
   id: string; version: number; purpose: string; channel: Channel; language: Language; segment_key: string; required_slots: string[];
   subject: string | null; body: string; status: "in_review" | "approved" | "rejected" | "retired"; source: string; created_by: string; created_at: string;
   reviewed_by: string | null; approved_by: string | null; reject_reason: string | null; sent: number; criteria_id?: string | null;
   feedback?: { used?: number; edited?: number; swapped?: number };
+  wa_status?: "pending" | "approved" | "rejected" | "paused" | "disabled" | "error" | null; wa_reason?: string | null; wa_category?: "marketing" | "utility" | null; // WhatsApp's own answer
 };
 /** A message the clinic's people changed before approving it: `template` is ours, `body` is theirs. No body: it was personal or not shared. */
 export type Change = { id: string; template: Message; criteria_id: string | null; reason: string | null; subject: string | null; body: string | null; at: string };
@@ -64,7 +65,9 @@ export const DETAIL: Record<string, string> = {
   first_name: T("First name"), clinic_name: T("Clinic"), treatment_name: T("Treatment"), service_name: T("Service name"), time_since_visit: T("Time since the last visit"),
   injector_name: T("Practitioner"), booking_link: T("Booking link"), review_link: T("Review link"),
 };
-export const CHANNEL: Record<Channel, string> = { sms: T("Text"), email: T("Email") };
+export const CHANNEL: Record<Channel, string> = { sms: T("Text"), email: T("Email"), whatsapp: T("WhatsApp") };
+/** We may send it: approved here, and for WhatsApp also there. */
+export const inUse = (m: Message) => m.status === "approved" && (m.channel !== "whatsapp" || m.wa_status === "approved");
 export const LANG: Record<Language, string> = { en: T("English"), fr: T("French") };
 
 const label = (map: Record<string, string>, key: string) => map[key] ?? key;
@@ -136,6 +139,11 @@ export function Filled({ text, values }: { text: string; values?: Values | null 
   })}</>;
 }
 
+const WA: Record<NonNullable<Message["wa_status"]>, string> = {
+  pending: T("Waiting for WhatsApp to approve it"), approved: T("Approved by WhatsApp"), rejected: T("Refused by WhatsApp"), paused: T("Paused by WhatsApp"),
+  disabled: T("Switched off by WhatsApp"), error: T("Did not reach WhatsApp"),
+};
+
 export function MessageCard({ m, values, where, missing, onChanged }: {
   m: Message; values?: Values | null; where?: React.ReactNode; missing: string[]; onChanged: () => Promise<unknown>;
 }) {
@@ -149,8 +157,10 @@ export function MessageCard({ m, values, where, missing, onChanged }: {
   const run = async (path: string, body: object | undefined, ok: string) => {
     setBusy(true);
     try {
-      const n = (await post<{ cards_written_again?: number }>(`${base}/${m.id}/${path}`, body)).cards_written_again ?? 0;
-      toast(n ? `${ok} ${tn(n, "{n} waiting card is being filled in.", "{n} waiting cards are being filled in.")}` : ok);
+      const r = await post<{ cards_written_again?: number; wa_status?: Message["wa_status"] }>(`${base}/${m.id}/${path}`, body);
+      const n = r.cards_written_again ?? 0;
+      const said = r.wa_status && r.wa_status !== "approved" ? `${ok} ${t(WA[r.wa_status])}` : ok;
+      toast(n ? `${said} ${tn(n, "{n} waiting card is being filled in.", "{n} waiting cards are being filled in.")}` : said, r.wa_status === "error");
       setOpen(null); await onChanged();
     } catch (e) { toast(failure(e), true); }
     finally { setBusy(false); }
@@ -169,12 +179,21 @@ export function MessageCard({ m, values, where, missing, onChanged }: {
       </div>
       {m.reviewed_by && m.status !== "in_review" && <div className="note__context">{m.status === "rejected" ? t("Rejected by {who}", { who: m.reviewed_by })
         : `${m.approved_by === "clinic" ? t("Approved by the clinic ({who})", { who: m.reviewed_by }) : t("Approved by {who}", { who: m.reviewed_by })} · ${tn(m.sent, "sent {n} time", "sent {n} times")}`}</div>}
+      {m.channel === "whatsapp" && m.status === "approved" && (
+        <div className="note__context"><span className={`crit__pill${m.wa_status === "approved" ? " crit__pill--ok" : " crit__pill--wait"}`}>{t(WA[m.wa_status ?? "error"])}</span>
+          {m.wa_category && <> {m.wa_category === "utility" ? t("Category at WhatsApp: utility") : t("Category at WhatsApp: marketing")}</>}
+          {m.wa_reason && m.wa_status !== "approved" && <div>{t("Reason: {why}", { why: m.wa_reason })}</div>}
+          {m.wa_status === "rejected" && <div>{t("Edit the message and approve the new version. It is sent to WhatsApp again.")}</div>}</div>
+      )}
       <Said m={m} />
       {m.reject_reason && <div className="note__context">{t("Reason: {why}", { why: m.reject_reason })}</div>}
       {needs.length > 0 && <div className="note__context"><strong>{t("Not used until the clinic adds this in its Settings: {what}", { what: needs.map((s) => t(DETAIL[s])).join(", ") })}</strong></div>}
       {live && (
         <div className="note__buttons" style={{ marginTop: 12 }}>
           {m.status === "in_review" && <button className="note__btn note__btn--primary" disabled={busy} onClick={() => run("approve", undefined, t("Approved."))}>{busy ? t("Approving…") : t("Approve")}</button>}
+          {m.channel === "whatsapp" && m.status === "approved" && (m.wa_status === "pending" || m.wa_status === "paused"
+            ? <button className="note__btn note__btn--secondary" disabled={busy} onClick={() => run("whatsapp", undefined, t("Checked."))}>{t("Check now")}</button>
+            : (!m.wa_status || m.wa_status === "error") && <button className="note__btn note__btn--primary" disabled={busy} onClick={() => run("whatsapp", undefined, t("Sent to WhatsApp."))}>{t("Send to WhatsApp again")}</button>)}
           <button className="note__btn note__btn--secondary" disabled={busy} onClick={() => setOpen("edit")}>{t("Edit")}</button>
           {m.status === "in_review" ? <button className="note__btn note__btn--secondary" disabled={busy} onClick={() => setOpen("reject")}>{t("Reject")}</button>
             : <button className="note__btn note__btn--secondary" disabled={busy} onClick={() => setOpen("retire")}>{t("Stop using")}</button>}
@@ -290,7 +309,8 @@ export function WriteModal({ title, note, channel, language, subject: s0 = "", b
         {Object.entries(DETAIL).map(([key, name]) => <button key={key} type="button" className="slot slot--btn" disabled={missing.includes(key)}
           title={missing.includes(key) ? t("The clinic has not added this link in its Settings") : undefined} onClick={() => insert(key)}>+ {t(name)}</button>)}
       </div>
-      <p className="table__sub">{t("Our system fills these in for each patient and adds the opt-out line. No prices, promises or medicine names.")}</p>
+      <p className="table__sub">{t("Our system fills these in for each patient and adds the opt-out line. No prices, promises or medicine names.")}
+        {channel === "whatsapp" && ` ${t("WhatsApp also checks the wording. It refuses a message that starts with a detail, has two details side by side or has empty lines.")}`}</p>
       {body.trim() && values && <div className="tpl__example"><div className="table__sub">{t("Example, with a made-up patient")}</div><div className="tpl__body"><Filled text={body} values={values} /></div></div>}
       {error && <div className="form-error" role="alert">{error}</div>}
       <div className="modal__actions">

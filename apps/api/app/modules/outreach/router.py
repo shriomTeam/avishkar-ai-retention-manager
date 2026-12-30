@@ -1,4 +1,4 @@
-"""Channel setup for the Connections page: SMS (Twilio number) and email (sender). Sending only."""
+"""Channel setup for the Connections page: SMS (Twilio number), WhatsApp (sender) and email (sender)."""
 
 import logging
 import uuid
@@ -11,10 +11,10 @@ from sqlalchemy.orm import Session
 from app.core import permissions as perm
 from app.core.config import get_settings
 from app.core.db import get_db
+from app.core.errors import ProviderError
 from app.core.security import Principal, current_principal, require
-from app.modules import actions, ai_agent, audit, patients, rules
+from app.modules import actions, ai_agent, audit, patients, rules, templates, whatsapp_send
 from app.modules.outreach import conversations, email_config, numbers, status, unsubscribe
-from app.modules.outreach.providers import ProviderError
 from app.modules.outreach.service import (
     AUTO_REPLIES_PER_DAY,
     QUIET_END,
@@ -28,13 +28,16 @@ from app.modules.tenancy import (
     demo_mode,
     get_tenant,
     get_tenant_by_sms_number,
+    get_tenant_by_whatsapp_number,
     merge_settings,
     normalize_sms_number,
     quiet_hours_off,
     sending_paused,
     set_sending_paused,
     set_sms_number,
+    set_whatsapp_number,
     tenant_setting,
+    whatsapp_covered_by_sms,
 )
 
 log = logging.getLogger(__name__)
@@ -96,6 +99,7 @@ def sending_rules(p: Principal = Depends(current_principal), db: Session = Depen
         "auto_replies_per_day": AUTO_REPLIES_PER_DAY,
         "sms_footer": sms_footer(t).strip(),
         "email_ready": status.email_setup_problem(t) is None,
+        "whatsapp": bool(t.whatsapp_from_number),
         "has_review_link": bool(tenant_setting(t, "review_url")),
         "has_booking_link": bool(tenant_setting(t, "booking_url")),
     }
@@ -265,6 +269,66 @@ def sms_test(body: TestSms, p: Principal = Depends(require(perm.CONNECTIONS_MANA
     return {"sent_to": to, "provider": provider}
 
 
+# ---------------- WhatsApp ----------------
+
+class WhatsAppBody(BaseModel):
+    number: str | None = Field(None, max_length=32)  # empty: disconnect
+    covered_by_sms: bool = False  # the owner confirms that text consent covers WhatsApp
+
+
+def _whatsapp_out(db: Session, tenant) -> dict:
+    gw, n, number = whatsapp_send.gateway(db, tenant), templates.whatsapp_counts(db, tenant), tenant.whatsapp_from_number
+    return {
+        "mode": gw.name if gw.live else "mock", "number": number,
+        # Set by an Avishkar admin (Meta): the clinic switches it on and off, but cannot enter another number.
+        "managed_number": whatsapp_send.managed_number(db, tenant), "needs_admin": whatsapp_send.problem(db, tenant) is not None,
+        # False means the provider does not know this WhatsApp sender, so every message would fail. None: we cannot tell.
+        "number_in_account": gw.knows_number(number) if gw.live and number else None,
+        "covered_by_sms": whatsapp_covered_by_sms(tenant),
+        # A clinic in France: consent to texts covers nothing, each patient has to agree to WhatsApp.
+        "own_consent_only": actions.whatsapp_needs_own_consent(tenant), "webhook_url": numbers.inbound_webhook_url() if gw.name != "meta" else None,
+        "messages_ready": n["ready"], "messages_waiting": n["waiting"],
+    }
+
+
+@router.get("/whatsapp")
+def whatsapp_status(p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
+    return _whatsapp_out(db, get_tenant(db, p.tenant_id))
+
+
+@router.put("/whatsapp")
+def whatsapp_save(body: WhatsAppBody, p: Principal = Depends(require(perm.CONNECTIONS_MANAGE)), db: Session = Depends(get_db)):
+    """Connect the clinic's WhatsApp sender, change what consent covers, or disconnect."""
+    tenant = get_tenant(db, p.tenant_id)
+    try:
+        number = normalize_sms_number(body.number)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    before, managed = tenant.whatsapp_from_number, whatsapp_send.managed_number(db, tenant)
+    if number and managed and number != managed:
+        raise HTTPException(409, "Your WhatsApp number is set by Avishkar. Ask your Avishkar administrator to change it.")
+    if number and number != before:
+        if get_tenant_by_whatsapp_number(db, number):
+            raise HTTPException(409, "This number is already used by another clinic")
+        gw = whatsapp_send.gateway(db, tenant)
+        if gw.live and gw.knows_number(number) is False:
+            raise HTTPException(400, "This number is not a WhatsApp sender in the Twilio account yet. Register it there first.")
+    set_whatsapp_number(db, tenant, number)
+    if number != before:
+        audit.record(db, p.tenant_id, "settings_changed",
+                     f"{p.email} connected WhatsApp ({number})" if number else f"{p.email} disconnected WhatsApp",
+                     actor_type="user", actor_id=p.email, meta={"fields": ["whatsapp_from_number"]})
+    if body.covered_by_sms != whatsapp_covered_by_sms(tenant):
+        merge_settings(db, tenant, {"whatsapp_covered_by_sms": body.covered_by_sms})
+        audit.record(db, p.tenant_id, "settings_changed",
+                     f"{p.email} confirmed that text consent covers WhatsApp" if body.covered_by_sms
+                     else f"{p.email} took back that text consent covers WhatsApp",
+                     actor_type="user", actor_id=p.email, meta={"fields": ["whatsapp_covered_by_sms"]})
+    if number and not before:
+        templates.add_whatsapp(db, tenant)  # messages Meta approved before the sender was connected
+    return _whatsapp_out(db, tenant)
+
+
 # ---------------- Email (SendGrid) ----------------
 
 class EmailBody(BaseModel):
@@ -354,13 +418,15 @@ def lift_suppression(patient_id: uuid.UUID, p: Principal = Depends(require(perm.
 
 
 class OptOutBody(BaseModel):
-    channel: Literal["sms", "email"]
+    channel: Literal["sms", "email", "whatsapp"]
 
 
 @router.get("/patients/{patient_id}/consent")
 def consent(patient_id: uuid.UUID, p: Principal = Depends(require(perm.PATIENTS_VIEW)), db: Session = Depends(get_db)):
     """What this patient allows, and how that came to be."""
-    patient = _patient(db, p, patient_id)
+    patient, tenant = _patient(db, p, patient_id), get_tenant(db, p.tenant_id)
+
+    whatsapp_ok = actions.whatsapp_block(patient, tenant) != "no_whatsapp_consent"
 
     def state(channel: str, address: str | None, allowed: bool, out_at) -> dict:
         stopped = out_at or getattr(patients.opted_out(db, p.tenant_id, channel, address), "created_at", None)
@@ -370,6 +436,10 @@ def consent(patient_id: uuid.UUID, p: Principal = Depends(require(perm.PATIENTS_
         "name": patient.full_name,
         "sms": state("sms", patient.phone, patient.sms_opt_in, patient.sms_opted_out_at),
         "email": state("email", patient.email, patient.email_opt_in, patient.email_opted_out_at),
+        # None: the clinic does not use WhatsApp. `basis`: the patient's own yes, or texts (their consent to texts covers it).
+        "whatsapp": state("whatsapp", patient.phone, whatsapp_ok, patient.whatsapp_opted_out_at)
+        | {"basis": None if not whatsapp_ok else "own" if patient.whatsapp_opt_in else "texts",
+           "refused": patient.whatsapp_opt_in is False} if tenant.whatsapp_from_number else None,
         "do_not_contact": patients.suppression(db, patient.id),
         "history": [{"at": e.created_at, "channel": e.channel, "granted": e.granted, "source": e.source, "by": e.actor}
                     for e in patients.consent_history(db, p.tenant_id, patient.id)],
@@ -381,8 +451,31 @@ def opt_out_patient(patient_id: uuid.UUID, body: OptOutBody, p: Principal = Depe
                     db: Session = Depends(get_db)):
     """The patient told the clinic to stop. Staff can record it; only the patient can undo it."""
     patient = _patient(db, p, patient_id)
-    mark = patients.mark_sms_opted_out if body.channel == "sms" else patients.mark_email_opted_out
-    mark(db, patient.id, source="staff")
+    if body.channel == "whatsapp":
+        patients.mark_whatsapp(db, patient.id, opted_in=False, source="staff")
+    else:
+        mark = patients.mark_sms_opted_out if body.channel == "sms" else patients.mark_email_opted_out
+        mark(db, patient.id, source="staff")
     audit.record(db, p.tenant_id, "unsubscribed", f"{p.email} recorded that {patient.full_name} wants no more {body.channel}",
                  actor_type="user", actor_id=str(p.user_id), patient_id=patient.id)
+    return {"ok": True}
+
+
+class WhatsAppOptInBody(BaseModel):
+    how: Literal["in_person", "form", "phone", "online"]  # where the patient said yes
+
+
+@router.post("/patients/{patient_id}/whatsapp-opt-in")
+def whatsapp_opt_in(patient_id: uuid.UUID, body: WhatsAppOptInBody, p: Principal = Depends(require(perm.MESSAGES_SEND)),
+                    db: Session = Depends(get_db)):
+    """The patient agreed to WhatsApp messages and staff write it down: who, when and how is kept. It never undoes a STOP."""
+    patient = _patient(db, p, patient_id)
+    if patient.anonymised_at is not None:
+        raise HTTPException(409, "This patient is anonymised")
+    if not patient.phone:
+        raise HTTPException(409, "This patient has no mobile number")
+    if not patients.record_whatsapp_consent(db, patient, f"staff_{body.how}"):
+        raise HTTPException(409, "This patient stopped WhatsApp messages. Only they can turn them on again, by sending START there")
+    audit.record(db, p.tenant_id, "whatsapp_opt_in", f"{p.email} recorded that the patient agreed to WhatsApp messages",
+                 actor_type="user", actor_id=str(p.user_id), patient_id=patient.id, meta={"how": body.how})
     return {"ok": True}

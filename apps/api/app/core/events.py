@@ -20,7 +20,7 @@ import httpx
 from app.core.config import get_settings
 
 log = logging.getLogger(__name__)
-PROVIDER_CODE = re.compile(r"^(Twilio|SendGrid) (\d+)$")  # the only error messages known to hold no personal data
+PROVIDER_CODE = re.compile(r"^(Twilio|SendGrid|Meta) (\d+)$")  # the only error messages known to hold no personal data
 
 
 def error_code(error: BaseException | str | int | None) -> str | None:

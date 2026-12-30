@@ -78,7 +78,20 @@ def outbox_dispatch():
     with SessionLocal() as db:
         n = actions.dispatch_outbox(db)
         db.commit()
-    return {"dispatched": n}
+    return {"dispatched": n, "whatsapp_checked": whatsapp_answers()}
+
+
+def whatsapp_answers() -> int:
+    """Has Meta approved, or stopped, a WhatsApp message? A problem here never stops the sending above."""
+    try:
+        with SessionLocal() as db:
+            ids = templates.refresh_whatsapp(db)
+            db.commit()
+        actions.request_analysis(ids, again=True)
+        return len(ids)
+    except Exception:
+        log.exception("could not read WhatsApp approvals")
+        return 0
 
 
 class SyncTask(BaseModel):

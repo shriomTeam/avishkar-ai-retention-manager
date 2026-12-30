@@ -223,6 +223,7 @@ class _Client:
     gender: str | None = None
     sms: bool | None = None
     email_ok: bool | None = None
+    whatsapp: bool | None = None
 
 
 def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, sheet: str | None, mapping: dict,
@@ -271,7 +272,7 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
         c.email = c.email or email
         c.phone = c.phone or phone
         c.gender = c.gender or patients.normalize_gender(get(row, "gender"))
-        for attr, field in (("sms", "sms_opt_in"), ("email_ok", "email_opt_in")):
+        for attr, field in (("sms", "sms_opt_in"), ("email_ok", "email_opt_in"), ("whatsapp", "whatsapp_opt_in")):
             v = importer.parse_bool(get(row, field)) if mapping.get(field) else None
             if v is not None:
                 setattr(c, attr, v)
@@ -302,7 +303,7 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
         said = {"sms_opt_in": c.sms, "email_opt_in": c.email_ok}
         norm.apply_one(CanonicalEvent.upsert(GuestDTO(
             external_id=c.key, first_name=c.first[:100], last_name=c.last[:100], email=c.email or None,
-            phone=c.phone or None, gender=c.gender,
+            phone=c.phone or None, gender=c.gender, whatsapp_opt_in=c.whatsapp,  # never from the tick box: it needs its own yes
             **{k: consent if v is None else v for k, v in said.items()},
             no_column=frozenset(k for k, v in said.items() if v is None and existing))))
     norm.apply(visit_events)
@@ -772,11 +773,12 @@ def overview(db: Session, tenant: Tenant, stage: str | None = None, now: datetim
         visit_day = j.last_visit_at.astimezone(tz).date()
         nxt = j.next_appt_at.astimezone(tz).date() if j.next_appt_at else None
         upcoming = upcoming_step(j, p, cfg, today, tz)
+        whatsapp = {"whatsapp": bool(p) and actions.whatsapp_block(p, tenant) is None} if tenant.whatsapp_from_number else {}
         no_consent = bool(p) and actions.choose_channel(p) == "call"
         rows.append({
             "id": str(j.id), "patient_id": str(j.patient_id), "name": p.full_name if p else "Patient",
             "contact": {"sms": bool(p and p.phone and p.sms_opt_in and not p.sms_opted_out_at),
-                        "email": bool(p and p.email and p.email_opt_in), "phone": bool(p and p.phone)},
+                        "email": bool(p and p.email and p.email_opt_in), "phone": bool(p and p.phone), **whatsapp},
             "family": j.family, "service": j.service_name, "last_visit": visit_day.isoformat(),
             "interval_days": j.interval_days, "due_on": j.due_on.isoformat(), "days_until_due": (j.due_on - today).days,
             "next_appt": nxt.isoformat() if nxt else None, "stage": j.stage, "paused": j.paused,

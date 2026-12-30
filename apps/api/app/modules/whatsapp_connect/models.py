@@ -11,7 +11,8 @@ LIVE = "status != 'disconnected'"
 
 
 class WhatsAppAccount(Base):
-    """One clinic's own WhatsApp number, connected through Meta's Embedded Signup.
+    """One clinic's own WhatsApp number at Meta, connected through Embedded Signup or with keys from the admin panel
+    (see whatsapp_send).
 
     A row is live until it is disconnected. Disconnecting keeps the row as history and frees the number.
     The token and the PIN are Fernet encrypted and never leave the server: nothing in the API returns them.
@@ -44,6 +45,8 @@ class WhatsAppAccount(Base):
     registered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     failed_step: Mapped[str | None] = mapped_column(String(20))
     last_error: Mapped[str | None] = mapped_column(String(40))  # a short code, never text from Meta
+    quality: Mapped[str | None] = mapped_column(String(16))  # Meta's rating of the number, read when an admin saves keys
+    token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # empty: it does not end
     connected_by: Mapped[str | None] = mapped_column(String(200))
     connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     disconnected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -19,6 +19,8 @@ class Tenant(Base):
     timezone: Mapped[str] = mapped_column(String(64), default="America/Phoenix")
     # Twilio sender for this clinic; used to route inbound replies.
     sms_from_number: Mapped[str | None] = mapped_column(String(32), unique=True)
+    # The clinic's WhatsApp sender. Set = WhatsApp is offered on patient cards.
+    whatsapp_from_number: Mapped[str | None] = mapped_column(String(32), unique=True)
     hipaa_baa_signed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     settings: Mapped[dict] = mapped_column(JSONB, default=dict)  # per-tenant overrides of business defaults
     created_at: Mapped[datetime] = created_col()

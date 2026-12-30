@@ -14,7 +14,7 @@ from app.modules.patients import Appointment, Patient
 
 # Staff and send events already in the audit log, then the timeline's own. Replies come from "reply", so the audit
 # log's "reply_received" is not listed: it would show each one twice.
-TYPES = ["message_sent", "delivered", "delivery_failed", "send_failed", "blocked", "help_text_sent", "reply",
+TYPES = ["message_sent", "delivered", "delivery_failed", "send_failed", "not_confirmed", "blocked", "help_text_sent", "reply",
          "call_done", "call_attempt", "skip", "opt_out", "opt_in", "do_not_contact", "record_added", "record_changed",
          "booked", "booking_changed", "booking_cancelled", "no_show", "visit", "booking_channel_set",
          "sentiment_corrected", "anonymised"]
@@ -48,7 +48,7 @@ def timeline(db: Session, patient: Patient) -> dict:
 def _entry(e, action: Action | None, by_id: dict, by_action: dict, by_appointment: dict) -> dict:
     meta = e.meta or {}
     message = by_id.get(meta.get("message_id", ""))
-    if message is None and e.event_type in ("message_sent", "delivery_failed", "send_failed"):
+    if message is None and e.event_type in ("message_sent", "delivery_failed", "send_failed", "not_confirmed"):
         message = by_action.get(e.action_id)
     appt = by_appointment.get(meta.get("appointment_id", ""))
 
@@ -69,7 +69,7 @@ def _entry(e, action: Action | None, by_id: dict, by_action: dict, by_appointmen
         "outreach": action.kind if action else None,
         "channel": meta.get("channel") or (message.channel if message else action.channel if action else None),
         "message_id": str(message.id) if message else None,
-        "text": message.body if message and e.event_type in ("message_sent", "reply", "help_text_sent") else None,
+        "text": message.body if message and e.event_type in ("message_sent", "not_confirmed", "reply", "help_text_sent") else None,
         "sentiment": message.sentiment if message and e.event_type == "reply" else None,
         "outcome": meta.get("outcome") or (action.call_outcome if action and e.event_type == "call_done" else None),
         "reason": meta.get("reason") or (action.skip_reason if action and e.event_type == "skip" else None),

@@ -265,6 +265,118 @@ function BuyNew({ hasNumber, onDone, setErr }: { hasNumber: boolean; onDone: (m:
   );
 }
 
+/* ---------------------------------------------------------------- WhatsApp */
+
+export type WhatsAppStatus = { mode: "twilio" | "meta" | "mock"; number: string | null; managed_number: string | null; needs_admin: boolean; number_in_account: boolean | null; covered_by_sms: boolean; own_consent_only: boolean; webhook_url: string | null; messages_ready: number; messages_waiting: number };
+
+/** A number an Avishkar admin set up, or a sender in Twilio. Owners who sign in with Meta use whatsapp-connect.tsx. */
+export function WhatsAppNumberModal({ owner, onClose, onDone }: { owner: boolean; onClose: () => void; onDone: () => void }) {
+  const { t } = useT();
+  const { data, error, loading } = useApi<WhatsAppStatus>("/whatsapp");
+  return (
+    <Modal title="WhatsApp" sub={t("Send approved messages on WhatsApp, next to texts and emails.")} onClose={onClose}>
+      {loading && !data ? <div style={{ marginTop: 16 }}><Loading rows={2} height={60} /></div> : error ? <div className="form-error" role="alert">{error}</div>
+        : data && <WhatsAppForm data={data} owner={owner} onClose={onClose} onDone={onDone} />}
+      {!data && <div className="modal__actions"><button className="conn__btn" onClick={onClose}>{t("Close")}</button></div>}
+    </Modal>
+  );
+}
+
+/** The same words in both WhatsApp windows. */
+export function WhatsAppConsent({ checked, disabled, ownOnly, onChange }: { checked: boolean; disabled: boolean; ownOnly: boolean; onChange: (on: boolean) => void }) {
+  const { t } = useT();
+  const waysToAgree = t("A patient agrees by sending START to your WhatsApp number, with a WhatsApp consent column in the file you import, or when your team records it under Permission on the patient.");
+  if (ownOnly) return <p style={{ fontSize: 13, color: "var(--av-text-muted)" }}>{t("In France each patient has to agree to WhatsApp itself. Consent to texts does not cover it.")} {waysToAgree}</p>;
+  return (
+    <>
+      <label className="upload__consent"><input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+        <span>{t("Our patients who agreed to text messages also agreed to WhatsApp messages. I checked our consent form.")}</span></label>
+      <p style={{ fontSize: 13, color: "var(--av-text-muted)" }}>{t("Without this, WhatsApp is offered only for patients who agreed to WhatsApp itself. French numbers always need that.")} {waysToAgree}</p>
+    </>
+  );
+}
+
+export function WhatsAppReady({ data }: { data: Pick<WhatsAppStatus, "messages_ready" | "messages_waiting"> }) {
+  const { t, tn } = useT();
+  return (
+    <>
+      <div className="breakdown" style={{ marginTop: 12 }}>
+        <div className="breakdown__row"><span className="breakdown__label">{t("Messages WhatsApp approved")}</span>
+          <span className="breakdown__value">{data.messages_ready}{data.messages_waiting > 0 && ` · ${tn(data.messages_waiting, "{n} waiting for WhatsApp", "{n} waiting for WhatsApp")}`}</span></div>
+      </div>
+      {data.messages_ready === 0 && <p style={{ fontSize: 13, color: "var(--av-text-muted)" }}>{t("No card offers WhatsApp yet. It appears once a message is approved by Avishkar and then by WhatsApp.")}</p>}
+    </>
+  );
+}
+
+function WhatsAppForm({ data, owner, onClose, onDone }: { data: WhatsAppStatus; owner: boolean; onClose: () => void; onDone: () => void }) {
+  const { t } = useT();
+  const [number, setNumber] = useState(data.number ?? data.managed_number ?? "");
+  const managed = data.managed_number !== null;  // an Avishkar admin set it up with Meta
+  const [covered, setCovered] = useState(data.covered_by_sms);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const toast = useToast();
+  const small = { fontSize: 13, color: "var(--av-text-muted)" } as const;
+
+  const save = async (to: string | null) => {
+    setBusy(true); setErr(null);
+    try {
+      await api("/whatsapp", { method: "PUT", body: JSON.stringify({ number: to, covered_by_sms: covered }) });
+      toast(to ? t("WhatsApp saved.") : t("WhatsApp disconnected.")); onDone();
+    } catch (e) { setErr(fail(e, t("Could not save"))); setBusy(false); }
+  };
+  const copy = async () => { try { await navigator.clipboard.writeText(data.webhook_url ?? ""); toast(t("Webhook URL copied.")); } catch { toast(t("Copy failed. Select the text instead.")); } };
+
+  return (
+    <form onSubmit={(e) => { e.preventDefault(); void save(number.trim()); }}>
+      {data.mode === "mock" && <p style={small}>{t("WhatsApp is not turned on for this server, so messages are only logged. Ask your Avishkar administrator to turn it on.")}</p>}
+      {data.needs_admin && <p style={{ fontSize: 13, color: "var(--badge-critical)" }} role="alert">{t("WhatsApp messages do not go out right now. Ask your Avishkar administrator to check the connection.")}</p>}
+      {data.number_in_account === false && !managed && <p style={{ fontSize: 13, color: "var(--badge-critical)" }} role="alert">{t("{number} is not a WhatsApp sender in the Twilio account, so messages will fail.", { number: data.number ?? "" })}</p>}
+      {data.number && <WhatsAppReady data={data} />}
+
+      <label className="field">{t("WhatsApp number of the clinic")}
+        <input className="input" type="tel" placeholder="+33612345678" value={number} disabled={!owner || busy} readOnly={managed} onChange={(e) => setNumber(e.target.value)} required />
+        <span className="table__sub" style={{ textTransform: "none", letterSpacing: 0, display: "block", marginTop: 4 }}>
+          {managed ? t("Set up by Avishkar. Ask your Avishkar administrator to change it.") : t("It must be registered as a WhatsApp sender in the Twilio account first. Use the international format.")}</span>
+      </label>
+      <WhatsAppConsent checked={covered} disabled={!owner || busy} ownOnly={data.own_consent_only} onChange={setCovered} />
+
+      {owner && data.number && !managed && (
+        <div style={{ marginTop: 12 }}>
+          <div style={{ fontSize: 13, fontWeight: 600 }}>{t("Replies from patients")}</div>
+          {data.webhook_url ? <>
+            <p style={{ ...small, margin: "4px 0 8px" }}>{t("Set this address for incoming messages on the WhatsApp sender in Twilio. Without it you do not see replies, and STOP does not work.")}</p>
+            <div style={{ display: "flex", gap: 8 }}>
+              <input className="input" readOnly value={data.webhook_url} onFocus={(e) => e.target.select()} style={{ flex: 1, fontSize: 12 }} aria-label={t("Webhook URL")} />
+              <button type="button" className="conn__btn" onClick={copy}>{t("Copy")}</button>
+            </div>
+          </> : <p style={{ ...small, margin: "4px 0 8px" }}>{t("This server has no public address, so replies and STOP cannot arrive here.")}</p>}
+        </div>
+      )}
+
+      <details style={{ marginTop: 12 }}>
+        <summary style={{ cursor: "pointer", fontSize: 13 }}>{t("What WhatsApp allows")}</summary>
+        <ul style={{ ...small, paddingLeft: 18, margin: "8px 0 0", display: "grid", gap: 4 }}>
+          <li>{t("The first message must be worded exactly as WhatsApp approved it. Staff can choose another message, but not change the words.")}</li>
+          <li>{t("For 24 hours after a patient writes, your team can answer in their own words.")}</li>
+          <li>{t("WhatsApp does not deliver these messages to US numbers, so we do not offer it for them. Canada and other countries work.")}</li>
+          <li>{t("US clinics: check with Avishkar that WhatsApp is covered by your HIPAA agreement before you use it.")}</li>
+        </ul>
+      </details>
+      {!owner && <p style={small}>{t("Only the account owner can change connections.")}</p>}
+      {err && <div className="form-error" role="alert">{err}</div>}
+      <div className="modal__actions">
+        {owner && data.number && <button type="button" className="conn__btn" disabled={busy}
+          onClick={() => { if (confirm(t("Disconnect WhatsApp? Cards no longer offer it, and WhatsApp messages that are approved but not sent yet are stopped."))) void save(null); }}>{t("Disconnect")}</button>}
+        <button type="button" className="conn__btn" onClick={onClose}>{owner ? t("Cancel") : t("Close")}</button>
+        {owner && <button className="conn__btn conn__btn--primary" disabled={busy || !number.trim() || (number.trim() === data.number && covered === data.covered_by_sms)}>
+          {busy ? t("Saving…") : data.number ? t("Save") : t("Connect")}</button>}
+      </div>
+    </form>
+  );
+}
+
 /* ---------------------------------------------------------------- Email (SendGrid) */
 
 type EmailStatus = {

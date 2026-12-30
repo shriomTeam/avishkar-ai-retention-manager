@@ -83,6 +83,17 @@ variable "sms_provider" {
   }
 }
 
+variable "whatsapp_provider" {
+  description = "mock or twilio. Uses the same Twilio secrets as SMS."
+  type        = string
+  default     = "mock"
+
+  validation {
+    condition     = contains(["mock", "twilio"], var.whatsapp_provider)
+    error_message = "whatsapp_provider must be mock or twilio."
+  }
+}
+
 variable "email_provider" {
   description = "mock or sendgrid. Set sendgrid after you add the SendGrid secret."
   type        = string
@@ -187,7 +198,7 @@ variable "meta_es_config_id" {
 
 variable "meta_graph_version" {
   type    = string
-  default = "v25.0"
+  default = "v27.0"
 }
 
 variable "meta_app_secret" {

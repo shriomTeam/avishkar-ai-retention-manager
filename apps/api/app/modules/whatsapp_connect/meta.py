@@ -5,6 +5,7 @@ Nothing here logs or returns a token. Errors carry a short code, never text from
 
 import hashlib
 import hmac
+from datetime import datetime, timezone
 
 import httpx
 
@@ -36,6 +37,13 @@ def mode(s: Settings | None = None) -> str:
     ):
         return "meta"
     return "off"
+
+
+def server_keys(s: Settings | None = None) -> tuple[str, str, str] | None:
+    """(app id, app secret, verify token) when the server's settings hold all three. Never send one to a browser."""
+    s = s or get_settings()
+    keys = _val(s.meta_app_id), _val(s.meta_app_secret), _val(s.meta_webhook_verify_token)
+    return keys if all(keys) else None
 
 
 def check_config(s: Settings | None = None) -> None:
@@ -77,6 +85,10 @@ class MetaClient:
         """The WhatsApp Business Accounts this token was granted."""
         ...
 
+    def token_expires_at(self, token: str) -> datetime | None:
+        """When this token stops working. None: it does not end."""
+        return None
+
     def waba_phone_numbers(self, token: str, waba_id: str) -> list[dict]:
         """[{id, display_phone_number, verified_name}] of the numbers that belong to this account."""
         ...
@@ -103,7 +115,8 @@ class GraphClient(MetaClient):
 
     def __init__(self, settings: Settings | None = None):
         self.s = settings or get_settings()
-        self.base = f"https://graph.facebook.com/{self.s.meta_graph_version}"
+        self.base = f"{self.s.meta_graph_url}/{self.s.meta_graph_version}"
+        self._debugged: dict[str, dict] = {}
 
     def _call(
         self,
@@ -165,16 +178,24 @@ class GraphClient(MetaClient):
         text = str(err.get("message", "")).lower()
         raise MetaError("expired_code" if "expired" in text or "used" in text else "invalid_code")
 
+    def _debug(self, token: str) -> dict:
+        """What Meta says about a token. Asked once for each client, which lives as long as one request."""
+        if token not in self._debugged:
+            s = self.s
+            app = f"{_val(s.meta_app_id)}|{_val(s.meta_app_secret)}"
+            body = self._call("GET", "debug_token", params={"input_token": token, "access_token": app})
+            data = body.get("data") or {}
+            if not data.get("is_valid", False):
+                raise MetaError("invalid_token")
+            self._debugged[token] = data
+        return self._debugged[token]
+
+    def token_expires_at(self, token: str) -> datetime | None:
+        ends = self._debug(token).get("expires_at") or 0  # 0: never
+        return datetime.fromtimestamp(int(ends), timezone.utc) if ends else None
+
     def wabas_of_token(self, token: str) -> set[str]:
-        s = self.s
-        body = self._call(
-            "GET",
-            "debug_token",
-            params={"input_token": token, "access_token": f"{_val(s.meta_app_id)}|{_val(s.meta_app_secret)}"},
-        )
-        data = body.get("data", {})
-        if not data.get("is_valid", False):
-            raise MetaError("invalid_token")
+        data = self._debug(token)
         ids: set[str] = set()
         for scope in data.get("granular_scopes", []) or []:
             if scope.get("scope") in ("whatsapp_business_management", "whatsapp_business_messaging"):

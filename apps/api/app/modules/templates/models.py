@@ -23,7 +23,7 @@ class MessageTemplate(Base):
     version: Mapped[int] = mapped_column(Integer, default=1)
     tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.tenants.id"))
     purpose: Mapped[str] = mapped_column(String(16))
-    channel: Mapped[str] = mapped_column(String(8))  # sms | email
+    channel: Mapped[str] = mapped_column(String(8))  # sms | email | whatsapp
     language: Mapped[str] = mapped_column(String(4))
     level: Mapped[int] = mapped_column(SmallInteger)  # 1 most specific ... 5 universal
     segment_key: Mapped[str] = mapped_column(String(160))
@@ -41,6 +41,14 @@ class MessageTemplate(Base):
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     reject_reason: Mapped[str | None] = mapped_column(String(300))
     retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # WhatsApp only: Meta approves the exact wording too, after the admin (see whatsapp.py). Not picked before that.
+    wa_body: Mapped[str | None] = mapped_column(Text)  # the wording Meta was asked about, with the clinic's own greeting
+    wa_sid: Mapped[str | None] = mapped_column(String(120))  # the provider's id of that wording (Meta: name/language)
+    wa_account: Mapped[str | None] = mapped_column(String(80))  # who was asked, see whatsapp_send.Gateway.account. Means nothing to another one
+    wa_status: Mapped[str | None] = mapped_column(String(12))  # pending | approved | rejected | paused | disabled | error
+    wa_reason: Mapped[str | None] = mapped_column(String(300))
+    wa_category: Mapped[str | None] = mapped_column(String(16))  # marketing | utility: what we asked for, then what Meta decided
+    wa_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class TemplateCriteria(Base):

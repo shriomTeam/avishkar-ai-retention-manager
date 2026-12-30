@@ -1,18 +1,14 @@
-"""SMS and email providers. Mock providers log only (no body), so local runs are safe."""
+"""SMS and email providers (WhatsApp: see app/modules/whatsapp). Mock providers log only (no body), so local runs are safe."""
 
 import logging
 import uuid
 from typing import Protocol
 
 from app.core.config import get_settings
+from app.core.errors import ProviderError
+from app.core.twilio_client import TwilioClient
 
 log = logging.getLogger(__name__)
-
-
-class ProviderError(Exception):
-    def __init__(self, message: str, permanent: bool):
-        super().__init__(message)
-        self.permanent = permanent  # permanent: do not retry (bad number, unsubscribed)
 
 
 class SmsProvider(Protocol):
@@ -47,31 +43,13 @@ class MockEmail:
         return f"mock-{uuid.uuid4()}"
 
 
-class TwilioSms:
-    name = "twilio"
+class TwilioSms(TwilioClient):
     PERMANENT = {21211, 21610, 21614, 21408, 21612, 21606, 21603}  # bad To number, unsubscribed, not mobile, region, cannot route, bad From number
 
-    def __init__(self):
-        from twilio.rest import Client
-
-        s = get_settings()
-        self._client = Client(s.twilio_account_sid, s.twilio_auth_token)
-        base = s.public_base_url.rstrip("/")
-        # Twilio rejects a callback address it cannot reach (error 21609), for example http://localhost. Send one only when public.
-        public = base.startswith("https://") and "localhost" not in base and "127.0.0.1" not in base
-        self._callback = f"{base}/webhooks/twilio/status" if public else None
-
     def send(self, to: str, body: str, from_number: str | None) -> str:
-        from twilio.base.exceptions import TwilioRestException
-
         if not from_number:
             raise ProviderError("Clinic has no SMS sender number", permanent=True)
-        try:
-            extra = {"status_callback": self._callback} if self._callback else {}
-            m = self._client.messages.create(to=to, from_=from_number, body=body, **extra)
-        except TwilioRestException as exc:
-            raise ProviderError(f"Twilio {exc.code}", permanent=exc.code in self.PERMANENT) from exc
-        return m.sid
+        return self._create(to=to, from_=from_number, body=body)
 
 
 class SendGridEmail:

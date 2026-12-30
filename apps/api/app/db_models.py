@@ -29,3 +29,4 @@ from app.modules.tenancy.models import Role, Tenant, User  # noqa: F401
 from app.modules.translation.models import Translation  # noqa: F401
 from app.modules.whatsapp.models import WhatsAppRate  # noqa: F401
 from app.modules.whatsapp_connect.models import WhatsAppAccount, WhatsAppWebhookSeen  # noqa: F401
+from app.modules.whatsapp_send.models import WhatsAppApp, WhatsAppProvider  # noqa: F401

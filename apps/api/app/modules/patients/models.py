@@ -40,6 +40,10 @@ class Patient(Base):
     email_opt_in: Mapped[bool] = mapped_column(Boolean, default=False)
     sms_opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     email_opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # unsubscribed: no sync may undo it
+    # WhatsApp has its own consent: yes, no, or empty when nobody asked. Outside France a clinic can confirm that text
+    # consent covers the last case (see actions.whatsapp_block).
+    whatsapp_opt_in: Mapped[bool | None] = mapped_column(Boolean)
+    whatsapp_opted_out_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     source_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     gender: Mapped[str | None] = mapped_column(String(1))  # f | m, only when the clinic's file says so. Never sent to the AI
 
@@ -71,7 +75,7 @@ class Patient(Base):
 
 class Suppression(Base):
     """Do not contact this patient, whatever their consent says: a flag set by the clinic, or data marked for erasure.
-    Opt-outs from a channel stay on the patient (sms_opted_out_at, email_opted_out_at)."""
+    Opt-outs from a channel stay on the patient (sms_opted_out_at, email_opted_out_at, whatsapp_opted_out_at)."""
 
     __tablename__ = "suppressions"
 
@@ -232,7 +236,7 @@ class OptOut(Base):
 
     id: Mapped[uuid.UUID] = uuid_pk()
     tenant_id: Mapped[uuid.UUID] = _tenant_fk()
-    channel: Mapped[str] = mapped_column(String(8))  # sms | email
+    channel: Mapped[str] = mapped_column(String(8))  # sms | email | whatsapp
     fingerprint: Mapped[str] = mapped_column(String(64))
     source: Mapped[str] = mapped_column(String(32))
     created_at: Mapped[datetime] = created_col()
@@ -250,6 +254,6 @@ class ConsentEvent(Base):
     patient_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
     channel: Mapped[str] = mapped_column(String(8))
     granted: Mapped[bool] = mapped_column(Boolean)
-    source: Mapped[str] = mapped_column(String(32))  # zenoti, csv, reply, link, provider, staff, staff_confirmed, existing
+    source: Mapped[str] = mapped_column(String(32))  # zenoti, csv, reply, wa_setting, link, provider, staff, staff_confirmed, existing
     actor: Mapped[str] = mapped_column(String(320), default="")  # the signed-in person, when there was one
     created_at: Mapped[datetime] = created_col()

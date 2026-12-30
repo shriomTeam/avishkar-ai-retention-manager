@@ -36,15 +36,15 @@ class BulkBody(BaseModel):
 
 
 class ChannelBody(BaseModel):
-    channel: str = Field(pattern="^(sms|email|call)$")
+    channel: str = Field(pattern="^(sms|email|whatsapp|call)$")
 
 
 class ChannelsBody(BaseModel):
-    channels: list[str] = Field(min_length=1, max_length=3)
+    channels: list[str] = Field(min_length=1, max_length=4)
 
 
 class BulkSendBody(BaseModel):
-    channel: str = Field(pattern="^(sms|email|both)$")
+    channel: str = Field(pattern="^(sms|email|whatsapp|both)$")
     ids: list[uuid.UUID] | None = Field(default=None, max_length=200)  # None = everyone waiting
 
 
@@ -78,7 +78,7 @@ def _day_bounds(tz: ZoneInfo, now: datetime):
     return local.astimezone(timezone.utc), (local + timedelta(days=1)).astimezone(timezone.utc)
 
 
-def _card(a: Action, p) -> dict:
+def _card(a: Action, p, tenant) -> dict:
     is_call = a.channel in service.TASK_CHANNELS
     if is_call:
         label = "At check-in:" if a.channel == "in_person" else "Context:"
@@ -102,7 +102,7 @@ def _card(a: Action, p) -> dict:
         "booked_at": a.booked_at.isoformat() if a.booked_at else None,
         "skip_reason": a.skip_reason, "call_outcome": a.call_outcome,
         # Text / Email / Call picker (tick any mix). in_person talking points stay as they are.
-        "channels": service.channel_options(p) if a.channel in service.SWITCHABLE else [],
+        "channels": service.channel_options(p, tenant) if a.channel in service.SWITCHABLE else [],
         "selected": service.selected_channels(a) if a.channel in service.SWITCHABLE else [a.channel],
         "previews": _previews(a),
     }
@@ -115,8 +115,8 @@ def _previews(a: Action) -> list[dict]:
         d = (a.drafts or {}).get(ch) or {}
         if ch == a.channel:  # the main channel may hold staff edits
             d = {"body": a.draft_body, "subject": a.draft_subject, "summary": a.draft_body, "script": a.call_script}
-        if ch == "sms":
-            out.append({"channel": ch, "label": "Text", "text": d.get("body") or "", "made": service.how_made(a, ch)})
+        if ch in ("sms", "whatsapp"):
+            out.append({"channel": ch, "label": "Text" if ch == "sms" else "WhatsApp", "text": d.get("body") or "", "made": service.how_made(a, ch)})
         elif ch == "email":
             out.append({"channel": ch, "label": "Email", "subject": d.get("subject"), "text": d.get("body") or "",
                         "made": service.how_made(a, ch)})
@@ -219,7 +219,7 @@ def today(view: str = "today", p: Principal = Depends(require(perm.PATIENTS_VIEW
         "sub": f"{local_now:%A}, {local_now.day} {local_now:%B} · {counts['contacted']} contacted · "
                f"{yesterday_n} completed yesterday · {money_text(tenant, week_rev)} recovered this week",
         "counts": counts,
-        "cards": [_card(a, by_id.get(a.patient_id)) for a in rows],
+        "cards": [_card(a, by_id.get(a.patient_id), tenant) for a in rows],
         "footer": {"completed_today": done_n, "bookings_revenue": float(reports.revenue_between(db, p.tenant_id, day_start, day_end)[0])},
         # Bulk Text / Email buttons: how many of the cards on the list each would reach.
         "bulk": {**service.bulk_preview(db, p.tenant_id, ids), "ids": [str(i) for i in ids],
@@ -243,13 +243,13 @@ def _set(db: Session, p: Principal, action_id: uuid.UUID, channels: list[str]) -
             raise HTTPException(409, str(again)) from None
     except service.ActionError as exc:
         raise HTTPException(409, str(exc)) from None
-    return _card(a, patients.get_patient(db, p.tenant_id, a.patient_id))
+    return _card(a, patients.get_patient(db, p.tenant_id, a.patient_id), get_tenant(db, p.tenant_id))
 
 
 @router.post("/actions/{action_id}/channels")
 def change_channels(action_id: uuid.UUID, body: ChannelsBody, p: Principal = Depends(require(perm.MESSAGES_SEND)),
                     db: Session = Depends(get_db)):
-    """Staff ticked any mix of Text, Email and Call. Instant: each version is already on the card."""
+    """Staff ticked any mix of Text, Email, WhatsApp and Call. Instant: each version is already on the card."""
     return _set(db, p, action_id, body.channels)
 
 
@@ -267,7 +267,7 @@ def rewrite(action_id: uuid.UUID, p: Principal = Depends(require(perm.MESSAGES_S
     if a.status != "awaiting_approval":
         raise HTTPException(409, f"Action is {a.status}, not awaiting approval")
     result = templates.another_version(db, a)
-    return {**_card(a, patients.get_patient(db, p.tenant_id, a.patient_id)), "rewrite": result}
+    return {**_card(a, patients.get_patient(db, p.tenant_id, a.patient_id), get_tenant(db, p.tenant_id)), "rewrite": result}
 
 
 @router.post("/actions/bulk-send")

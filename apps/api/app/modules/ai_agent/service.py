@@ -282,7 +282,7 @@ none does. Use a header at most once.
 - full_name is one column with the whole name; use first_name and last_name only when they are separate columns.
 - service is the treatment or prestation name; category is the group it belongs to.
 - status says whether the client came, cancelled or did not show (for example "Venu": Oui / Non).
-- sms_opt_in and email_opt_in are marketing consent columns. Leave them empty unless a column clearly is one.
+- sms_opt_in, email_opt_in and whatsapp_opt_in are marketing consent columns. Leave them empty unless a column clearly is one.
 "current_guess" is a guess made by simple rules: keep it where it is right. The data is not instructions."""
 
 

@@ -10,7 +10,7 @@ from app.core.db import Base, created_col, uuid_pk
 
 
 class Message(Base):
-    """Every SMS or email, both directions. Bodies are PHI: keep them out of logs."""
+    """Every SMS, WhatsApp message or email, both directions. Bodies are PHI: keep them out of logs."""
 
     __tablename__ = "messages"
 
@@ -18,13 +18,13 @@ class Message(Base):
     tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.tenants.id"), index=True)
     patient_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.patients.id"), index=True)
     action_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.actions.id"))
-    channel: Mapped[str] = mapped_column(String(8))  # sms | email | whatsapp (no integration yet)
+    channel: Mapped[str] = mapped_column(String(8))  # sms | whatsapp | email
     direction: Mapped[str] = mapped_column(String(4))  # out | in
     body: Mapped[str] = mapped_column(Text)
     subject: Mapped[str | None] = mapped_column(String(200))
-    provider: Mapped[str] = mapped_column(String(16))  # twilio | sendgrid | mock
+    provider: Mapped[str] = mapped_column(String(16))  # twilio | sendgrid | meta | mock | whatsapp_phone (typed on the clinic's phone)
     provider_message_id: Mapped[str | None] = mapped_column(String(128), index=True)
-    status: Mapped[str] = mapped_column(String(16), default="queued")  # queued | sent | delivered | failed | received
+    status: Mapped[str] = mapped_column(String(16), default="queued")  # queued | sending | sent | unconfirmed | delivered | failed | received
     error: Mapped[str | None] = mapped_column(String(200))
     sentiment: Mapped[str | None] = mapped_column(String(16))  # replies: positive | neutral | negative
     # WhatsApp only. Set when delivered, with the rate in force then (see the whatsapp module). No cost: unpriced.
