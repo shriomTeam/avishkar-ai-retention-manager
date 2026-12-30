@@ -91,6 +91,7 @@ class Settings(BaseSettings):
 
     # Business defaults (tenants may override in tenants.settings)
     dormant_days: int = 60
+    attribution_days: int = 30  # a booking made this long after our outreach is credited to it
     risk_critical: int = 80
     risk_high: int = 60
     risk_watch: int = 40

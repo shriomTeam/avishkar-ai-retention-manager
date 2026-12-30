@@ -98,6 +98,7 @@ def sync_connection(db: Session, conn: Connection, now: datetime | None = None) 
                  "sales": s["sales"], "staff": s["staff"], "services": s["services"], "inventory": s["inventory"]}
         if warnings:
             stats["warnings"] = warnings
+        norm.record_history()
         patients.recompute_stats(db, conn.tenant_id, now)
         mark_synced(conn, stats=stats)
         audit.record(db, conn.tenant_id, "sync", f"{conn.provider} sync finished: {stats['guests']} patients, "
@@ -107,7 +108,7 @@ def sync_connection(db: Session, conn: Connection, now: datetime | None = None) 
         emit("sync_failed", tenant_id=conn.tenant_id, ref=conn.id, error=exc)
         mark_synced(conn, error=str(exc))
         audit.record(db, conn.tenant_id, "sync_failed", f"{conn.provider} sync failed", status="escalated",
-                     meta={"error": str(exc)[:300]})
+                     meta={"error": type(exc).__name__})  # the message may quote patient data
     finally:
         poller.close()
     return stats
@@ -141,11 +142,13 @@ def ingest_webhook(db: Session, conn: Connection, headers: Mapping[str, str], bo
     except IntegrityError:
         return {"status": "duplicate"}  # same event arrived twice at once
     mark_webhook_received(conn)
-    _apply_stored(db, conn, row, receiver)
-    return {"status": row.status, "event_type": row.event_type, "stats": row.stats}
+    touched = _apply_stored(db, conn, row, receiver)
+    return {"status": row.status, "event_type": row.event_type, "stats": row.stats, "patient_ids": touched}
 
 
-def _apply_stored(db: Session, conn: Connection, row: IngestEvent, receiver=None) -> None:
+def _apply_stored(db: Session, conn: Connection, row: IngestEvent, receiver=None) -> set[uuid.UUID]:
+    """Returns the patients the event changed."""
+    touched: set[uuid.UUID] = set()
     receiver = receiver or build_webhook_receiver(conn)
     body = json.dumps(row.payload).encode()
     try:
@@ -157,13 +160,16 @@ def _apply_stored(db: Session, conn: Connection, row: IngestEvent, receiver=None
             else:
                 norm = Normalizer(db, conn.tenant_id, conn.provider)
                 norm.apply(events)
+                norm.record_history()
                 patients.recompute_stats(db, conn.tenant_id, patient_ids=norm.touched)
+                touched = norm.touched
                 row.stats, row.status, row.error = dict(norm.stats), "processed", None
     except Exception as exc:  # noqa: BLE001 - keep the event for replay
         log.exception("webhook event %s failed", row.id)
         emit("webhook_event_failed", tenant_id=row.tenant_id, ref=row.id, error=exc)
         row.status, row.error = "failed", str(exc)[:500]
     row.processed_at = datetime.now(timezone.utc)
+    return touched
 
 
 def replay_failed_webhooks(db: Session, conn: Connection, limit: int = 500) -> int:
@@ -200,13 +206,13 @@ def ingest_csv(db: Session, tenant_id: uuid.UUID, provider: str, entity: str, da
         raise ValueError(f"{provider} CSV import supports: {', '.join(ingestor.entities)}")
     table = read_csv(data)
     known = patients.known_external_ids(db, tenant_id, provider) if assume_consent else set()
-    norm = Normalizer(db, tenant_id, provider)
+    norm = Normalizer(db, tenant_id, provider, keep_blanks=True)
     skipped: list[str] = []
+    events = []
     for item in ingestor.parse(entity, table):
-        if isinstance(item, str):
-            skipped.append(item)
-        else:
-            norm.apply_one(item)
+        (skipped if isinstance(item, str) else events).append(item)
+    norm.prefetch(events)
+    norm.apply(events)
     patients.recompute_stats(db, tenant_id, patient_ids=norm.touched)
     stats = {**dict(norm.stats), "skipped": len(skipped)}
     if assume_consent and table:
@@ -215,6 +221,7 @@ def ingest_csv(db: Session, tenant_id: uuid.UUID, provider: str, entity: str, da
                    if p.external_id not in known}
         if fields and patients.grant_consent(db, tenant_id, new_ids, fields):
             stats["consent_confirmed"] = len(new_ids)
+    norm.record_history()  # after the consent step, so a change it makes is included
     digest = hashlib.sha256(data).hexdigest()
     db.add(IngestEvent(tenant_id=tenant_id, connection_id=connection_id, provider=provider, pipe="csv",
                        dedupe_key=f"csv:{tenant_id}:{entity}:{digest}:{uuid.uuid4().hex[:8]}",
@@ -222,7 +229,7 @@ def ingest_csv(db: Session, tenant_id: uuid.UUID, provider: str, entity: str, da
                        payload={"filename": filename[:200], "bytes": len(data)},
                        processed_at=datetime.now(timezone.utc)))
     audit.record(db, tenant_id, "csv_import", f"{provider} CSV import ({entity}): "
-                 f"{sum(v for k, v in stats.items() if k != 'skipped')} rows saved, {len(skipped)} skipped",
+                 f"{sum(v for k, v in stats.items() if k not in ('skipped', 'anonymised_skipped', 'do_not_contact'))} rows saved, {len(skipped)} skipped",
                  status="sent", meta=stats)
     return {"stats": stats, "skipped": skipped[:20]}
 

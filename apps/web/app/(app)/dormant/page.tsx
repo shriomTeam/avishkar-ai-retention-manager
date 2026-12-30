@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { post, useApi, money } from "@/lib/api";
@@ -79,7 +80,7 @@ export default function DormantPage() {
             <tbody>
               {rows.map((p) => (
                 <tr key={p.patient_id}>
-                  <td><div className="table__name">{p.name}</div><div className="table__sub">{p.sub}</div></td>
+                  <td><div className="table__name"><Link href={`/patients/${p.patient_id}`} className="name-link">{p.name}</Link></div><div className="table__sub">{p.sub}</div></td>
                   <td>{p.days ?? "–"} {t("days")}</td>
                   <td style={{ color: "var(--av-text-muted)", fontSize: 13 }}>{ts(p.history)}</td>
                   <td>{money(p.ltv)}</td>

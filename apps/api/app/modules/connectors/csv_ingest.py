@@ -27,7 +27,7 @@ from app.modules.connectors.base import (
     SaleLineDTO,
 )
 from app.modules.connectors.xlsx_ingest import best_sheet
-from app.modules.patients import normalize_gender, normalize_phone
+from app.modules.patients import normalize_booking_channel, normalize_gender, normalize_phone
 
 MAX_ROWS = 50_000
 _NORM = re.compile(r"[^a-z0-9]")
@@ -131,6 +131,9 @@ GENERIC_COLUMNS: dict[str, tuple[str, ...]] = {
     "booked_at": ("bookedon", "bookingdate", "createdon", "creationdate", "createdat",
                   "datedeprisederdv", "datedereservation", "datedecreation", "creele", "datedeprise"),
     "booked_time": ("heuredeprisederdv", "heuredereservation", "heuredecreation"),
+    "booking_channel": ("bookingchannel", "bookingsource", "bookedvia", "canaldereservation", "canalreservation",
+                        "originedurdv", "originedelareservation", "sourcedereservation", "reservevia",
+                        "moyendereservation", "canal"),
     "attended": ("venu", "venue", "present", "presente", "honore", "honoree", "attended", "showedup"),
     "status": ("status", "appointmentstatus", "statut", "etat", "statutrdv", "statutdurdv"),
     "price": ("price", "amount", "serviceprice", "total", "prixprestation", "prix", "tarif", "montant", "prixttc",
@@ -407,6 +410,8 @@ class GenericCsvIngestor:
             email=self.col(row, "email") or None, phone=self.col(row, "phone") or None,
             sms_opt_in=self.parse_bool(self.col(row, "sms_opt_in")),
             email_opt_in=self.parse_bool(self.col(row, "email_opt_in")),
+            # A missing column or a blank cell says nothing: a new client is not opted in, a known one keeps theirs.
+            no_column=frozenset(k for k in ("sms_opt_in", "email_opt_in") if not self.col(row, k)),
             gender=normalize_gender(self.col(row, "gender")),
         )
 
@@ -434,7 +439,7 @@ class GenericCsvIngestor:
                 else:
                     yield CanonicalEvent.upsert(AppointmentDTO(
                         external_id="last-visit:" + key, guest_external_id=key, service_name="", provider_name=None,
-                        start_at=last, booked_at=None, status="closed",
+                        start_at=last, booked_at=None, status="closed", status_inferred=True,
                         price=self.parse_money(self.col(row, "total_spent")), guest=guest))
 
     def _appointments(self, rows):
@@ -462,8 +467,11 @@ class GenericCsvIngestor:
                 provider_name=self.col(row, "provider") or None, start_at=start,
                 booked_at=self.when(row, "booked_at", "booked_time")[1],
                 status=self.appointment_status(row, start),
+                status_inferred=not self.col(row, "status")
+                and norm(self.col(row, "attended")) not in ATTENDED_YES | ATTENDED_NO,
                 price=self.parse_money(self.col(row, "price")),
                 invoice_external_id=self.col(row, "invoice_id") or None,
+                booking_channel=normalize_booking_channel(self.col(row, "booking_channel")),
                 guest=self.guest_from_row(row, guest),  # lets one file create the clients it mentions
             ))
 

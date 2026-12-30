@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.core import permissions as perm
 from app.core.db import get_db
 from app.core.security import Principal, current_principal, require
-from app.modules import actions, audit, outreach, patients, sync
+from app.modules import actions, audit, outreach, patients, reports, sync
 from app.modules import whatsapp_connect as whatsapp
 from app.modules.connectors import service
 from app.modules.connectors.http import ConnectorError
@@ -147,7 +147,9 @@ def recent_events(connection_id: uuid.UUID, p: Principal = Depends(require(perm.
 @router.post("/{connection_id}/webhook/replay")
 def replay_webhooks(connection_id: uuid.UUID, p: Principal = Depends(require(perm.CONNECTIONS_MANAGE)), db: Session = Depends(get_db)):
     conn = _owned(db, p, connection_id)
-    return {"replayed": sync.replay_failed_webhooks(db, conn)}
+    replayed = sync.replay_failed_webhooks(db, conn)
+    reports.attribute_outcomes(db, conn.tenant_id)
+    return {"replayed": replayed}
 
 
 # ---------- CSV pipe ----------

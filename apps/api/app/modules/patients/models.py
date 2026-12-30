@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, Numeric, String, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, Numeric, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -49,9 +49,12 @@ class Patient(Base):
     predicted_lapse_days: Mapped[int | None] = mapped_column(Integer)
     scored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = created_col()
+    anonymised_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # identifiers wiped for good
 
     @property
     def full_name(self) -> str:
+        if self.anonymised_at:
+            return "Anonymised patient"
         return f"{self.first_name} {self.last_name}".strip() or "Unknown patient"
 
 
@@ -71,6 +74,20 @@ class Suppression(Base):
     lifted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class ErasedIdentity(Base):
+    """A keyed hash of one identifier of an anonymised patient (see erased.py)."""
+
+    __tablename__ = "erased_identities"
+    __table_args__ = (Index("ix_erased_identities_digest", "tenant_id", "digest"),)
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.tenants.id"))
+    patient_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.patients.id"))
+    kind: Mapped[str] = mapped_column(String(16))  # source_id | name | email | phone
+    digest: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = created_col()
+
+
 class Appointment(Base):
     __tablename__ = "appointments"
     __table_args__ = (UniqueConstraint("tenant_id", "source", "external_id"),)
@@ -87,6 +104,10 @@ class Appointment(Base):
     booked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(16))  # booked | closed | no_show | cancelled | other
     price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    booking_channel: Mapped[str | None] = mapped_column(String(16))  # whatsapp | telephone | planity | unknown
+    booking_channel_by: Mapped[str | None] = mapped_column(String(8))  # file | staff (a file never replaces a staff pick)
+    # When the row first reached us. Empty for rows older than this column.
+    first_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class PatientPackage(Base):

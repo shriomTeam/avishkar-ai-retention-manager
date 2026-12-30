@@ -1,10 +1,14 @@
 "use client";
+import { useState } from "react";
 import { useApi, money } from "@/lib/api";
+import { useMe } from "@/components/me";
+import { MonthlyReport, type Month } from "@/components/monthly-report";
+import { WhatsAppCost } from "@/components/whatsapp-cost";
 import { Crumb, Empty, ErrorState, Loading, Metric } from "@/components/ui";
-import { tr, useT } from "@/lib/i18n";
+import { locale, tr, useT } from "@/lib/i18n";
 
 type R = {
-  metrics: { patients_recovered: number; patients_recovered_prev: number; revenue_recovered: number; revenue_recovered_prev: number; messages_sent: number; reply_rate: number; bookings: number; msg_to_book_rate: number };
+  metrics: { patients_recovered: number; patients_recovered_prev: number; revenue_recovered: number; revenue_recovered_prev: number; messages_sent: number; reply_rate: number; bookings: number; possible_bookings: number; msg_to_book_rate: number };
   weekly_bookings: { label: string; value: number }[];
   revenue_by_action: { label: string; revenue: number }[];
   by_provider: { name: string; bookings: number }[];
@@ -32,12 +36,33 @@ export default function ReportsPage() {
   const m = data?.metrics;
   const max = Math.max(1, ...(data?.weekly_bookings ?? []).map((b) => b.value));
   const dRev = m ? m.revenue_recovered - m.revenue_recovered_prev : 0;
+  // The month starts as the current one on the clinic's clock.
+  const zone = useMe()?.tenant.timezone;
+  const thisMonth = new Date().toLocaleDateString("sv-SE", { timeZone: zone }).slice(0, 7);
+  const [month, setMonth] = useState(thisMonth);
+  const monthly = useApi<Month>(`/reports/monthly?month=${month}`);
+  const report = monthly.data?.month === month ? monthly.data : null;  // never show another month's figures
 
   return (
     <section className="page page--active">
       <Crumb items={[t("Workspace"), t("Reports")]} />
-      <h1 className="h1">{t("Reports")}</h1>
-      <div className="sub">{t("What Avishkar has recovered for you. Last 30 days.")}</div>
+      <div className="report-head">
+        <h1 className="h1">{t("Reports")}</h1>
+        <div className="report-head__controls">
+          {report?.updating && <span className="risk-pill badge--high" role="status">{t("Still updating")}</span>}
+          <input className="input" type="month" aria-label={t("Month")} value={month} max={thisMonth} onChange={(e) => e.target.value && setMonth(e.target.value)} />
+        </div>
+      </div>
+      <div className="sub">
+        {t("Counted by the month of the message or call, on the clinic's clock. Each patient counts once.")}
+        {report?.updating && ` ${t("Bookings can still count for this month until {date}.", { date: new Date(`${report.final_on}T12:00:00`).toLocaleDateString(locale(), { dateStyle: "long" }) })}`}
+      </div>
+
+      {monthly.error ? <ErrorState message={monthly.error} onRetry={monthly.reload} />
+        : report ? <MonthlyReport data={report} /> : <Loading rows={3} height={110} />}
+      <WhatsAppCost month={month} />
+
+      <h2 className="h2">{t("Last 30 days")}</h2>
 
       {error ? <ErrorState message={error} onRetry={reload} /> : loading && !data ? <Loading rows={4} height={90} /> : data && m && (
         <>
@@ -47,6 +72,12 @@ export default function ReportsPage() {
             <Metric label={t("Messages sent")} value={String(m.messages_sent)} delta={t("{n}% reply rate", { n: m.reply_rate })} />
             <Metric label={t("Bookings generated")} value={String(m.bookings)} delta={t("{n}% msg-to-book rate", { n: m.msg_to_book_rate })} />
           </div>
+          {m.possible_bookings > 0 && (
+            <div className="table__sub" style={{ marginBottom: 20 }}>
+              {tn(m.possible_bookings, "Possible booking, date unknown: {n} patient.", "Possible bookings, date unknown: {n} patients.")}{" "}
+              {t("Their file has no booking date, so they are not counted above.")}
+            </div>
+          )}
 
           <h2 className="h2">{t("Bookings recovered per week")}</h2>
           {data.weekly_bookings.every((b) => b.value === 0) ? <Empty title={t("No bookings yet")} text={t("Bookings that follow your outreach appear here.")} /> : (

@@ -4,6 +4,38 @@ A web application for medical spas. It reads patient data from the spa's booking
 
 The design comes from `inputs/avishkar-full-demo.html` (UI) and `inputs/retention-manager-mvp-straight.html` (architecture).
 
+## Booking attribution
+
+A booking counts when it was made within 30 days after our message or call (Settings, "Count bookings made within"), the visit is not before it, and no upcoming appointment was already on file. Cancelled and no-show appointments and demo-mode sends do not count. A booking dated the day of the send, with no time, counts. Appointments with no booking date are never counted: Reports lists them apart as possible bookings. Credited bookings are recalculated after every sync, file upload and webhook.
+
+To recalculate by hand (preview only; add `-e ATTRIBUTION_APPLY=1` to save):
+
+```
+docker compose run --rm -e APP_MODE=job -e JOB=attribution api python -m app.entrypoint
+```
+
+## Patient data requests (GDPR)
+
+An owner can **download** what is held about one patient from the patient page, as a JSON file: details, appointments, purchases, packages, do-not-contact entries, messages, cards, follow-up cycles and their activity log. Staff are not named in it. The download is logged.
+
+An owner can anonymise a patient from the patient page. It cannot be undone. Name, email, phone, gender, message texts, drafts, call notes and source IDs are removed, open cards are withdrawn and the patient is blocked from contact. Visit dates, services, amounts, statuses and channels stay under the same internal id, so reports do not change. Records that share the email or phone are listed with their contact details for the owner to tick; those with the same name and no differing email or phone are ticked already. The clinic's stored webhook payloads and cached translations are cleared, and so is message wording staff had shared with the platform.
+
+To stop a later file or sync bringing the person back, keyed hashes of their source ID, name, email and phone are kept (`erased_identities`). A row matching the ID, or the name with the email or phone, is skipped. A row matching only the email or phone is imported as do not contact. In a file with no client ID column the ID is made from the email or phone, so it counts only if the name does not differ: the same person under another spelling is then imported as do not contact. The hashes use `SECRETS_KEY`: changing that key ends the matching. They are still personal data, so have the legal basis for keeping them confirmed.
+
+Not covered: database backups, copies held by Twilio, SendGrid or the booking platform, exports already downloaded and application logs. Audit entries hold patient ids only; the name is looked up when the log is shown. Every deploy runs `scrub-log-names` afterwards, for entries the previous version wrote while it was still running.
+
+## Reports
+
+**Monthly report** (Reports page): grouped by the month of the message or call, in the clinic's time zone. Contacted means a text or email sent or delivered, or a call where the patient was reached. Estimated revenue uses the appointment price, then the catalog price, else the booking is counted as "no price". Visit-day sales are sales to the same patient on the day of the visit. The two are never added. A month is "still updating" until the attribution window after its last day has closed.
+
+**WhatsApp cost**: there is no WhatsApp integration. When a message with channel `whatsapp` is delivered, the clinic's rate for its country and category is stored on it; without one it is unpriced. No rates are built in.
+
+A made-up clinic with known figures, for checking by hand (local only):
+
+```
+docker compose run --rm -e APP_MODE=job -e JOB=sample-reports api python -m app.entrypoint
+```
+
 ## How the system works
 
 ```
@@ -134,7 +166,7 @@ docker compose run --rm --build test
 - **Team:** add people by Google email, change roles, remove people (they lose access at once). A clinic always keeps at least one owner.
   **Owner** can do everything. **Front desk** can see patients, approve, send and reply to one patient at a time, mark
   "do not contact", and read reports and the activity log. It cannot send in bulk or download the log. An owner can also
-  make **their own roles** by ticking permissions (`app/core/permissions.py`). Only owners manage the team and roles, so
+  make **their own roles** by ticking permissions (`app/core/permissions.py`). Downloading or anonymising a patient's data and setting WhatsApp rates are for owners only. The monthly report and WhatsApp cost need the reports permission; correcting a reply's sentiment or a booking channel needs the permission to send. Only owners manage the team and roles, so
   a custom role can never give itself more rights. Every API route has a permission; `tests/test_permissions.py` fails
   if a new route has none.
 - **Two-step sign-in:** with `MFA_REQUIRED=true`, a Google sign-in also needs a code from an authenticator app

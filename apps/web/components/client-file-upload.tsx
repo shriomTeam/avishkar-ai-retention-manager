@@ -12,7 +12,7 @@ const STAT_LABEL: Record<string, string> = {
   clients: T("clients"), appointments: T("appointments"), sales: T("sales"), placeholder_clients: T("clients without details"),
   packages: T("packages"), staff: T("team members"), services: T("services"), inventory: T("stock items"),
 };
-const HIDDEN = new Set(["skipped", "consent_confirmed"]);
+const HIDDEN = new Set(["skipped", "consent_confirmed", "anonymised_skipped", "do_not_contact"]);
 
 type Result = {
   stats: Record<string, number>; skipped: string[]; read_by?: "columns" | "matching"; ai_helped?: boolean;
@@ -70,6 +70,8 @@ export function CsvUpload({ provider = "csv", entities = [], onDone, onClose }: 
           )}
           {result.read_by === "matching" && <div className="upload__note">{t("The column names were unusual, so the columns were matched by their content.")}</div>}
           {result.ai_helped && <div className="upload__note">{t("The AI helped match the columns. It got the column names and the kind of value in them (date, email, text), never a client's details.")}</div>}
+          {result.stats.anonymised_skipped ? <div className="upload__note">{t("Left out because the person was anonymised: {n}", { n: result.stats.anonymised_skipped })}</div> : null}
+          {result.stats.do_not_contact ? <div className="upload__note">{t("Imported as do not contact, because the email or phone belonged to an anonymised patient: {n}", { n: result.stats.do_not_contact })}</div> : null}
           {result.stats.consent_confirmed ? <div className="upload__note">{t("Consent recorded for {n} new clients.", { n: result.stats.consent_confirmed })}</div> : null}
           {result.skipped.length > 0 && <ul className="upload__skipped">{result.skipped.map((s) => <li key={s}>{ts(s)}</li>)}</ul>}
         </div>

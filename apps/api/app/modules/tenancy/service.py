@@ -190,6 +190,7 @@ def remove_user(db: Session, tenant_id: uuid.UUID, user_id: uuid.UUID, acting_us
 # Rule settings that a clinic may change, with allowed ranges. Stored in tenants.settings (JSON).
 RULE_SETTINGS = {
     "dormant_days": (14, 365),
+    "attribution_days": (1, 90),
     "today_digest_size": (1, 50),
     "max_messages_per_patient_per_7d": (1, 5),
 }
@@ -200,6 +201,20 @@ def demo_mode(tenant: Tenant) -> dict:
     st = tenant.settings or {}
     return {"enabled": bool(st.get("demo_mode")), "phone": st.get("demo_phone") or None,
             "email": st.get("demo_email") or None}
+
+
+CURRENCY_SYMBOLS = {"USD": "$", "EUR": "€", "GBP": "£", "CHF": "CHF ", "CAD": "CA$"}
+
+
+def currency(tenant: Tenant) -> str:
+    """The currency of the clinic's prices and sales. US dollars until an owner chooses another."""
+    v = (tenant.settings or {}).get("currency")
+    return v if v in CURRENCY_SYMBOLS else "USD"
+
+
+def money_text(tenant: Tenant, value) -> str:
+    """"€1,235", for the short English lines the API writes. The web app formats its own amounts."""
+    return f"{CURRENCY_SYMBOLS[currency(tenant)]}{value:,.0f}"
 
 
 LANGUAGES = ("en", "fr")
@@ -224,6 +239,7 @@ def read_settings(tenant: Tenant) -> dict:
     out.update(demo_mode=d["enabled"], demo_phone=d["phone"] or "", demo_email=d["email"] or "")
     out["quiet_hours_off"] = quiet_hours_off(tenant)
     out["language"] = tenant_lang(tenant)
+    out["currency"] = currency(tenant)
     return out
 
 

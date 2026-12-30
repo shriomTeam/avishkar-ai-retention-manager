@@ -90,6 +90,13 @@ jobs:
           done
           gcloud run services update "${PREFIX}-web" --region "$REGION" --project "$PROJECT" --image "$WEB_IMAGE" --quiet
 
+      # The old version keeps serving for a few minutes after the migration and can still write a patient's name into
+      # the activity log. Wait for it to finish, then clean those entries. The rules job is reused with another JOB.
+      - name: Remove patient names from the activity log
+        run: |
+          sleep 180
+          gcloud run jobs execute "${PREFIX}-rules" --region "$REGION" --project "$PROJECT" --update-env-vars JOB=scrub-log-names --wait
+
       - name: Smoke test
         # Cloud Run reserves /healthz on run.app addresses and answers 404, so check a real API route instead.
         run: |
