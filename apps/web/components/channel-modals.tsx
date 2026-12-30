@@ -4,6 +4,7 @@ import { api, post, useApi } from "@/lib/api";
 import { useToast } from "@/components/toast";
 import { Loading, Modal } from "@/components/ui";
 import { useT } from "@/lib/i18n";
+import { useRegion } from "@/lib/region";
 
 const fail = (e: unknown, fallback: string) => (e instanceof Error ? e.message : fallback);
 
@@ -15,6 +16,7 @@ type Found = { numbers: { number: string; locality: string | null; region: strin
 
 export function SmsModal({ owner, onClose, onDone }: { owner: boolean; onClose: () => void; onDone: () => void }) {
   const { t } = useT();
+  const eu = useRegion() === "eu";
   const { data, error, loading } = useApi<SmsStatus>("/sms");
   const [tab, setTab] = useState<"use" | "buy">("use");
   const toast = useToast();
@@ -54,7 +56,12 @@ export function SmsModal({ owner, onClose, onDone }: { owner: boolean; onClose: 
 
           {owner && data.number && <TestText key={data.test_number ?? ""} saved={data.test_number} live={data.mode === "twilio"} setErr={setErr} />}
 
-          {data.mode === "twilio" && owner && (
+          {eu && owner && (
+            <p style={{ fontSize: 13, color: "var(--av-text-muted)" }}>
+              {t("French marketing texts go out from a sender name, not a phone number. Set it in Settings, under SMS sender.")}
+            </p>
+          )}
+          {!eu && data.mode === "twilio" && owner && (
             <>
               <div className="chips" style={{ margin: "16px 0 8px" }}>
                 <button className={`chip${tab === "use" ? " chip--active" : ""}`} onClick={() => { setTab("use"); setErr(null); }}>{t("Use an existing number")}</button>
@@ -274,6 +281,7 @@ type EmailStatus = {
 
 export function EmailModal({ owner, onClose, onDone }: { owner: boolean; onClose: () => void; onDone: () => void }) {
   const { t, ts } = useT();
+  const eu = useRegion() === "eu";
   const { data, error, loading } = useApi<EmailStatus>("/email");
   const [f, setF] = useState<{ from_name: string; from_email: string; postal_address: string } | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -316,7 +324,7 @@ export function EmailModal({ owner, onClose, onDone }: { owner: boolean; onClose
             <textarea className="input" rows={2} disabled={!owner} value={form.postal_address} minLength={10} maxLength={300} required
               placeholder="123 Main St, Scottsdale, AZ 85251" onChange={(e) => setF({ ...form, postal_address: e.target.value })} />
             <span className="table__sub" style={{ textTransform: "none", letterSpacing: 0, display: "block", marginTop: 4 }}>
-              {t("US law (CAN-SPAM) requires your postal address in every marketing email. Emails are blocked until you add it.")}
+              {eu ? t("French law requires your clinic's identity and postal address in every marketing email. Emails are blocked until you add it.") : t("US law (CAN-SPAM) requires your postal address in every marketing email. Emails are blocked until you add it.")}
             </span>
           </label>
           {data.domains && data.domains.length > 0 && (

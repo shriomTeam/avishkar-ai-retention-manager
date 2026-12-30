@@ -19,7 +19,7 @@ def run_job(job_name: str, local_path: str, env: dict[str, str]) -> None:
         enqueue(s.queue_ai, local_path, env)
         return
     creds, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
-    url = f"https://run.googleapis.com/v2/projects/{s.gcp_project}/locations/{s.cloud_tasks_location}/jobs/{job_name}:run"
+    url = f"https://run.googleapis.com/v2/projects/{s.gcp_project}/locations/{s.run_region or s.cloud_tasks_location}/jobs/{job_name}:run"
     body = {"overrides": {"containerOverrides": [{"env": [{"name": k, "value": v} for k, v in env.items()]}]}}
     r = AuthorizedSession(creds).post(url, json=body, timeout=30)
     if r.status_code >= 300:

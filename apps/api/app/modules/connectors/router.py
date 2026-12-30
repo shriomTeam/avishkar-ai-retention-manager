@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core import permissions as perm
+from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.security import Principal, current_principal, require
 from app.modules import actions, audit, outreach, patients, reports, sync
@@ -80,6 +81,11 @@ def overview(p: Principal = Depends(current_principal), db: Session = Depends(ge
         {"key": "tcpa", "name": "TCPA consent tracking", "healthy": True,
          "status_label": f"{patients.count_opted_in_sms(db, p.tenant_id):,} patients opted in"},
     ]
+    if get_settings().region == "eu":  # no HIPAA or TCPA there
+        compliance = [
+            {"key": "dpa", "name": "Data processing agreement", "healthy": False, "status_label": "Ask your Avishkar contact"},
+            {"key": "gdpr", "name": "GDPR consent tracking", "healthy": True, "status_label": compliance[1]["status_label"]},
+        ]
     return {"pms": pms, "channels": channels, "compliance": compliance}
 
 

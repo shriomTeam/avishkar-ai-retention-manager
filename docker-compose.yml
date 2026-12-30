@@ -9,6 +9,7 @@ x-api-env: &api-env
   IDENTITY_API_KEY: ${IDENTITY_API_KEY:-}
   PLATFORM_ADMIN_EMAILS: ${PLATFORM_ADMIN_EMAILS:-admin@radiance.test}
   GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+  REGION: ${REGION:-us}
   ALLOWED_ORIGIN: http://localhost:3000
   GCP_PROJECT: ${GCP_PROJECT:-avishkar-market-intelligence}
   GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.1-flash-lite}
@@ -112,7 +113,7 @@ services:
 
   web:
     build: { context: ./apps/web }
-    environment: { API_URL: "http://api:8000", PORT: "3000" }
+    environment: { API_URL: "http://api:8000", PORT: "3000", REGION: "${REGION:-us}" }
     ports: ["3000:3000"]
     depends_on: [api]
 

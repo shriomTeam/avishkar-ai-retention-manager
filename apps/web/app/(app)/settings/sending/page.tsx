@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useApi } from "@/lib/api";
 import { ErrorState, Loading, SectionHead } from "@/components/ui";
 import { T, useT } from "@/lib/i18n";
+import { useRegion } from "@/lib/region";
 
 /** The real numbers come from GET /sending-rules, which reads the same constants and settings the send code uses. */
 type Rules = {
@@ -61,6 +62,7 @@ function Stage({ n, title, when, children }: { n: number; title: string; when: s
 
 export default function HowSendingWorksPage() {
   const { t, tn, tx } = useT();
+  const eu = useRegion() === "eu";
   const { data: r, error, reload } = useApi<Rules>("/sending-rules");
   const can = useCan();
   if (error) return <ErrorState message={error} onRetry={reload} />;
@@ -74,7 +76,7 @@ export default function HowSendingWorksPage() {
     {
       title: t("The patient still allows this channel"),
       text: t("A text needs text-message consent and no STOP from the patient. An email needs email consent. This is checked again at the moment of sending, so a patient who opted out after the card was approved is still protected."),
-      outcome: "blocked", why: t("TCPA and carrier rules"),
+      outcome: "blocked", why: eu ? t("GDPR and carrier rules") : t("TCPA and carrier rules"),
     },
     {
       title: t("We have a way to reach them"),
@@ -85,7 +87,7 @@ export default function HowSendingWorksPage() {
       title: t("Your email footer is complete"),
       text: <>{t("Every marketing email must show your clinic's postal address. Until it is set in Connections, emails are not sent.")}
         {" "}{r.email_ready ? <strong>{t("Yours is set.")}</strong> : <strong>{t("Yours is missing.")} {tx("<link>Add it in Connections</link>.", { link: (s) => <Link href="/settings/connections">{s}</Link> })}</strong>}</>,
-      outcome: "blocked", why: t("CAN-SPAM"),
+      outcome: "blocked", why: eu ? t("French marketing law") : t("CAN-SPAM"),
     },
     {
       title: t("No more than {limit} for each patient in 7 days", { limit }),
@@ -110,8 +112,9 @@ export default function HowSendingWorksPage() {
     },
     {
       title: t("Texts go out only between {hours}", { hours }),
-      text: t("In your clinic's time zone ({zone}). A text approved at night waits and goes out by itself at {time} the next morning. Emails are not held.", { zone: r.timezone, time: hour(r.quiet_hours.start) }),
-      outcome: "held", why: t("TCPA calling hours"),
+      text: eu ? t("In your clinic's time zone ({zone}). No texts at night, on Sundays or on French public holidays. An approved text waits and goes out by itself at {time} on the next allowed day. Emails are not held.", { zone: r.timezone, time: hour(r.quiet_hours.start) })
+        : t("In your clinic's time zone ({zone}). A text approved at night waits and goes out by itself at {time} the next morning. Emails are not held.", { zone: r.timezone, time: hour(r.quiet_hours.start) }),
+      outcome: "held", why: eu ? t("French SMS marketing rules") : t("TCPA calling hours"),
     },
     {
       title: t("Never sent twice"),
@@ -121,7 +124,7 @@ export default function HowSendingWorksPage() {
     {
       title: t("Opt-out text is added"),
       text: t("Every text ends with “{footer}”. Every email ends with your clinic name and postal address, and has an unsubscribe link. The system adds these, so they are never missing.", { footer: r.sms_footer }),
-      outcome: "added", why: t("TCPA and CAN-SPAM"),
+      outcome: "added", why: eu ? t("GDPR and French marketing law") : t("TCPA and CAN-SPAM"),
     },
   ];
 

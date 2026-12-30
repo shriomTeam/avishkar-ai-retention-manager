@@ -252,7 +252,7 @@ def _schedule(tenant: Tenant, n: int, now: datetime) -> list[datetime]:
         if i and i % size == 0:
             t += gap
         if hold_quiet:
-            t = outreach.quiet_hours_delay(tenant, t)
+            t = outreach.quiet_hours_delay(tenant, t, marketing_text=False)  # bulk email: night hours only
         times.append(t)
     return times
 

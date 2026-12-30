@@ -128,7 +128,8 @@ def activity(p: Principal = Depends(current_principal), db: Session = Depends(ge
 def auth_config():
     s = get_settings()
     return {"mode": s.auth_mode, "google_client_id": s.google_client_id,
-            "two_step": s.auth_mode == "google" and s.mfa_required}
+            "two_step": s.auth_mode == "google" and s.mfa_required,
+            "region": s.region, "other_region_url": s.other_region_url}
 
 
 @router.get("/me")
@@ -298,7 +299,7 @@ class SettingsBody(BaseModel):
     @field_validator("sms_from_number")
     @classmethod
     def _phone(cls, v: str | None) -> str | None:
-        return service.normalize_sms_number(v)
+        return service.normalize_sms_sender(v)
 
     @field_validator("booking_url", "review_url")
     @classmethod

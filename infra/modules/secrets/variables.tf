@@ -22,3 +22,9 @@ variable "external_values" {
   type        = map(string)
   sensitive   = true
 }
+
+variable "location" {
+  description = "Keep the secrets in this one region. Empty means Google chooses."
+  type        = string
+  default     = ""
+}

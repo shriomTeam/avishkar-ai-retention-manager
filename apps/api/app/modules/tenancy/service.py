@@ -135,7 +135,10 @@ def delete_role(db: Session, tenant_id: uuid.UUID, role_id: uuid.UUID) -> Role:
 
 
 def create_tenant_with_owner(db: Session, name: str, location: str, owner_email: str, owner_name: str) -> Tenant:
-    t = Tenant(name=name, location=location)
+    # The EU server serves French clinics, so a new clinic there starts in French, in euros, on Paris time.
+    eu = get_settings().region == "eu"
+    t = Tenant(name=name, location=location, timezone=default_timezone(),
+               settings={"currency": "EUR", "language": "fr"} if eu else {})
     db.add(t)
     db.flush()
     add_user(db, t.id, owner_email, owner_name, "owner")
@@ -284,6 +287,17 @@ def update_settings(db: Session, tenant: Tenant, *, name: str, location: str, ti
     return changed
 
 
+def default_timezone() -> str:
+    return "Europe/Paris" if get_settings().region == "eu" else "America/Phoenix"
+
+
+def check_region_timezone(value: str) -> str:
+    """A European clinic must not be created on the US server: its data would be stored in the United States."""
+    if get_settings().region == "us" and value.startswith("Europe/"):
+        raise ValueError("This server stores data in the United States. Create a European clinic on the EU server")
+    return value
+
+
 def validate_timezone(value: str) -> str:
     from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -301,6 +315,21 @@ def normalize_sms_number(value: str | None) -> str | None:
     if v and not re.fullmatch(r"\+[1-9]\d{7,14}", v):
         raise ValueError("Phone number must be in international format, for example +16025550100")
     return v or None
+
+
+def is_sender_name(sender: str | None) -> bool:
+    """A sender name ("Clinique X") and not a phone number. French marketing texts use one."""
+    return bool(sender) and not sender.startswith("+")
+
+
+def normalize_sms_sender(value: str | None) -> str | None:
+    """A clinic's sender: a phone number, or on the EU server also a name of 3 to 11 letters, digits or spaces."""
+    import re
+
+    v = (value or "").strip()
+    if get_settings().region == "eu" and re.fullmatch(r"(?=.*[A-Za-z])[A-Za-z0-9 ]{3,11}", v):
+        return v
+    return normalize_sms_number(v)
 
 
 def merge_settings(db: Session, tenant: Tenant, values: dict) -> list[str]:

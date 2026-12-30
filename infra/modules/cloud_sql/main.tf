@@ -35,6 +35,7 @@ resource "google_sql_database_instance" "this" {
     backup_configuration {
       enabled                        = var.backups_enabled
       point_in_time_recovery_enabled = var.backups_enabled # restore to any moment in the retention window
+      location                       = var.backup_location != "" ? var.backup_location : null
     }
 
     database_flags {

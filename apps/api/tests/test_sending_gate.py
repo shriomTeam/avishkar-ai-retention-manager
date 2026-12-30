@@ -19,7 +19,7 @@ def day(monkeypatch):
     """Staff texts are refused at night. These tests are not about that."""
     from app.modules.outreach import service
 
-    monkeypatch.setattr(service, "_quiet_until", lambda tenant, now: None)
+    monkeypatch.setattr(service, "_quiet_until", lambda *_: None)
 
 
 @pytest.fixture

@@ -4,6 +4,7 @@ import { useApi } from "@/lib/api";
 import { useMe } from "@/components/me";
 import { ErrorState, Loading, SectionHead } from "@/components/ui";
 import { locale, T, useT } from "@/lib/i18n";
+import { useRegion } from "@/lib/region";
 
 /*
  * Every statement on this page was checked against the code and the Terraform setup (Dec 2026).
@@ -50,12 +51,15 @@ const VENDORS: { name: string; role: string; data: string }[] = [
     data: T("Nothing is written back. Avishkar never books, changes or deletes anything there.") },
 ];
 
+const EU_GOOGLE_ROLE = T("Hosting, database, background tasks, and the AI that helps write templates and read import files (Gemini on Vertex AI). EU regions (Paris; the task queue is in Belgium). Staff sign-in data may be processed outside the EU.");
+
 const fmtDate = (iso: string) =>
   new Date(`${iso}T12:00:00`).toLocaleDateString(locale(), { year: "numeric", month: "long", day: "numeric" });
 
 export default function SecurityPage() {
   const { t, tn, tx } = useT();
   const me = useMe();
+  const eu = useRegion() === "eu";
   const settings = useApi<Settings>("/settings");
   const team = useApi<Member[]>("/team");
   const auth = useApi<{ two_step: boolean }>("/auth/config");
@@ -70,18 +74,26 @@ export default function SecurityPage() {
 
   return (
     <div className="how">
-      <SectionHead title={t("Security & privacy")} sub={t("How {clinic}'s patient data is protected in Avishkar, in plain words. Avishkar is built for HIPAA: it follows HIPAA's rules for who can see data, using only the data it needs, and keeping a record of every action.", { clinic })} />
+      <SectionHead title={t("Security & privacy")} sub={eu ? t("How {clinic}'s patient data is protected in Avishkar, in plain words. Avishkar is designed around the GDPR: limited access, only the data it needs, and a record of every action.", { clinic }) : t("How {clinic}'s patient data is protected in Avishkar, in plain words. Avishkar is built for HIPAA: it follows HIPAA's rules for who can see data, using only the data it needs, and keeping a record of every action.", { clinic })} />
 
       <div className="sec-note">
         <i className="ti ti-info-circle" aria-hidden="true" />
         <div>
-          {tx("<b>No software is “HIPAA certified”.</b> There is no official HIPAA certificate for any product. Compliance is shared: Avishkar protects the system, and your clinic decides who gets access and keeps its own devices safe. See <a>your part</a> below.",
+          {eu ? tx("<b>Using software does not make a clinic GDPR compliant.</b> Compliance is shared: Avishkar protects the system, and your clinic decides who gets access and keeps its own devices safe. See <a>your part</a> below.",
+            { b: (x) => <strong>{x}</strong>, a: (x) => <a href="#your-part">{x}</a> }) : tx("<b>No software is “HIPAA certified”.</b> There is no official HIPAA certificate for any product. Compliance is shared: Avishkar protects the system, and your clinic decides who gets access and keeps its own devices safe. See <a>your part</a> below.",
             { b: (x) => <strong>{x}</strong>, a: (x) => <a href="#your-part">{x}</a> })}
         </div>
       </div>
 
       <h3 className="h3">{t("At {clinic}", { clinic })}</h3>
       <div className="how-statuses">
+        {eu ? (
+          <div className="how-status how-status--neutral">
+            <div className="how-status__label">{t("Data processing agreement")}</div>
+            <div className="how-status__value">{t("Required")}</div>
+            <div className="how-status__note">{t("Between your clinic and Avishkar. Ask your Avishkar contact.")}</div>
+          </div>
+        ) : (
         <div className={`how-status how-status--${baa ? "ok" : "warn"}`}>
           <div className="how-status__label">{t("Business Associate Agreement")}</div>
           <div className="how-status__value">{baa ? t("Signed") : t("Not recorded")}</div>
@@ -89,6 +101,7 @@ export default function SecurityPage() {
             {baa ? t("Signed with Avishkar on {date}", { date: fmtDate(baa) }) : tx("An owner can add the date in <link>Settings</link>", { link: (x) => <Link href="/settings">{x}</Link> })}
           </div>
         </div>
+        )}
         <div className="how-status how-status--neutral">
           <div className="how-status__label">{t("People with access")}</div>
           <div className="how-status__value">{team.data ? members.length : "…"}</div>
@@ -104,8 +117,8 @@ export default function SecurityPage() {
         </div>
         <div className="how-status how-status--ok">
           <div className="how-status__label">{t("Where data lives")}</div>
-          <div className="how-status__value">{t("United States")}</div>
-          <div className="how-status__note">{t("Google Cloud, South Carolina region")}</div>
+          <div className="how-status__value">{eu ? t("European Union") : t("United States")}</div>
+          <div className="how-status__note">{eu ? t("Google Cloud, Paris region. Text and email providers process messages in the United States.") : t("Google Cloud, South Carolina region")}</div>
         </div>
       </div>
 
@@ -146,7 +159,7 @@ export default function SecurityPage() {
           </Point>
         </Area>
 
-        <Area icon="ti-filter-minus" title={t("Only the data we need")} lead={t("HIPAA's “minimum necessary” rule, built in.")}>
+        <Area icon="ti-filter-minus" title={t("Only the data we need")} lead={eu ? t("Data minimisation, built in.") : t("HIPAA's “minimum necessary” rule, built in.")}>
           <Point icon="ti-database" title={t("What we keep")}>
             {t("Name, phone, email, contact consent, and visit, treatment, package and purchase history from your booking system.")}
           </Point>
@@ -213,7 +226,7 @@ export default function SecurityPage() {
           <thead><tr><th>{t("Company")}</th><th>{t("What it does")}</th><th>{t("What data it gets")}</th></tr></thead>
           <tbody>
             {VENDORS.map((v) => (
-              <tr key={v.name}><td><strong>{v.name === "Your booking system" ? t("Your booking system") : v.name}</strong></td><td>{t(v.role)}</td><td>{t(v.data)}</td></tr>
+              <tr key={v.name}><td><strong>{v.name === "Your booking system" ? t("Your booking system") : v.name}</strong></td><td>{t(eu && v.name === "Google Cloud" ? EU_GOOGLE_ROLE : v.role)}</td><td>{t(v.data)}</td></tr>
             ))}
           </tbody>
         </table>
@@ -226,7 +239,8 @@ export default function SecurityPage() {
           <Point icon="ti-user-minus" title={t("Remove people the day they leave")}>{t("Their access ends at once.")}</Point>
           <Point icon="ti-device-mobile" title={t("Turn on 2-step sign-in in Google")}>{t("Ask every team member to use it on the Google account they sign in with.")}</Point>
           <Point icon="ti-logout" title={t("Sign out on shared computers")}>{t("Especially at the front desk.")}</Point>
-          <Point icon="ti-file-certificate" title={t("Keep your BAA on record")}>{t("Sign the Business Associate Agreement with Avishkar and add the date in Settings.")}</Point>
+          {eu ? <Point icon="ti-file-certificate" title={t("Sign the data processing agreement")}>{t("Sign it with Avishkar before patient data is used.")}</Point>
+            : <Point icon="ti-file-certificate" title={t("Keep your BAA on record")}>{t("Sign the Business Associate Agreement with Avishkar and add the date in Settings.")}</Point>}
         </ul>
       </div>
 

@@ -110,3 +110,9 @@ variable "identity_secret_id" {
   description = "Secret that holds the Identity Toolkit API key."
   type        = string
 }
+
+variable "secret_location" {
+  description = "Keep secrets and queued events in this one region. Empty means Google chooses."
+  type        = string
+  default     = ""
+}

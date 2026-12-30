@@ -4,7 +4,9 @@ import { LegalPage, Section, SUPPORT_EMAIL } from "@/components/legal";
 
 export const metadata: Metadata = { title: "Terms of service" };
 
+// The EU wording is a draft: a lawyer must approve it before real French patient data is used.
 export default function TermsPage() {
+  const eu = process.env.REGION === "eu";
   return (
     <LegalPage
       title="Terms of service"
@@ -24,9 +26,9 @@ export default function TermsPage() {
       <Section id="clinic" title="Your responsibilities">
         <ul>
           <li>You have the right to use the patient data you connect, and the data is accurate to the best of your knowledge.</li>
-          <li>You have the consent that the law requires before you text or email a patient, including under the TCPA and CAN-SPAM. Avishkar checks the consent your booking system provides, but you remain responsible.</li>
+          <li>You have the consent that the law requires before you text or email a patient, including under {eu ? "the GDPR and French marketing law" : "the TCPA and CAN-SPAM"}. Avishkar checks the consent your booking system provides, but you remain responsible.</li>
           <li>You read every message before you approve it, and you treat the suggested texts as drafts, not as final advice.</li>
-          <li>You follow the laws that apply to your clinic, including HIPAA where it applies.</li>
+          <li>You follow the laws that apply to your clinic, including {eu ? "data protection and health-data law" : "HIPAA where it applies"}.</li>
         </ul>
       </Section>
 
@@ -39,7 +41,7 @@ export default function TermsPage() {
       </Section>
 
       <Section id="data" title="Your data">
-        <p>Your clinic keeps all rights in its data. You allow Avishkar to process it only to provide the service, as described in our <Link href="/privacy">Privacy policy</Link>. For clinics covered by HIPAA, a Business Associate Agreement covers this processing.</p>
+        <p>Your clinic keeps all rights in its data. You allow Avishkar to process it only to provide the service, as described in our <Link href="/privacy">Privacy policy</Link>. {eu ? "A data processing agreement covers this processing." : "For clinics covered by HIPAA, a Business Associate Agreement covers this processing."}</p>
       </Section>
 
       <Section id="fees" title="Fees">

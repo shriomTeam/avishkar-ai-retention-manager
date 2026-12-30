@@ -216,3 +216,64 @@ variable "identity_api_key" {
   default     = ""
   sensitive   = true
 }
+
+# ---------------- Region (data residency) ----------------
+# A "cell" is one full copy of the app in one region. The defaults describe the US cell, so it does not change.
+
+variable "data_region" {
+  description = "Whose data this cell holds: us or eu."
+  type        = string
+  default     = "us"
+  validation {
+    condition     = contains(["us", "eu"], var.data_region)
+    error_message = "data_region must be us or eu."
+  }
+}
+
+variable "name_suffix" {
+  description = "Added to every resource name, for example -eu. Cells share one project, so names must differ."
+  type        = string
+  default     = ""
+}
+
+variable "tasks_region" {
+  description = "Region of the Cloud Tasks queues. Empty means region. europe-west9 has no Cloud Tasks."
+  type        = string
+  default     = ""
+}
+
+variable "web_domain" {
+  description = "Custom domain of the web app, without https://. Empty means the run.app address."
+  type        = string
+  default     = ""
+}
+
+variable "other_region_url" {
+  description = "Web address of the other region, linked from the sign-in page. Empty hides the link."
+  type        = string
+  default     = ""
+}
+
+variable "secret_location" {
+  description = "Keep secrets in this one region. Empty means Google chooses. Changing it REPLACES the secrets."
+  type        = string
+  default     = ""
+}
+
+variable "sql_backup_location" {
+  description = "Where database backups are kept. Empty means the Google default."
+  type        = string
+  default     = ""
+}
+
+variable "regional_logs" {
+  description = "Keep this cell's logs in var.region: its own log bucket, and excluded from the _Default bucket."
+  type        = bool
+  default     = false
+}
+
+variable "load_balancer" {
+  description = "Serve web_domain through a regional load balancer (europe-west9 has no Cloud Run domain mapping)."
+  type        = bool
+  default     = false
+}

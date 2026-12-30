@@ -18,7 +18,12 @@ jobs:
   plan:
     if: ${{ vars.WIF_PROVIDER != '' && vars.CICD_SA != '' }}
     runs-on: ubuntu-latest
-    environment: dev
+    strategy:
+      fail-fast: true
+      max-parallel: 1 # one cell at a time, in the order listed: a problem stops the ones after it
+      matrix:
+        cell: ${{ fromJSON(vars.CELLS || '[{"env":"dev","dir":"dev/us"}]') }}
+    environment: ${{ matrix.cell.env }}
     timeout-minutes: 15
     env:
       TF_VAR_twilio_account_sid: ${{ secrets.TWILIO_ACCOUNT_SID }}
@@ -33,7 +38,7 @@ jobs:
       TF_VAR_slack_webhook_url: ${{ secrets.SLACK_WEBHOOK_URL }}
     defaults:
       run:
-        working-directory: infra/envs/dev
+        working-directory: infra/envs/${{ matrix.cell.dir }}
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3
@@ -45,7 +50,7 @@ jobs:
           workload_identity_provider: ${{ vars.WIF_PROVIDER }}
           service_account: ${{ vars.CICD_SA }}
       - name: Terraform fmt check
-        run: terraform fmt -check -recursive ../..
+        run: terraform fmt -check -recursive ../../..
       - name: Terraform init (connects to the GCS state backend)
         run: terraform init -input=false
       - name: Terraform validate
@@ -61,9 +66,9 @@ jobs:
         with:
           script: |
             const fs = require('fs');
-            let text = fs.readFileSync('infra/envs/dev/plan.txt', 'utf8');
+            let text = fs.readFileSync('infra/envs/${{ matrix.cell.dir }}/plan.txt', 'utf8');
             if (text.length > 60000) text = text.slice(0, 60000) + '\n... (truncated)';
-            const body = `### Terraform plan (dev): ${{ steps.plan.outcome }}\n\n<details><summary>Show plan</summary>\n\n\`\`\`\n${text}\n\`\`\`\n</details>`;
+            const body = `### Terraform plan (${{ matrix.cell.env }}): ${{ steps.plan.outcome }}\n\n<details><summary>Show plan</summary>\n\n\`\`\`\n${text}\n\`\`\`\n</details>`;
             await github.rest.issues.createComment({
               owner: context.repo.owner, repo: context.repo.repo,
               issue_number: context.issue.number, body,

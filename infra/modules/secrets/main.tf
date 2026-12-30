@@ -25,7 +25,18 @@ resource "google_secret_manager_secret" "generated" {
   secret_id = "${var.prefix}-${each.key}"
   labels    = var.labels
   replication {
-    auto {}
+    dynamic "auto" {
+      for_each = var.location == "" ? [1] : []
+      content {}
+    }
+    dynamic "user_managed" {
+      for_each = var.location == "" ? [] : [var.location]
+      content {
+        replicas {
+          location = user_managed.value
+        }
+      }
+    }
   }
 }
 
@@ -41,7 +52,18 @@ resource "google_secret_manager_secret" "external" {
   secret_id = "${var.prefix}-${each.key}"
   labels    = var.labels
   replication {
-    auto {}
+    dynamic "auto" {
+      for_each = var.location == "" ? [1] : []
+      content {}
+    }
+    dynamic "user_managed" {
+      for_each = var.location == "" ? [] : [var.location]
+      content {
+        replicas {
+          location = user_managed.value
+        }
+      }
+    }
   }
 }
 

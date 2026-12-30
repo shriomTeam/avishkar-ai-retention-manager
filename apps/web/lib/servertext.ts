@@ -40,6 +40,8 @@ const EXACT: Record<string, string> = {
   "Not connected · coming soon": "Non connecté · bientôt disponible", "Enabled · routes to front desk": "Activé · envoyé à l'accueil",
   "Not recorded": "Non enregistré", "SMS (Twilio)": "SMS (Twilio)", "Email (SendGrid)": "E-mail (SendGrid)", "WhatsApp Business": "WhatsApp Business",
   "Phone call tasks": "Tâches d'appel téléphonique", "HIPAA BAA signed": "BAA HIPAA signé", "TCPA consent tracking": "Suivi du consentement TCPA",
+  "Data processing agreement": "Accord de sous-traitance des données", "GDPR consent tracking": "Suivi du consentement RGPD",
+  "Ask your Avishkar contact": "Demandez à votre contact Avishkar",
   "Add your clinic's postal address in Settings > Connections > Email first (required by anti-spam law)":
     "Ajoutez d'abord l'adresse postale de votre clinique dans Réglages > Connexions > E-mail (exigé par la loi contre le spam)",
   Demo: "Démo", "This week": "Cette semaine", Unattributed: "Non attribué", "—": "—",

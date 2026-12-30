@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import { T, useT } from "@/lib/i18n";
+import { useRegion } from "@/lib/region";
 
 const CARDS = [
   { href: "/", icon: "ti-sun", title: T("Today"), text: T("The daily list of patients needing action. Sticky-note view, 10-min review, one-click approvals.") },
@@ -11,8 +12,11 @@ const CARDS = [
   { href: "/connections", icon: "ti-plug", title: T("Connections"), text: T("Plug into any PMS. SMS, email, WhatsApp, phone tasks. Switch channels per patient.") },
 ];
 
+const EU_AUDIT_TEXT = T("Every message, every approval, every outcome. A record that cannot be edited.");
+
 export default function OverviewPage() {
   const { t } = useT();
+  const eu = useRegion() === "eu";
   return (
     <section className="page page--active">
       <div className="welcome">
@@ -22,8 +26,8 @@ export default function OverviewPage() {
           {t("Avishkar watches every patient every day, decides the specific action for each one, and handles the outreach — your team approves what goes out. Works with whatever PMS you already use.")}
         </div>
         <div className="pill-row">
-          <div className="pill">{t("Built for HIPAA")}</div>
-          <div className="pill">{t("TCPA rules built in")}</div>
+          <div className="pill">{eu ? t("Built around GDPR") : t("Built for HIPAA")}</div>
+          <div className="pill">{eu ? t("French SMS rules built in") : t("TCPA rules built in")}</div>
           <div className="pill">{t("Works with Boulevard, Zenoti, Jane, Mangomint, PatientNow")}</div>
           <div className="pill">{t("You pay on recovered revenue")}</div>
         </div>
@@ -33,7 +37,7 @@ export default function OverviewPage() {
             <Link key={c.href} href={c.href} className="welcome__card" style={{ textDecoration: "none", color: "inherit" }}>
               <div className="welcome__card-icon"><i className={`ti ${c.icon}`} /></div>
               <div className="welcome__card-title">{t(c.title)}</div>
-              <div className="welcome__card-text">{t(c.text)}</div>
+              <div className="welcome__card-text">{t(eu && c.href === "/audit" ? EU_AUDIT_TEXT : c.text)}</div>
             </Link>
           ))}
         </div>
