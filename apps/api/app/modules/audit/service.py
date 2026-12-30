@@ -49,6 +49,11 @@ def query(db: Session, tenant_id: uuid.UUID, group: str | None = None, days: int
     return list(db.scalars(stmt.order_by(AuditEvent.ts.desc()).limit(limit)))
 
 
+def has_event(db: Session, tenant_id: uuid.UUID, event_type: str) -> bool:
+    return db.scalar(select(AuditEvent.id).where(
+        AuditEvent.tenant_id == tenant_id, AuditEvent.event_type == event_type).limit(1)) is not None
+
+
 def to_csv(events: list[AuditEvent]) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)
