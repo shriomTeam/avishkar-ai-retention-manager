@@ -1,4 +1,6 @@
-"""Platform admin: create clinics and their first users. Not for clinic staff.
+"""Platform admin: create clinics and their first owner. Not for clinic staff.
+
+After a clinic is in use, the admin cannot touch its users: only the clinic's owners add people (Settings > Team).
 
 Separate sign-in and cookie from the clinic app. Access is a fixed list of Google emails (PLATFORM_ADMIN_EMAILS).
 """
@@ -62,10 +64,8 @@ class ClinicIn(BaseModel):
         return tenancy.normalize_sms_number(v)
 
 
-class UserIn(BaseModel):
+class OwnerEmailIn(BaseModel):
     email: EmailStr
-    name: str = Field(default="", max_length=200)
-    role: str = "owner"
 
 
 def _sign_in(db: Session, response: Response, email: str) -> None:
@@ -132,6 +132,11 @@ def me(admin: str = Depends(current_admin)):
     return {"email": admin}
 
 
+def _in_use(db: Session, tenant_id: uuid.UUID) -> bool:
+    """Someone has signed in, or there is patient data. From then on the admin cannot change who gets in."""
+    return audit.has_event(db, tenant_id, "login") or patients.segment_counts(db, tenant_id)["total"] > 0
+
+
 def _clinic_row(db: Session, t) -> dict:
     users = tenancy.list_users(db, t.id)
     conns = connectors.active_connections(db, t.id)
@@ -140,6 +145,7 @@ def _clinic_row(db: Session, t) -> dict:
         "sms_from_number": t.sms_from_number, "created_at": t.created_at.isoformat(),
         "users": [{"id": str(u.id), "email": u.email, "name": u.name, "role": u.role} for u in users],
         "patients": patients.segment_counts(db, t.id)["total"],
+        "in_use": _in_use(db, t.id),
         "messages": templates.totals(db, t),
         "connections": [{"provider": c.provider, "center": c.center_name, **connectors.sync_state(c)} for c in conns],
     }
@@ -168,18 +174,26 @@ def create_clinic(body: ClinicIn, admin: str = Depends(current_admin), db: Sessi
     return _clinic_row(db, t)
 
 
-@router.post("/clinics/{clinic_id}/users", status_code=201)
-def add_clinic_user(clinic_id: uuid.UUID, body: UserIn, admin: str = Depends(current_admin),
-                    db: Session = Depends(get_db)):
+@router.post("/clinics/{clinic_id}/owner-email")
+def correct_owner_email(clinic_id: uuid.UUID, body: OwnerEmailIn, admin: str = Depends(current_admin),
+                        db: Session = Depends(get_db)):
+    """For a typing error at onboarding. Refused once the clinic is in use: it would let the admin take the account."""
     try:
         t = tenancy.get_tenant(db, clinic_id)
     except LookupError:
         raise HTTPException(404, "Clinic not found") from None
-    try:
-        with db.begin_nested():
-            u = tenancy.add_user(db, t.id, str(body.email), body.name.strip(), body.role)
-    except ValueError as exc:
-        raise HTTPException(409 if "exists" in str(exc) else 400, str(exc)) from None
-    audit.record(db, t.id, "team_add", f"Platform admin added {u.email} as {u.role}",
-                 actor_type="user", actor_id=f"platform admin {admin}")
+    if _in_use(db, t.id):
+        raise HTTPException(409, "This clinic is in use. Only its owners can change the team now")
+    owner = next((u for u in tenancy.list_users(db, t.id) if u.role == "owner"), None)
+    if owner is None:
+        raise HTTPException(404, "This clinic has no owner")
+    old, new = owner.email, str(body.email).lower().strip()
+    if new != old:
+        try:
+            with db.begin_nested():
+                tenancy.set_user_email(db, owner, new)
+        except (ValueError, IntegrityError):
+            raise HTTPException(409, "This email already belongs to a clinic") from None
+        audit.record(db, t.id, "owner_email_corrected", f"Platform admin changed the owner email from {old} to {new}",
+                     actor_type="user", actor_id=f"platform admin {admin}")
     return _clinic_row(db, t)

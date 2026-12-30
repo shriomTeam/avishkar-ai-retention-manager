@@ -64,6 +64,13 @@ def add_user(db: Session, tenant_id: uuid.UUID, email: str, name: str, role: str
     return u
 
 
+def set_user_email(db: Session, user: User, email: str) -> None:
+    if get_user_by_email(db, email):
+        raise ValueError("user already exists")
+    user.email = email.lower().strip()
+    db.flush()
+
+
 def list_roles(db: Session, tenant_id: uuid.UUID) -> list[Role]:
     return list(db.scalars(select(Role).where(Role.tenant_id == tenant_id).order_by(Role.name)))
 
