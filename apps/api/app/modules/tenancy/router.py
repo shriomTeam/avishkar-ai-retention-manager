@@ -22,7 +22,7 @@ from app.core.security import (
     end_session,
     require,
 )
-from app.modules import audit
+from app.modules import audit, reports
 from app.modules.tenancy import service
 
 router = APIRouter(tags=["auth"])
@@ -74,7 +74,8 @@ def login_google(body: GoogleLogin, response: Response, db: Session = Depends(ge
         raise HTTPException(401, "Google token is not valid") from None
     if not claims.get("email_verified"):
         raise HTTPException(401, "Google email is not verified")
-    user = service.get_user_by_email(db, claims["email"])
+    # With two-step sign-in nobody is signed in yet: the second step takes the lock.
+    user = service.get_user_by_email(db, claims["email"], lock=not s.mfa_required)
     if user is None:
         # Closed system: an owner must add the user first.
         log.warning("sign-in rejected: no access for this Google account")
@@ -87,7 +88,7 @@ def login_google(body: GoogleLogin, response: Response, db: Session = Depends(ge
 
 @router.post("/auth/mfa")
 def login_mfa(body: MfaCode, response: Response, db: Session = Depends(get_db)):
-    user = service.get_user_by_email(db, mfa.finish(body.ticket, body.code, "clinic"))
+    user = service.get_user_by_email(db, mfa.finish(body.ticket, body.code, "clinic"), lock=True)
     if user is None:  # removed between the two steps
         raise HTTPException(403, "This email has no access. Ask your account owner to add you.")
     _signed_in(db, response, user)
@@ -99,7 +100,7 @@ def login_dev(body: DevLogin, response: Response, db: Session = Depends(get_db))
     """Local development only. Disabled when AUTH_MODE=google."""
     if get_settings().auth_mode != "dev":
         raise HTTPException(404)
-    user = service.get_user_by_email(db, body.email)
+    user = service.get_user_by_email(db, body.email, lock=True)
     if user is None:
         raise HTTPException(403, "Unknown user")
     _signed_in(db, response, user)
@@ -139,6 +140,7 @@ def me(p: Principal = Depends(current_principal), db: Session = Depends(get_db))
                  "role_name": service.get_role(db, p.tenant_id, u.custom_role_id).name if u and u.custom_role_id else None,
                  "permissions": sorted(p.permissions)},
         "tenant": {"id": str(t.id), "name": t.name, "location": t.location, "timezone": t.timezone,
+                   "currency": service.currency(t),
                    "demo": service.demo_mode(t),  # the app shows a banner while demo mode is on
                    "quiet_hours_off": service.quiet_hours_off(t),
                    "sending_paused": service.sending_paused(t)},  # and while quiet hours are off
@@ -257,11 +259,13 @@ class SettingsBody(BaseModel):
     sms_from_number: str | None = None
     hipaa_baa_signed_on: date | None = None
     dormant_days: int = Field(ge=14, le=365)
+    attribution_days: int | None = Field(None, ge=1, le=90)
     today_digest_size: int = Field(ge=1, le=50)
     max_messages_per_patient_per_7d: int = Field(ge=1, le=5)
     booking_url: str = Field(default="", max_length=300)
     review_url: str = Field(default="", max_length=300)
     language: Literal["en", "fr"] | None = None  # language of patient messages. None = leave as it is
+    currency: Literal["USD", "EUR", "GBP", "CHF", "CAD"] | None = None  # of prices and sales. None = leave as it is
     # Test switch: do not hold texts for quiet hours. None = leave as it is.
     quiet_hours_off: bool | None = None
     # Demo / test mode. None = leave as it is.
@@ -324,9 +328,11 @@ def get_settings_(p: Principal = Depends(current_principal), db: Session = Depen
 def put_settings(body: SettingsBody, p: Principal = Depends(require(perm.SETTINGS_MANAGE)), db: Session = Depends(get_db)):
     tenant = service.get_tenant(db, p.tenant_id)
     baa = datetime.combine(body.hipaa_baa_signed_on, datetime.min.time(), tzinfo=timezone.utc) if body.hipaa_baa_signed_on else None
-    rules = {k: getattr(body, k) for k in service.RULE_SETTINGS} | {"booking_url": body.booking_url, "review_url": body.review_url}
+    rules = {k: getattr(body, k) for k in service.RULE_SETTINGS if getattr(body, k) is not None} | {"booking_url": body.booking_url, "review_url": body.review_url}
     if body.language is not None:
         rules |= {"language": body.language}
+    if body.currency is not None:
+        rules |= {"currency": body.currency}
     if body.quiet_hours_off is not None:
         rules |= {"quiet_hours_off": body.quiet_hours_off}
     if body.demo_mode is not None:
@@ -345,5 +351,7 @@ def put_settings(body: SettingsBody, p: Principal = Depends(require(perm.SETTING
     if changed:
         audit.record(db, p.tenant_id, "settings_changed", f"{p.email} changed settings: {', '.join(changed)}",
                      actor_type="user", actor_id=p.email, meta={"fields": changed})
+    if "attribution_days" in changed:
+        reports.attribute_outcomes(db, p.tenant_id)
     return _settings_out(tenant)
 

@@ -9,7 +9,7 @@ from sqlalchemy import select
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.main import create_app
-from app.modules import outreach, patients, tenancy
+from app.modules import audit, erasure, outreach, patients, tenancy
 
 NUMBER = "+16025550100"
 
@@ -146,3 +146,25 @@ def test_another_clinic_cannot_read_or_change_a_patient(db, signed_in, make_pati
     db.flush()
     assert owner.get(f"/api/patients/{p.id}/consent").status_code == 404
     assert owner.post(f"/api/patients/{p.id}/opt-out", json={"channel": "sms"}).status_code == 404
+
+
+def test_timeline_shows_stop_and_start_once_for_each_record_that_changed(db, tenant, make_patient):
+    mother, daughter = make_patient(phone=NUMBER), make_patient(phone=NUMBER)
+    _text(db, tenant, NUMBER, "STOP", "SM1")
+    _text(db, tenant, NUMBER, "STOP", "SM2")  # a repeat is not a change
+    for p in (mother, daughter):
+        assert [e.event_type for e in audit.for_patient(db, tenant.id, p.id, ["opt_out", "opt_in"])] == ["opt_out"]
+    patients.mark_sms_opted_in(db, mother.id)
+    patients.mark_sms_opted_in(db, mother.id)
+    assert sorted(e.event_type for e in audit.for_patient(db, tenant.id, mother.id, ["opt_out", "opt_in"])) == [
+        "opt_in", "opt_out"]
+    # The daughter lost the STOP but gave no permission, so nothing says she opted back in.
+    assert [e.event_type for e in audit.for_patient(db, tenant.id, daughter.id, ["opt_out", "opt_in"])] == ["opt_out"]
+
+
+def test_a_stop_still_holds_after_the_patient_is_anonymised(db, tenant, make_patient):
+    p = make_patient(phone=NUMBER)
+    _text(db, tenant, NUMBER, "STOP", "SM1")
+    erasure.anonymise(db, p, "owner@example.com")
+    later = make_patient(phone=NUMBER, first_name="Someone", last_name="Else", sms_opt_in=True)
+    assert not later.sms_opt_in and later.sms_opted_out_at

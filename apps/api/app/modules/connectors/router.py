@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 from app.core import permissions as perm
 from app.core.db import get_db
 from app.core.security import Principal, current_principal, require
-from app.modules import actions, audit, outreach, patients, sync
+from app.modules import actions, audit, outreach, patients, reports, sync
+from app.modules import whatsapp_connect as whatsapp
 from app.modules.connectors import service
 from app.modules.connectors.http import ConnectorError
 from app.modules.connectors.registry import PROVIDERS, get_provider
@@ -68,9 +69,7 @@ def overview(p: Principal = Depends(current_principal), db: Session = Depends(ge
     channels = [
         {"key": "sms", "name": "SMS (Twilio)", "logo": "SMS", "healthy": sms_ok, "status_label": sms_label},
         {"key": "email", "name": "Email (SendGrid)", "logo": "EML", "healthy": email_ok, "status_label": email_label},
-        # WhatsApp and phone call tasks are placeholders for now.
-        {"key": "whatsapp", "name": "WhatsApp Business", "logo": "WA", "healthy": False,
-         "status_label": "Not connected · coming soon"},
+        whatsapp.card(db, p.tenant_id),
         {"key": "call", "name": "Phone call tasks", "logo": "CAL", "healthy": True,
          "status_label": "Enabled · routes to front desk"},
     ]
@@ -148,7 +147,9 @@ def recent_events(connection_id: uuid.UUID, p: Principal = Depends(require(perm.
 @router.post("/{connection_id}/webhook/replay")
 def replay_webhooks(connection_id: uuid.UUID, p: Principal = Depends(require(perm.CONNECTIONS_MANAGE)), db: Session = Depends(get_db)):
     conn = _owned(db, p, connection_id)
-    return {"replayed": sync.replay_failed_webhooks(db, conn)}
+    replayed = sync.replay_failed_webhooks(db, conn)
+    reports.attribute_outcomes(db, conn.tenant_id)
+    return {"replayed": replayed}
 
 
 # ---------- CSV pipe ----------

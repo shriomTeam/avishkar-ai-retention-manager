@@ -5,11 +5,12 @@ import { T, useT } from "@/lib/i18n";
 /** What a role may do. The same names as app/core/permissions.py in the API, which is what enforces them. */
 export type Permission =
   | "patients.view" | "messages.send" | "messages.bulk_send" | "dnc.set" | "dnc.lift" | "reports.view" | "audit.view"
-  | "audit.export" | "templates.manage" | "data.import" | "connections.manage" | "settings.manage" | "team.manage";
+  | "audit.export" | "templates.manage" | "data.import" | "connections.manage" | "settings.manage" | "team.manage"
+  | "patients.anonymise" | "patients.export" | "whatsapp.rates";
 
 export type Me = {
   user: { id: string; email: string; name: string; role: string; role_name: string | null; permissions: Permission[] };
-  tenant: { id: string; name: string; location: string; timezone: string;
+  tenant: { id: string; name: string; location: string; timezone: string; currency?: string;
     demo?: { enabled: boolean; phone: string | null; email: string | null }; quiet_hours_off?: boolean; sending_paused?: boolean };
 };
 export const MeCtx = createContext<Me | null>(null);

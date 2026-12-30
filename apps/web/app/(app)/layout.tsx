@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { MeCtx, useRoleLabel, type Me, type Permission } from "@/components/me";
-import { post, useApi } from "@/lib/api";
+import { post, setCurrency, useApi } from "@/lib/api";
 import { SessionGuard } from "@/components/session-guard";
 import { LangToggle, T, useT } from "@/lib/i18n";
 
@@ -55,6 +55,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   }
   if (!me) return <div className="login" aria-busy="true"><div className="skeleton" style={{ width: 220, height: 24 }} /></div>;
 
+  setCurrency(me.tenant.currency);
   const signOut = async () => {
     await post("/auth/logout");
     router.push("/login");

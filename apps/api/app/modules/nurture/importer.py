@@ -42,6 +42,7 @@ FIELDS: list[dict] = [
     {"key": "price", "label": "Price", "group": "visit"},
     {"key": "provider", "label": "Staff member", "group": "visit"},
     {"key": "booked_date", "label": "Booked on", "group": "visit"},
+    {"key": "booking_channel", "label": "Booking channel", "group": "visit"},
     {"key": "sms_opt_in", "label": "SMS consent", "group": "consent"},
     {"key": "email_opt_in", "label": "Email consent", "group": "consent"},
 ]
@@ -74,6 +75,8 @@ ALIASES: dict[str, tuple[str, ...]] = {
                  "provider", "therapist", "therapeute", "intervenant", "prestataire"),
     "booked_date": ("datedeprisederdv", "dateprisederdv", "datedereservation", "bookedon", "bookingdate",
                     "createdon", "datecreation", "datedecreation"),
+    "booking_channel": ("canaldereservation", "canalreservation", "bookingchannel", "bookingsource", "bookedvia",
+                        "originedurdv", "originedelareservation", "sourcedereservation", "reservevia", "canal"),
     "sms_opt_in": ("smsmarketing", "optinsms", "consentementsms", "acceptesms", "receivemarketingsms", "smsoptin",
                    "marketingsms", "smsderappel", "smspromotionnel", "accordsms", "consentsms", "autorisationsms",
                    "acceptelessms", "smsconsent", "smsallowed"),

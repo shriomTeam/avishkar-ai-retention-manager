@@ -75,12 +75,23 @@ class Settings(BaseSettings):
     bulk_email_batch_seconds: int = 60
     bulk_email_max_recipients: int = 2000
 
+    # Connect WhatsApp (Meta Embedded Signup). Nothing here is needed to start the app: without the four Meta
+    # values the Connect card says WhatsApp is not available yet. "mock" fakes Meta for a laptop and is refused
+    # at start-up anywhere but ENV=local. Keep the app secret and the verify token in the secret manager.
+    whatsapp_connect_mode: Literal["meta", "mock", "off"] = "meta"
+    meta_app_id: str = ""
+    meta_app_secret: str = ""
+    meta_es_config_id: str = ""
+    meta_webhook_verify_token: str = ""
+    meta_graph_version: str = "v25.0"
+
     # PMS
     zenoti_base_url: str = "https://api.zenoti.com"
     zenoti_calls_per_minute: int = 55  # Zenoti allows 60 per minute per organization
 
     # Business defaults (tenants may override in tenants.settings)
     dormant_days: int = 60
+    attribution_days: int = 30  # a booking made this long after our outreach is credited to it
     risk_critical: int = 80
     risk_high: int = 60
     risk_watch: int = 40

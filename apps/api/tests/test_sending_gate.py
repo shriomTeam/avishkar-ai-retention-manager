@@ -4,12 +4,14 @@ from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.message_rules import MedicineNamed
 from app.main import create_app
 from app.modules import actions, ai_agent, outreach, tenancy
+from app.modules.audit.models import AuditEvent
 
 
 @pytest.fixture
@@ -121,3 +123,19 @@ def test_send_all_leaves_a_medicine_reply_for_a_person(db, tenant, make_patient)
     out = actions.bulk_send(db, tenant.id, "sms", "desk@example.com")
     assert out["sent"] == 0 and "botox" in out["skipped"][0]["reason"]
     assert a.status == "awaiting_approval"
+
+
+def test_the_log_keeps_no_patient_name(db, tenant, make_patient, day):
+    typed, held = make_patient(first_name="Zelda", last_name="Quartz"), make_patient(first_name="Noa", last_name="Brook")
+    outreach.send_staff_text(db, tenant.id, typed.id, "Botox on Friday works", "desk@example.com", confirm_medicine=True)
+    reply = actions.create_action(db, typed, "reply", source="reply", channel="sms")
+    actions.apply_draft(db, reply, action_text="SMS reply", body="Botox on Friday works", subject=None, call_script=None,
+                        sentiment="neutral", channel="sms", model="t", fallback=False)
+    actions.approve(db, tenant.id, reply.id, "desk@example.com", confirm_medicine=True)
+    _approved(db, tenant, held)
+    actions.hold_approved(db, tenant.id)
+
+    rows = db.scalars(select(AuditEvent).where(AuditEvent.tenant_id == tenant.id,
+                                               AuditEvent.event_type.in_(["medicine_confirmed", "held"]))).all()
+    assert sorted({r.event_type for r in rows}) == ["held", "medicine_confirmed"] and len(rows) >= 3
+    assert not [r.summary for r in rows for word in ("Zelda", "Quartz", "Noa", "Brook") if word in r.summary]

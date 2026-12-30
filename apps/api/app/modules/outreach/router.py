@@ -338,7 +338,7 @@ def suppress_patient(patient_id: uuid.UUID, body: SuppressBody, p: Principal = D
     patient = _patient(db, p, patient_id)
     if patients.suppression(db, patient.id) not in (body.reason, "erasure"):
         patients.suppress(db, patient, body.reason, p.email)
-        audit.record(db, p.tenant_id, "do_not_contact", f"{patient.full_name} - marked as do not contact", actor_type="user",
+        audit.record(db, p.tenant_id, "do_not_contact", "marked as do not contact", actor_type="user",
                      actor_id=p.email, patient_id=patient.id, meta={"reason": body.reason})
     return {"reason": patients.suppression(db, patient.id), "cards_withdrawn": actions.withdraw_open(db, p.tenant_id, patient.id)}
 
@@ -348,7 +348,7 @@ def lift_suppression(patient_id: uuid.UUID, p: Principal = Depends(require(perm.
     """The clinic may contact this patient again. A mark for erasure stays."""
     patient = _patient(db, p, patient_id)
     if patients.lift_suppression(db, patient):
-        audit.record(db, p.tenant_id, "do_not_contact", f"{patient.full_name} - may be contacted again", actor_type="user",
+        audit.record(db, p.tenant_id, "do_not_contact", "may be contacted again", actor_type="user",
                      actor_id=p.email, patient_id=patient.id)
     return {"reason": patients.suppression(db, patient.id)}
 

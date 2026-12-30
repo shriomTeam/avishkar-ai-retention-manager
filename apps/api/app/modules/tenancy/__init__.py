@@ -8,12 +8,15 @@ from app.modules.tenancy.service import (
     change_role,
     create_role,
     create_tenant_with_owner,
+    currency,
     demo_mode,
     get_tenant,
     get_tenant_by_sms_number,
     list_tenants,
     list_users,
+    lock_users,
     merge_settings,
+    money_text,
     normalize_sms_number,
     quiet_hours_off,
     read_settings,
@@ -21,6 +24,7 @@ from app.modules.tenancy.service import (
     sending_paused,
     set_sending_paused,
     set_sms_number,
+    set_user_email,
     tenant_lang,
     tenant_setting,
     update_settings,
@@ -28,6 +32,7 @@ from app.modules.tenancy.service import (
 )
 
 __all__ = [
-    "RULE_SETTINGS", "Role", "create_role", "TeamError", "demo_mode", "quiet_hours_off", "sending_paused", "set_sending_paused", "tenant_lang", "Tenant", "User", "add_user", "change_role", "read_settings", "remove_user", "update_settings", "normalize_sms_number", "validate_timezone", "create_tenant_with_owner", "get_tenant",
-    "get_tenant_by_sms_number", "list_tenants", "list_users", "tenant_setting", "merge_settings", "set_sms_number",
+    "currency", "money_text",
+    "RULE_SETTINGS", "Role", "create_role", "TeamError", "demo_mode", "quiet_hours_off", "sending_paused", "set_sending_paused", "tenant_lang", "Tenant", "User", "add_user", "set_user_email", "change_role", "read_settings", "remove_user", "update_settings", "normalize_sms_number", "validate_timezone", "create_tenant_with_owner", "get_tenant",
+    "get_tenant_by_sms_number", "list_tenants", "list_users", "lock_users", "tenant_setting", "merge_settings", "set_sms_number",
 ]
