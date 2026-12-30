@@ -10,7 +10,7 @@ import { LangToggle, T, useT } from "@/lib/i18n";
 
 const NAV: { label?: string; items: { href: string; icon: string; text: string; needs?: Permission }[] }[] = [
   { label: T("Daily"), items: [{ needs: "patients.view", href: "/", icon: "ti-sun", text: T("Today") }, { needs: "patients.view", href: "/nurture", icon: "ti-plant-2", text: T("Nurture") }] },
-  { label: T("Conversations"), items: [{ needs: "patients.view", href: "/conversations", icon: "ti-messages", text: T("Messages") }, { needs: "patients.view", href: "/templates", icon: "ti-template", text: T("Message templates") }] },
+  { label: T("Conversations"), items: [{ needs: "patients.view", href: "/conversations", icon: "ti-messages", text: T("Messages") }] },
   {
     label: T("Intelligence"),
     items: [

@@ -15,7 +15,7 @@ Feature: Built-in roles
 
   Scenario: The owner has full access
     When I open the left menu
-    Then I see Today, Nurture, Messages, Message templates, At-risk patients, Dormant patients, Reports and Settings
+    Then I see Today, Nurture, Messages, At-risk patients, Dormant patients, Reports and Settings
     And Settings > Team shows "Add team member" and "Your own roles"
     And Settings > Audit log shows "CSV" and "PDF report"
 
@@ -38,7 +38,6 @@ Feature: Built-in roles
     And Settings > Brand voice shows "Your role cannot change the brand voice."
     And Settings > Team has no "Add team member" button and no "Your own roles"
     And Settings > Audit log has no "CSV" and no "PDF report"
-    And Message templates shows "Your role cannot add, change or approve messages."
 
   Scenario: The server refuses, not only the screen
     Given "desk@example.com" is signed in
@@ -208,6 +207,12 @@ Feature: Platform admin sessions
     Given SESSION_IDLE_MINUTES is 2 and I am signed in as admin
     When I do nothing for 3 minutes
     Then the admin screen goes to its sign-in page
+
+  Scenario: An admin who is writing a template stays signed in
+    Given SESSION_IDLE_MINUTES is 2 and I am signed in as admin
+    And I opened a clinic's message templates from its row
+    When I type in a message for 3 minutes
+    Then I am still signed in and can save it
 
 Feature: Two-step sign-in (real Google accounts)
   # First do steps 1 and 2 in infra/README.md, "Two-step sign-in". Then start the app with the laptop command there.

@@ -18,7 +18,7 @@ const LABELS: Partial<Record<Permission, string>> = {
   "reports.view": T("See reports"),
   "audit.view": T("See the activity log"),
   "audit.export": T("Download the activity log"),
-  "templates.manage": T("Write and approve messages, brand voice and Nurture steps"),
+  "templates.manage": T("Change the brand voice and Nurture steps"),
   "data.import": T("Import client files"),
   "connections.manage": T("Manage connections and sending channels"),
   "settings.manage": T("Change clinic settings"),

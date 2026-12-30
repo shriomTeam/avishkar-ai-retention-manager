@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -23,8 +24,10 @@ VIEWS = ("today", "contacted", "booked", "skipped")
 
 
 class ApproveBody(BaseModel):
-    body: str | None = Field(None, max_length=1000)
+    body: str | None = Field(None, max_length=service.EMAIL_LIMIT)  # a text is shorter: see service.approve
     subject: str | None = Field(None, max_length=200)
+    why: Literal["tone", "length", "wrong", "personal", "other"] | None = None  # why staff changed the text, for Avishkar
+    share: bool = False  # staff let Avishkar read the new text
     confirm_medicine: bool = False
 
 
@@ -90,7 +93,7 @@ def _card(a: Action, p) -> dict:
         "preview": preview, "subject": a.draft_subject, "call_script": a.call_script,
         "primary_label": ("Flag at check-in" if a.channel == "in_person" else "Mark as called") if is_call else "Approve & send",
         "secondary_label": "Script" if is_call else "Edit",
-        "ready": a.draft_body is not None, "ai_fallback": a.ai_fallback, "edited": a.edited,
+        "ready": a.draft_body is not None, "ai_fallback": a.ai_fallback, "edited": a.edited, "takes_feedback": service.takes_feedback(a),
         "block_reason": a.block_reason,
         # The Today score and why this patient is on the list.
         "score": a.score, "reason": a.reason, "attempts": a.attempts or 0,
@@ -285,7 +288,7 @@ def bulk_send(body: BulkSendBody, p: Principal = Depends(require(perm.MESSAGES_B
 def approve(action_id: uuid.UUID, body: ApproveBody | None = None, p: Principal = Depends(require(perm.MESSAGES_SEND)),
             db: Session = Depends(get_db)):
     body = body or ApproveBody()
-    result = _handle(service.send_card, db, p.tenant_id, action_id, p.email, body.body, body.subject,
+    result = _handle(service.send_card, db, p.tenant_id, action_id, p.email, body.body, body.subject, body.why, body.share,
                      body.confirm_medicine)
     db.commit()  # approvals and outbox rows are one transaction; then hand off
     service.dispatch_outbox(db)
