@@ -74,7 +74,8 @@ def login_google(body: GoogleLogin, response: Response, db: Session = Depends(ge
         raise HTTPException(401, "Google token is not valid") from None
     if not claims.get("email_verified"):
         raise HTTPException(401, "Google email is not verified")
-    user = service.get_user_by_email(db, claims["email"])
+    # With two-step sign-in nobody is signed in yet: the second step takes the lock.
+    user = service.get_user_by_email(db, claims["email"], lock=not s.mfa_required)
     if user is None:
         # Closed system: an owner must add the user first.
         log.warning("sign-in rejected: no access for this Google account")
@@ -87,7 +88,7 @@ def login_google(body: GoogleLogin, response: Response, db: Session = Depends(ge
 
 @router.post("/auth/mfa")
 def login_mfa(body: MfaCode, response: Response, db: Session = Depends(get_db)):
-    user = service.get_user_by_email(db, mfa.finish(body.ticket, body.code, "clinic"))
+    user = service.get_user_by_email(db, mfa.finish(body.ticket, body.code, "clinic"), lock=True)
     if user is None:  # removed between the two steps
         raise HTTPException(403, "This email has no access. Ask your account owner to add you.")
     _signed_in(db, response, user)
@@ -99,7 +100,7 @@ def login_dev(body: DevLogin, response: Response, db: Session = Depends(get_db))
     """Local development only. Disabled when AUTH_MODE=google."""
     if get_settings().auth_mode != "dev":
         raise HTTPException(404)
-    user = service.get_user_by_email(db, body.email)
+    user = service.get_user_by_email(db, body.email, lock=True)
     if user is None:
         raise HTTPException(403, "Unknown user")
     _signed_in(db, response, user)

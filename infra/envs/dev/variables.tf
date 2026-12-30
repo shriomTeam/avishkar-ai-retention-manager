@@ -66,6 +66,34 @@ variable "sendgrid_webhook_public_key" {
   sensitive = true
 }
 
+# Connect WhatsApp. The id, config id and version are plain GitHub variables; the other two are GitHub secrets.
+variable "meta_app_id" {
+  type    = string
+  default = ""
+}
+
+variable "meta_es_config_id" {
+  type    = string
+  default = ""
+}
+
+variable "meta_graph_version" {
+  type    = string
+  default = "v25.0"
+}
+
+variable "meta_app_secret" {
+  type      = string
+  default   = ""
+  sensitive = true
+}
+
+variable "meta_webhook_verify_token" {
+  type      = string
+  default   = ""
+  sensitive = true
+}
+
 variable "monitor_allowed_emails" {
   description = "Google emails that may open the monitor. Empty means platform_admin_emails."
   type        = list(string)

@@ -121,6 +121,11 @@ def display(e: AuditEvent, names: dict) -> str:
     return f"{name} - {e.summary}" if name else e.summary
 
 
+def has_event(db: Session, tenant_id: uuid.UUID, event_type: str) -> bool:
+    return db.scalar(select(AuditEvent.id).where(
+        AuditEvent.tenant_id == tenant_id, AuditEvent.event_type == event_type).limit(1)) is not None
+
+
 def to_csv(events: list[AuditEvent], names: dict | None = None) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)

@@ -173,6 +173,37 @@ variable "sendgrid_webhook_public_key" {
   sensitive = true
 }
 
+# ---- Connect WhatsApp (Meta Embedded Signup). Empty values leave the Connect card saying "not available yet". ----
+variable "meta_app_id" {
+  type    = string
+  default = ""
+}
+
+variable "meta_es_config_id" {
+  description = "The Embedded Signup configuration id from the Meta app (Facebook Login for Business)."
+  type        = string
+  default     = ""
+}
+
+variable "meta_graph_version" {
+  type    = string
+  default = "v25.0"
+}
+
+variable "meta_app_secret" {
+  description = "GitHub secret META_APP_SECRET. Signs every webhook Meta sends and exchanges the signup code."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "meta_webhook_verify_token" {
+  description = "GitHub secret META_WEBHOOK_VERIFY_TOKEN. A long random string; the same value goes in the Meta app's webhook settings."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
 variable "mfa_required" {
   description = "Ask for an authenticator-app code after Google sign-in. Needs the Google provider in Identity Platform and identity_api_key."
   type        = bool

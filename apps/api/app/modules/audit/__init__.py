@@ -5,11 +5,12 @@ from app.modules.audit.service import (
     add_history,
     all_for_patient,
     for_patient,
+    has_event,
     history,
     history_values,
     record,
     scrub_names,
 )
 
-__all__ = ["AuditEvent", "add_history", "all_for_patient", "for_patient", "history", "history_values", "record",
-           "scrub_names"]
+__all__ = ["AuditEvent", "add_history", "all_for_patient", "for_patient", "has_event", "history", "history_values",
+           "record", "scrub_names"]

@@ -58,6 +58,17 @@ const EXACT: Record<string, string> = {
   "no email consent": "pas de consentement aux e-mails", "no mobile": "pas de mobile", "already booked": "rendez-vous déjà pris", "do not contact": "ne pas contacter",
   "no approved template": "pas de modèle approuvé", "template retired": "modèle retiré", "empty slot": "détail manquant", "medicine name": "nom de médicament",
   "too long": "trop long", "frequency limit": "limite de messages atteinte", "no phone number": "pas de numéro de téléphone", "no email address": "pas d'adresse e-mail",
+  // Connect WhatsApp
+  "WhatsApp is not available yet": "WhatsApp n'est pas encore disponible",
+  "This WhatsApp number or account is already in use and cannot be connected here": "Ce numéro ou ce compte WhatsApp est déjà utilisé et ne peut pas être connecté ici",
+  "WhatsApp is already connected. Disconnect it first": "WhatsApp est déjà connecté. Déconnectez-le d'abord",
+  "WhatsApp is not connected": "WhatsApp n'est pas connecté",
+  "Sign in with Meta again to reconnect": "Reconnectez-vous avec Meta pour rétablir la connexion",
+  "The sign-in window expired. Start again": "La fenêtre de connexion a expiré. Recommencez",
+  "Meta did not accept the sign-in. Start again": "Meta n'a pas accepté la connexion. Recommencez",
+  "Could not reach Meta. Try again in a minute": "Impossible de joindre Meta. Réessayez dans une minute",
+  "That WhatsApp account is not available with this sign-in": "Ce compte WhatsApp n'est pas accessible avec cette connexion",
+  "That number does not belong to that WhatsApp account": "Ce numéro n'appartient pas à ce compte WhatsApp",
   // why a message template is refused
   "The greeting must use {first_name}": "L'accueil doit utiliser {first_name}",
   "The sender is missing: use {clinic_name}": "L'expéditeur manque : utilisez {clinic_name}",
