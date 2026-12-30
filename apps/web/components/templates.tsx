@@ -143,9 +143,11 @@ const WA: Record<NonNullable<Message["wa_status"]>, string> = {
   pending: T("Waiting for WhatsApp to approve it"), approved: T("Approved by WhatsApp"), rejected: T("Refused by WhatsApp"), paused: T("Paused by WhatsApp"),
   disabled: T("Switched off by WhatsApp"), error: T("Did not reach WhatsApp"),
 };
+const WAITS = T("Not sent to WhatsApp yet: the clinic has no WhatsApp number");
 
-export function MessageCard({ m, values, where, missing, onChanged }: {
-  m: Message; values?: Values | null; where?: React.ReactNode; missing: string[]; onChanged: () => Promise<unknown>;
+export function MessageCard({ m, values, where, missing, noNumber, onChanged }: {
+  m: Message; noNumber?: boolean; // the clinic has no WhatsApp number yet
+  values?: Values | null; where?: React.ReactNode; missing: string[]; onChanged: () => Promise<unknown>;
 }) {
   const { t, tn } = useT();
   const { failure } = useReasons();
@@ -157,9 +159,9 @@ export function MessageCard({ m, values, where, missing, onChanged }: {
   const run = async (path: string, body: object | undefined, ok: string) => {
     setBusy(true);
     try {
-      const r = await post<{ cards_written_again?: number; wa_status?: Message["wa_status"] }>(`${base}/${m.id}/${path}`, body);
+      const r = await post<{ cards_written_again?: number; wa_status?: Message["wa_status"]; wa_waits?: boolean }>(`${base}/${m.id}/${path}`, body);
       const n = r.cards_written_again ?? 0;
-      const said = r.wa_status && r.wa_status !== "approved" ? `${ok} ${t(WA[r.wa_status])}` : ok;
+      const said = r.wa_status && r.wa_status !== "approved" ? `${ok} ${t(WA[r.wa_status])}` : r.wa_waits ? `${ok} ${t(WAITS)}` : ok;
       toast(n ? `${said} ${tn(n, "{n} waiting card is being filled in.", "{n} waiting cards are being filled in.")}` : said, r.wa_status === "error");
       setOpen(null); await onChanged();
     } catch (e) { toast(failure(e), true); }
@@ -180,7 +182,7 @@ export function MessageCard({ m, values, where, missing, onChanged }: {
       {m.reviewed_by && m.status !== "in_review" && <div className="note__context">{m.status === "rejected" ? t("Rejected by {who}", { who: m.reviewed_by })
         : `${m.approved_by === "clinic" ? t("Approved by the clinic ({who})", { who: m.reviewed_by }) : t("Approved by {who}", { who: m.reviewed_by })} · ${tn(m.sent, "sent {n} time", "sent {n} times")}`}</div>}
       {m.channel === "whatsapp" && m.status === "approved" && (
-        <div className="note__context"><span className={`crit__pill${m.wa_status === "approved" ? " crit__pill--ok" : " crit__pill--wait"}`}>{t(WA[m.wa_status ?? "error"])}</span>
+        <div className="note__context"><span className={`crit__pill${m.wa_status === "approved" ? " crit__pill--ok" : " crit__pill--wait"}`}>{t(!m.wa_status && noNumber ? WAITS : WA[m.wa_status ?? "error"])}</span>
           {m.wa_category && <> {m.wa_category === "utility" ? t("Category at WhatsApp: utility") : t("Category at WhatsApp: marketing")}</>}
           {m.wa_reason && m.wa_status !== "approved" && <div>{t("Reason: {why}", { why: m.wa_reason })}</div>}
           {m.wa_status === "rejected" && <div>{t("Edit the message and approve the new version. It is sent to WhatsApp again.")}</div>}</div>
@@ -193,7 +195,7 @@ export function MessageCard({ m, values, where, missing, onChanged }: {
           {m.status === "in_review" && <button className="note__btn note__btn--primary" disabled={busy} onClick={() => run("approve", undefined, t("Approved."))}>{busy ? t("Approving…") : t("Approve")}</button>}
           {m.channel === "whatsapp" && m.status === "approved" && (m.wa_status === "pending" || m.wa_status === "paused"
             ? <button className="note__btn note__btn--secondary" disabled={busy} onClick={() => run("whatsapp", undefined, t("Checked."))}>{t("Check now")}</button>
-            : (!m.wa_status || m.wa_status === "error") && <button className="note__btn note__btn--primary" disabled={busy} onClick={() => run("whatsapp", undefined, t("Sent to WhatsApp."))}>{t("Send to WhatsApp again")}</button>)}
+            : (m.wa_status === "error" || (!m.wa_status && !noNumber)) && <button className="note__btn note__btn--primary" disabled={busy} onClick={() => run("whatsapp", undefined, t("Sent to WhatsApp."))}>{t("Send to WhatsApp again")}</button>)}
           <button className="note__btn note__btn--secondary" disabled={busy} onClick={() => setOpen("edit")}>{t("Edit")}</button>
           {m.status === "in_review" ? <button className="note__btn note__btn--secondary" disabled={busy} onClick={() => setOpen("reject")}>{t("Reject")}</button>
             : <button className="note__btn note__btn--secondary" disabled={busy} onClick={() => setOpen("retire")}>{t("Stop using")}</button>}

@@ -494,6 +494,8 @@ def register_whatsapp(db: Session, tenant_id: uuid.UUID, template_id: uuid.UUID)
         raise TemplateError("Only an approved WhatsApp message can be sent to Meta")
     tenant = get_tenant(db, tenant_id)
     gw, again = whatsapp_send.gateway(db, tenant), []
+    if t.wa_sid is None and not tenant.whatsapp_from_number and not gw.live:
+        return t, []  # nobody to ask yet: test mode must not count it as approved. refresh_whatsapp sends it once there is a number
     if t.wa_sid and not whatsapp_send.usable(gw, t.wa_account):  # the clinic moved: ask the new account, take it off the cards until then
         if t.wa_status == "approved":
             again = _reopen_using(db, t.id)
@@ -559,21 +561,25 @@ def _whatsapp_answer(db: Session, t: MessageTemplate, status: str, reason: str |
 
 def refresh_whatsapp(db: Session, limit: int = 10) -> list[uuid.UUID]:
     """Read Meta's answers: every 10 minutes for messages that wait or are paused, once a day for those in use, because
-    Meta can stop a message later. Returns the cards to write again."""
+    Meta can stop a message later. Messages approved before the clinic had a WhatsApp number are sent to Meta now.
+    Returns the cards to write again."""
     m, now = MessageTemplate, _now()
     default, own = whatsapp_send.expected_accounts(db)  # a clinic that moved to another account: its messages are asked again
     account = case(own, value=m.tenant_id, else_=default) if own else literal(default)
     due = db.scalars(select(m).where(
-        m.channel == "whatsapp", m.status == "approved", m.wa_sid.is_not(None),
-        or_((account != "mock") & (account != func.coalesce(m.wa_account, "")),
-            m.wa_status.in_(("pending", "paused")) & (m.wa_checked_at < now - timedelta(minutes=10)),
-            (m.wa_status == "approved") & (m.wa_checked_at < now - timedelta(days=1))))
+        m.channel == "whatsapp", m.status == "approved",
+        or_(m.wa_sid.is_(None) & m.wa_status.is_(None) & (m.reviewed_at < now - timedelta(minutes=2))
+            & m.tenant_id.in_(select(Tenant.id).where(Tenant.whatsapp_from_number.is_not(None))),
+            m.wa_sid.is_not(None) & or_(
+                (account != "mock") & (account != func.coalesce(m.wa_account, "")),
+                m.wa_status.in_(("pending", "paused")) & (m.wa_checked_at < now - timedelta(minutes=10)),
+                (m.wa_status == "approved") & (m.wa_checked_at < now - timedelta(days=1)))))
         .order_by(m.wa_checked_at).limit(limit).with_for_update(skip_locked=True)).all()
     ids: list[uuid.UUID] = []
     for t in due:
         try:
             gw = whatsapp_send.gateway(db, get_tenant(db, t.tenant_id))
-            ids += _whatsapp_check(db, t, gw) if whatsapp_send.usable(gw, t.wa_account) else register_whatsapp(db, t.tenant_id, t.id)[1]
+            ids += _whatsapp_check(db, t, gw) if t.wa_sid and whatsapp_send.usable(gw, t.wa_account) else register_whatsapp(db, t.tenant_id, t.id)[1]
         except whatsapp_send.ContentError as exc:
             log.warning("could not check whatsapp template %s: %s", t.id, exc)
             t.wa_checked_at = now  # try again later, with the others first
@@ -924,11 +930,14 @@ def list_criteria(db: Session, tenant_id: uuid.UUID) -> list[TemplateCriteria]:
 
 
 def whatsapp_stopped(db: Session, tenant_id: uuid.UUID, language: str) -> list[MessageTemplate]:
-    """Messages an admin approved that WhatsApp refused or stopped, or that never reached it: someone has to act."""
-    m = MessageTemplate
+    """Messages an admin approved that WhatsApp refused or stopped, or that never reached it: someone has to act. Without a
+    WhatsApp number there is nothing to do for those that never left: they wait for it."""
+    m, stopped = MessageTemplate, MessageTemplate.wa_status.in_(("error", "rejected", "paused", "disabled"))
+    if get_tenant(db, tenant_id).whatsapp_from_number:
+        stopped = or_(m.wa_status.is_(None), stopped)
     return list(db.scalars(select(m).where(
         m.tenant_id == tenant_id, m.language == language, m.channel == "whatsapp", m.status == "approved",
-        or_(m.wa_status.is_(None), m.wa_status.in_(("error", "rejected", "paused", "disabled")))).order_by(m.created_at, m.id)))
+        stopped).order_by(m.created_at, m.id)))
 
 
 def message_counts(db: Session, tenant_id: uuid.UUID, language: str) -> dict[tuple[str, str], list[dict]]:

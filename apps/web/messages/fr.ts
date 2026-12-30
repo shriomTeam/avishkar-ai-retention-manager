@@ -1823,4 +1823,6 @@ export const fr: Record<string, string> = {
   "Category at WhatsApp: marketing": "Catégorie chez WhatsApp : marketing",
   "This does not cover WhatsApp: add a column named WhatsApp consent, with yes or no, to the file.": "Ceci ne vaut pas pour WhatsApp : ajoutez au fichier une colonne « Consentement WhatsApp », avec oui ou non.",
   "Reconnect before {date}": "Reconnectez avant le {date}",
+  "This clinic has no WhatsApp number yet. You can write and approve messages now. We send them to WhatsApp for approval once a number is connected.": "Cette clinique n'a pas encore de numéro WhatsApp. Vous pouvez déjà écrire et approuver des messages. Nous les envoyons à WhatsApp pour approbation dès qu'un numéro est connecté.",
+  "Not sent to WhatsApp yet: the clinic has no WhatsApp number": "Pas encore envoyé à WhatsApp : la clinique n'a pas de numéro WhatsApp",
 };
