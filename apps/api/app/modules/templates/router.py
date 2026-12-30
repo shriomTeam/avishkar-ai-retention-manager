@@ -249,7 +249,7 @@ def approve(template_id: uuid.UUID, p: Scope = Depends(scope), db: Session = Dep
     ids = _do(service.approve, db, p.tenant_id, template_id, service.ADMIN + p.email)
     _log(db, p, f"approved {_where(db, db.get(MessageTemplate, template_id))}")
     _write_again(db, ids)
-    if db.get(MessageTemplate, template_id).channel == "whatsapp":  # saved first: a slow Twilio must not undo the approval
+    if db.get(MessageTemplate, template_id).channel == "whatsapp":  # saved first: a slow provider must not undo the approval
         return ask_meta(template_id, p, db)
     return {"ok": True, "cards_written_again": len(ids)}
 

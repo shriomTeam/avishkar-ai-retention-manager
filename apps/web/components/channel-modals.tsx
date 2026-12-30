@@ -265,9 +265,9 @@ function BuyNew({ hasNumber, onDone, setErr }: { hasNumber: boolean; onDone: (m:
   );
 }
 
-/* ---------------------------------------------------------------- WhatsApp (Twilio) */
+/* ---------------------------------------------------------------- WhatsApp */
 
-type WhatsAppStatus = { mode: "twilio" | "mock"; number: string | null; number_in_account: boolean | null; covered_by_sms: boolean; webhook_url: string | null; messages_ready: number; messages_waiting: number };
+type WhatsAppStatus = { mode: "twilio" | "meta" | "mock"; number: string | null; managed_number: string | null; needs_admin: boolean; number_in_account: boolean | null; covered_by_sms: boolean; webhook_url: string | null; messages_ready: number; messages_waiting: number };
 
 export function WhatsAppModal({ owner, onClose, onDone }: { owner: boolean; onClose: () => void; onDone: () => void }) {
   const { t } = useT();
@@ -283,7 +283,8 @@ export function WhatsAppModal({ owner, onClose, onDone }: { owner: boolean; onCl
 
 function WhatsAppForm({ data, owner, onClose, onDone }: { data: WhatsAppStatus; owner: boolean; onClose: () => void; onDone: () => void }) {
   const { t, tn } = useT();
-  const [number, setNumber] = useState(data.number ?? "");
+  const [number, setNumber] = useState(data.number ?? data.managed_number ?? "");
+  const managed = data.managed_number !== null;  // an Avishkar admin set it up with Meta
   const [covered, setCovered] = useState(data.covered_by_sms);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -302,7 +303,8 @@ function WhatsAppForm({ data, owner, onClose, onDone }: { data: WhatsAppStatus; 
   return (
     <form onSubmit={(e) => { e.preventDefault(); void save(number.trim()); }}>
       {data.mode === "mock" && <p style={small}>{t("WhatsApp is not turned on for this server, so messages are only logged. Ask your Avishkar administrator to turn it on.")}</p>}
-      {data.number_in_account === false && <p style={{ fontSize: 13, color: "var(--badge-critical)" }} role="alert">{t("{number} is not a WhatsApp sender in the Twilio account, so messages will fail.", { number: data.number ?? "" })}</p>}
+      {data.needs_admin && <p style={{ fontSize: 13, color: "var(--badge-critical)" }} role="alert">{t("WhatsApp messages do not go out right now. Ask your Avishkar administrator to check the connection.")}</p>}
+      {data.number_in_account === false && !managed && <p style={{ fontSize: 13, color: "var(--badge-critical)" }} role="alert">{t("{number} is not a WhatsApp sender in the Twilio account, so messages will fail.", { number: data.number ?? "" })}</p>}
       {data.number && (
         <div className="breakdown" style={{ marginTop: 12 }}>
           <div className="breakdown__row"><span className="breakdown__label">{t("Messages WhatsApp approved")}</span>
@@ -312,15 +314,15 @@ function WhatsAppForm({ data, owner, onClose, onDone }: { data: WhatsAppStatus; 
       {data.number && data.messages_ready === 0 && <p style={small}>{t("No card offers WhatsApp yet. It appears once a message is approved by Avishkar and then by WhatsApp.")}</p>}
 
       <label className="field">{t("WhatsApp number of the clinic")}
-        <input className="input" type="tel" placeholder="+33612345678" value={number} disabled={!owner || busy} onChange={(e) => setNumber(e.target.value)} required />
+        <input className="input" type="tel" placeholder="+33612345678" value={number} disabled={!owner || busy} readOnly={managed} onChange={(e) => setNumber(e.target.value)} required />
         <span className="table__sub" style={{ textTransform: "none", letterSpacing: 0, display: "block", marginTop: 4 }}>
-          {t("It must be registered as a WhatsApp sender in the Twilio account first. Use the international format.")}</span>
+          {managed ? t("Set up by Avishkar. Ask your Avishkar administrator to change it.") : t("It must be registered as a WhatsApp sender in the Twilio account first. Use the international format.")}</span>
       </label>
       <label className="upload__consent"><input type="checkbox" checked={covered} disabled={!owner || busy} onChange={(e) => setCovered(e.target.checked)} />
         <span>{t("Our patients who agreed to text messages also agreed to WhatsApp messages. I checked our consent form.")}</span></label>
       <p style={small}>{t("Without this, WhatsApp is offered only for patients who sent START to your WhatsApp number.")}</p>
 
-      {owner && data.number && (
+      {owner && data.number && !managed && (
         <div style={{ marginTop: 12 }}>
           <div style={{ fontSize: 13, fontWeight: 600 }}>{t("Replies from patients")}</div>
           {data.webhook_url ? <>
@@ -339,7 +341,7 @@ function WhatsAppForm({ data, owner, onClose, onDone }: { data: WhatsAppStatus; 
           <li>{t("The first message must be worded exactly as WhatsApp approved it. Staff can choose another message, but not change the words.")}</li>
           <li>{t("For 24 hours after a patient writes, your team can answer in their own words.")}</li>
           <li>{t("WhatsApp does not deliver these messages to US numbers. We do not offer it for any +1 number, so Canada is left out too.")}</li>
-          <li>{t("US clinics: check with Twilio that WhatsApp is covered by your HIPAA agreement before you use it.")}</li>
+          <li>{t("US clinics: check with Avishkar that WhatsApp is covered by your HIPAA agreement before you use it.")}</li>
         </ul>
       </details>
       {!owner && <p style={small}>{t("Only the account owner can change connections.")}</p>}

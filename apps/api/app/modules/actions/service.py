@@ -652,12 +652,17 @@ def record_staff_message(db: Session, patient: Patient, body: str, user_email: s
                status="done", badge_type="watch", badge_label="Watch", draft_body=body, action_text="Text typed by staff",
                approved_by=user_email, approved_at=now, sent_at=now, completed_at=now)
     db.add(a)
-    for old in db.scalars(select(Action).where(Action.tenant_id == patient.tenant_id, Action.patient_id == patient.id,
-                                               Action.kind == "reply", Action.status == "awaiting_approval").with_for_update()):
-        old.status, old.skipped_by, old.completed_at = "skipped", user_email, now  # the staff text replaces the AI draft
-    resolve_followup(db, patient.tenant_id, patient.id, user_email)
+    close_reply_cards(db, patient, user_email)
     db.flush()
     return a
+
+
+def close_reply_cards(db: Session, patient: Patient, by: str) -> None:
+    """A person has answered the patient: the AI draft and the 'needs a person' card have done their job."""
+    for old in db.scalars(select(Action).where(Action.tenant_id == patient.tenant_id, Action.patient_id == patient.id,
+                                               Action.kind == "reply", Action.status == "awaiting_approval").with_for_update()):
+        old.status, old.skipped_by, old.completed_at = "skipped", by, datetime.now(timezone.utc)
+    resolve_followup(db, patient.tenant_id, patient.id, by)
 
 
 def _name(db: Session, a: Action) -> str:

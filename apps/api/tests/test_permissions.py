@@ -17,7 +17,7 @@ from app.modules import tenancy
 PUBLIC = {
     "/healthz", "/health", "/api/admin/auth/google", "/api/admin/auth/dev-login", "/api/admin/auth/logout",
     "/api/auth/google", "/api/auth/mfa", "/api/admin/auth/mfa", "/api/auth/dev-login", "/api/auth/logout", "/api/auth/config", "/api/unsubscribe/{token}",
-    "/webhooks/twilio/sms", "/webhooks/twilio/status", "/webhooks/sendgrid/events", "/webhooks/pms/{token}",
+    "/webhooks/twilio/sms", "/webhooks/twilio/status", "/webhooks/meta/whatsapp", "/webhooks/sendgrid/events", "/webhooks/pms/{token}",
 }
 ANY_USER = {  # any signed-in person of the clinic: no patient data
     ("POST", "/api/auth/activity"), ("GET", "/api/me"), ("GET", "/api/team"), ("GET", "/api/settings"), ("GET", "/api/brand-voice"),

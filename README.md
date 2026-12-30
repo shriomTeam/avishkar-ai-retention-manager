@@ -212,11 +212,19 @@ Only **sending** is set up. Replies, STOP handling and delivery status webhooks 
 
 - **SMS (Twilio), Connections → SMS → Configure.** The owner picks the clinic's sending number: use a free number from the shared Twilio account, or search by area code and **buy** one (the app shows Twilio's monthly price and asks for confirmation first; it never buys by accident). Clinics see only numbers whose Twilio name starts with `retention` (set `TWILIO_POOL_PREFIX=*` to show all). Set `TWILIO_MESSAGING_SERVICE_SID` if new numbers must join your A2P 10DLC Messaging Service.
 - **Email (SendGrid), Connections → Email → Configure.** The owner sets the from name, the from address (checked against your verified SendGrid domains) and the postal address. Emails are blocked until the postal address is set (CAN-SPAM). "Send test email to me" sends one sample to the owner.
-- **WhatsApp (Twilio), Connections → WhatsApp → Connect.** Off unless `WHATSAPP_PROVIDER=twilio` (it uses the same Twilio keys; in test mode every message counts as approved and nothing is delivered). To go live:
+- **WhatsApp: which provider.** Each clinic has its own provider: Meta's API, Twilio, or test mode. A platform admin chooses it in `/admin/whatsapp`; a clinic nobody has set up there uses `WHATSAPP_PROVIDER` (`mock` or `twilio`). After a change, the clinic's messages are sent to Meta for approval again for the new account, and cards offer WhatsApp once they are approved. To add a provider, see `apps/api/app/modules/whatsapp/base.py`.
+- **WhatsApp through Meta (Cloud API), `/admin/whatsapp`.** All keys are entered there and stored encrypted with `SECRETS_KEY`; none is in the server's environment. If `SECRETS_KEY` changes, enter them again.
+  1. In [Meta for Developers](https://developers.facebook.com/apps) create an app with the WhatsApp use case. Copy its app ID and app secret (App settings → Basic) into the admin page.
+  2. In the Meta app, WhatsApp → Configuration → Webhook: enter the callback URL and verify token the admin page shows, and subscribe to the fields it lists. This needs a public https address. On a laptop, open a tunnel to port 8000 and start the stack with `PUBLIC_BASE_URL` set to its address.
+  3. For the clinic, enter the WhatsApp Business Account ID, the phone number ID (WhatsApp → API Setup) and an access token with `whatsapp_business_messaging` and `whatsapp_business_management`. The token on the API Setup page ends within a day. For lasting use, make one for a system user in Meta's Business settings.
+  4. "Send test" sends a message Meta already approved. With Meta's free test number, first add the receiving phone in the Meta app: WhatsApp → API Setup → To.
+  - Messages the clinic types in the WhatsApp Business app on its own phone show up in Messages when the number is shared with the app. Only chats with known patients are kept. Those messages do not count toward the weekly limit, and the app cannot hold them back for STOP or quiet hours.
+  - Not built yet: the button with which a clinic connects its own number by scanning a QR code. Meta must approve our app first.
+- **WhatsApp through Twilio, Connections → WhatsApp → Connect.** For clinics on Twilio (it uses the same Twilio keys; in test mode every message counts as approved and nothing is delivered). To go live:
   1. Register the clinic's number as a WhatsApp sender in Twilio, and set its incoming-message URL to `<API>/webhooks/twilio/sms`. Without it replies and STOP do not arrive.
   2. The owner enters the number in Connections, and confirms whether text consent covers WhatsApp. If not, only patients who send START on WhatsApp can be written to.
   3. In `/admin`, add and approve WhatsApp messages. The app sends each one to Meta and reads the answer every few minutes; only wording that Meta approved is offered on cards. Staff cannot edit it, but can pick another message or answer freely for 24 hours after the patient wrote.
-  - Meta does not deliver marketing messages to US numbers (Twilio error 63049), so every `+1` number is left out. Bulk campaigns do not use WhatsApp.
+  - With every provider: Meta does not deliver marketing messages to US numbers (Twilio error 63049), so every `+1` number is left out. Bulk campaigns do not use WhatsApp.
 - **Phone call tasks** have no settings.
 
 ## Nurture (treatment-cycle reminders)

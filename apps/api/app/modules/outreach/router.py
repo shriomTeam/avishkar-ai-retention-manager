@@ -11,10 +11,10 @@ from sqlalchemy.orm import Session
 from app.core import permissions as perm
 from app.core.config import get_settings
 from app.core.db import get_db
+from app.core.errors import ProviderError
 from app.core.security import Principal, current_principal, require
-from app.modules import actions, ai_agent, audit, patients, rules, templates
+from app.modules import actions, ai_agent, audit, patients, rules, templates, whatsapp
 from app.modules.outreach import conversations, email_config, numbers, status, unsubscribe
-from app.modules.outreach.providers import ProviderError
 from app.modules.outreach.service import (
     AUTO_REPLIES_PER_DAY,
     QUIET_END,
@@ -247,7 +247,7 @@ def sms_test(body: TestSms, p: Principal = Depends(require(perm.CONNECTIONS_MANA
     return {"sent_to": to, "provider": provider}
 
 
-# ---------------- WhatsApp (Twilio) ----------------
+# ---------------- WhatsApp ----------------
 
 class WhatsAppBody(BaseModel):
     number: str | None = Field(None, max_length=32)  # empty: disconnect
@@ -255,12 +255,14 @@ class WhatsAppBody(BaseModel):
 
 
 def _whatsapp_out(db: Session, tenant) -> dict:
-    live, n = status.whatsapp_live(), templates.whatsapp_counts(db, tenant)
+    gw, n, number = whatsapp.gateway(db, tenant), templates.whatsapp_counts(db, tenant), tenant.whatsapp_from_number
     return {
-        "mode": "twilio" if live else "mock", "number": tenant.whatsapp_from_number,
-        # False means Twilio does not know this WhatsApp sender, so every message would fail. None: we cannot tell.
-        "number_in_account": numbers.owns_whatsapp_sender(tenant.whatsapp_from_number) if live and tenant.whatsapp_from_number else None,
-        "covered_by_sms": whatsapp_covered_by_sms(tenant), "webhook_url": numbers.inbound_webhook_url(),
+        "mode": gw.name if gw.live else "mock", "number": number,
+        # Set by an Avishkar admin (Meta): the clinic switches it on and off, but cannot enter another number.
+        "managed_number": whatsapp.managed_number(db, tenant), "needs_admin": whatsapp.problem(db, tenant) is not None,
+        # False means the provider does not know this WhatsApp sender, so every message would fail. None: we cannot tell.
+        "number_in_account": gw.knows_number(number) if gw.live and number else None,
+        "covered_by_sms": whatsapp_covered_by_sms(tenant), "webhook_url": numbers.inbound_webhook_url() if gw.name != "meta" else None,
         "messages_ready": n["ready"], "messages_waiting": n["waiting"],
     }
 
@@ -278,11 +280,14 @@ def whatsapp_save(body: WhatsAppBody, p: Principal = Depends(require(perm.CONNEC
         number = normalize_sms_number(body.number)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
-    before = tenant.whatsapp_from_number
+    before, managed = tenant.whatsapp_from_number, whatsapp.managed_number(db, tenant)
+    if number and managed and number != managed:
+        raise HTTPException(409, "Your WhatsApp number is set by Avishkar. Ask your Avishkar administrator to change it.")
     if number and number != before:
         if get_tenant_by_whatsapp_number(db, number):
             raise HTTPException(409, "This number is already used by another clinic")
-        if status.whatsapp_live() and numbers.owns_whatsapp_sender(number) is False:
+        gw = whatsapp.gateway(db, tenant)
+        if gw.live and gw.knows_number(number) is False:
             raise HTTPException(400, "This number is not a WhatsApp sender in the Twilio account yet. Register it there first.")
     set_whatsapp_number(db, tenant, number)
     if number != before:

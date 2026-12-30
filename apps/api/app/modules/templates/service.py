@@ -16,15 +16,15 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import String, cast, false, func, or_, select
+from sqlalchemy import String, case, cast, func, literal, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.events import emit
-from app.core.message_rules import has_unfilled_slot, medicine_named
-from app.modules import actions, ai_agent, brand, patients
-from app.modules.templates import checks, segments, whatsapp
+from app.core.message_rules import OPT_OUT_LINES, has_unfilled_slot, medicine_named
+from app.modules import actions, ai_agent, brand, patients, whatsapp
+from app.modules.templates import checks, segments
 from app.modules.templates.local_text import local_draft
 from app.modules.templates.models import MessageTemplate, TemplateCriteria, TemplateJob
 from app.modules.templates.starters import STARTERS
@@ -199,6 +199,9 @@ def select_template(db: Session, c: _Context, channel: str, exclude: Collection[
         MessageTemplate.language == tenant_lang(c.tenant),
         MessageTemplate.tenant_id == c.tenant.id,
         or_(MessageTemplate.channel != "whatsapp", MessageTemplate.wa_status == "approved"))))
+    if channel == "whatsapp" and pool:
+        gw = whatsapp.gateway(db, c.tenant)
+        pool = [t for t in pool if whatsapp.usable(gw, t.wa_account)]
     pool = [t for t in pool if t.id not in exclude and segments.fits(c.visit.traits, t.level, t.segment_key) and all(c.values.get(s) for s in t.required_slots)
             and (c.purpose in REPEATABLE or t.family_id not in c.recent)]
     if not pool:
@@ -295,7 +298,7 @@ def send_problem(db: Session, action, clinic_name: str) -> str | None:
         tpl = db.get(MessageTemplate, action.template_id) if action.template_id else None
         if tpl is None:
             return "no_approved_template"
-        if tpl.status != "approved" or (action.channel == "whatsapp" and (tpl.wa_status != "approved" or whatsapp.pretended(tpl.wa_sid))):
+        if tpl.status != "approved" or (action.channel == "whatsapp" and (tpl.wa_status != "approved" or not _ours(db, tpl))):
             return "template_retired"
     elif action.channel == "whatsapp":
         return "no_approved_template"  # Meta approved our wording, not a changed one
@@ -474,16 +477,24 @@ def _put_in_use(db: Session, t: MessageTemplate) -> list[uuid.UUID]:
 # WhatsApp: the second approval, by Meta
 # ---------------------------------------------------------------------------
 
+def _ours(db: Session, t: MessageTemplate) -> bool:
+    """Was this message approved for the WhatsApp account the clinic uses now? Not after a move to another provider or account."""
+    return whatsapp.usable(whatsapp.gateway(db, get_tenant(db, t.tenant_id)), t.wa_account)
+
+
 def register_whatsapp(db: Session, tenant_id: uuid.UUID, template_id: uuid.UUID) -> tuple[MessageTemplate, list[uuid.UUID]]:
     """Ask Meta about a message an admin approved, or read the answer when it was asked before. Safe to repeat.
     Returns the message and the cards to write again."""
     t = get_template(db, tenant_id, template_id)
     if t.channel != "whatsapp" or t.status != "approved":
         raise TemplateError("Only an approved WhatsApp message can be sent to Meta")
-    if whatsapp.pretended(t.wa_sid):
-        t.wa_sid = None
+    tenant = get_tenant(db, tenant_id)
+    gw, again = whatsapp.gateway(db, tenant), []
+    if t.wa_sid and not whatsapp.usable(gw, t.wa_account):  # the clinic moved: ask the new account, take it off the cards until then
+        if t.wa_status == "approved":
+            again = _reopen_using(db, t.id)
+        t.wa_sid = t.wa_status = None
     if t.wa_sid is None or t.wa_status in (None, "error"):
-        tenant = get_tenant(db, tenant_id)
         if t.wa_sid is None:
             t.wa_body = _greet(t.body, t.language, brand.get_voice(db, tenant_id))
         name = f"{t.purpose}_{t.language}_{t.id.hex}"
@@ -495,19 +506,35 @@ def register_whatsapp(db: Session, tenant_id: uuid.UUID, template_id: uuid.UUID)
                    "review_link": tenant_setting(tenant, "review_url") or "https://example.com/review"}
         try:
             if t.wa_sid is None:
-                t.wa_sid = whatsapp.create(name=name, language=t.language, text=t.wa_body,
-                                           samples=[samples[s] for s in whatsapp.slots_in_order(t.wa_body)])
-            answer = whatsapp.ask(t.wa_sid, name)
+                t.wa_account = gw.account
+                # The opt-out line is part of the wording, so no message can go out without it.
+                t.wa_sid = gw.create_wording(name=name, language=t.language, text=whatsapp.numbered(t.wa_body) + OPT_OUT_LINES[t.language],
+                                             samples=[samples[s] for s in whatsapp.slots_in_order(t.wa_body)])
+            answer = gw.ask(t.wa_sid, name)
         except whatsapp.ContentError as exc:
             log.warning("whatsapp template %s was not sent to Meta: %s", t.id, exc)
             emit("whatsapp_template_failed", severity="WARNING", tenant_id=tenant_id, ref=t.id, error=exc)
             answer = ("error", str(exc))
-        return t, _whatsapp_answer(db, t, *answer)
+        return t, list(dict.fromkeys(again + _whatsapp_answer(db, t, *answer)))
     try:
-        answer = whatsapp.check(t.wa_sid)
+        return t, _whatsapp_check(db, t, gw)
     except whatsapp.ContentError as exc:
         raise TemplateError(str(exc)) from None
-    return t, _whatsapp_answer(db, t, *answer)
+
+
+def _whatsapp_check(db: Session, t: MessageTemplate, gw: whatsapp.Gateway) -> list[uuid.UUID]:
+    try:
+        answer = gw.check(t.wa_sid)
+    except whatsapp.ContentGone as exc:
+        t.wa_sid, answer = None, ("error", str(exc))  # an admin can send it again
+    return _whatsapp_answer(db, t, *answer)
+
+
+def whatsapp_event(db: Session, account: str, ref: str, status: str, reason: str | None) -> list[uuid.UUID]:
+    """The provider tells us about a message by itself. Returns the cards to write again."""
+    t = db.scalar(select(MessageTemplate).where(MessageTemplate.wa_sid == ref, MessageTemplate.wa_account == account,
+                                                MessageTemplate.status == "approved").with_for_update())
+    return _whatsapp_answer(db, t, status, reason) if t else []
 
 
 def _whatsapp_answer(db: Session, t: MessageTemplate, status: str, reason: str | None) -> list[uuid.UUID]:
@@ -527,16 +554,19 @@ def refresh_whatsapp(db: Session, limit: int = 10) -> list[uuid.UUID]:
     """Read Meta's answers: every 10 minutes for messages that wait or are paused, once a day for those in use, because
     Meta can stop a message later. Returns the cards to write again."""
     m, now = MessageTemplate, _now()
+    default, own = whatsapp.expected_accounts(db)  # a clinic that moved to another account: its messages are asked again
+    account = case(own, value=m.tenant_id, else_=default) if own else literal(default)
     due = db.scalars(select(m).where(
         m.channel == "whatsapp", m.status == "approved", m.wa_sid.is_not(None),
-        or_(m.wa_sid.startswith(whatsapp.TEST) if whatsapp.live() else false(),
+        or_((account != "mock") & (account != func.coalesce(m.wa_account, "")),
             m.wa_status.in_(("pending", "paused")) & (m.wa_checked_at < now - timedelta(minutes=10)),
             (m.wa_status == "approved") & (m.wa_checked_at < now - timedelta(days=1))))
         .order_by(m.wa_checked_at).limit(limit).with_for_update(skip_locked=True)).all()
     ids: list[uuid.UUID] = []
     for t in due:
         try:
-            ids += register_whatsapp(db, t.tenant_id, t.id)[1] if whatsapp.pretended(t.wa_sid) else _whatsapp_answer(db, t, *whatsapp.check(t.wa_sid))
+            gw = whatsapp.gateway(db, get_tenant(db, t.tenant_id))
+            ids += _whatsapp_check(db, t, gw) if whatsapp.usable(gw, t.wa_account) else register_whatsapp(db, t.tenant_id, t.id)[1]
         except whatsapp.ContentError as exc:
             log.warning("could not check whatsapp template %s: %s", t.id, exc)
             t.wa_checked_at = now  # try again later, with the others first
@@ -564,16 +594,19 @@ def whatsapp_message(db: Session, action) -> tuple[str, dict[str, str]] | None:
     """The approved wording behind this card and the details for its places, or None when the card has none."""
     draft = (action.drafts or {}).get("whatsapp") or {}
     tpl = db.get(MessageTemplate, action.template_id) if action.template_id else None
-    if tpl is None or not tpl.wa_sid or whatsapp.pretended(tpl.wa_sid) or draft.get("template_id") != str(tpl.id):
+    if tpl is None or not tpl.wa_sid or not _ours(db, tpl) or draft.get("template_id") != str(tpl.id):
         return None
     return tpl.wa_sid, whatsapp.variables(draft.get("values") or [])
 
 
 def whatsapp_counts(db: Session, tenant: Tenant) -> dict[str, int]:
-    """For the clinic's setup page: messages Meta approved, and those that wait for Meta."""
+    """For the setup pages: messages Meta approved, and those that wait for Meta. After a move to another account, all wait again."""
     m = MessageTemplate
-    n = dict(db.execute(select(m.wa_status, func.count()).where(
-        m.tenant_id == tenant.id, m.channel == "whatsapp", m.status == "approved", m.language == tenant_lang(tenant)).group_by(m.wa_status)).all())
+    account = whatsapp.gateway(db, tenant).account
+    status = m.wa_status if account == "mock" else case((func.coalesce(m.wa_account, "") == account, m.wa_status), else_="pending")
+    n = dict(db.execute(select(status, func.count()).where(
+        m.tenant_id == tenant.id, m.channel == "whatsapp", m.status == "approved", m.wa_sid.is_not(None), m.language == tenant_lang(tenant))
+        .group_by(status)).all())
     return {"ready": n.get("approved", 0), "waiting": n.get("pending", 0)}
 
 

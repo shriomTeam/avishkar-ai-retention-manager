@@ -9,18 +9,14 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, aliased
 
 from app.core.config import get_settings
+from app.core.errors import ProviderError
 from app.core.events import emit, reported
 from app.core.message_rules import OPT_OUT_LINES
 from app.core.tasks import enqueue
-from app.modules import actions, ai_agent, audit, brand, patients, templates
+from app.modules import actions, ai_agent, audit, brand, patients, templates, whatsapp
 from app.modules.outreach import email_config
 from app.modules.outreach.models import Message
-from app.modules.outreach.providers import (
-    ProviderError,
-    get_email_provider,
-    get_sms_provider,
-    get_whatsapp_provider,
-)
+from app.modules.outreach.providers import get_email_provider, get_sms_provider
 from app.modules.tenancy import (
     Tenant,
     demo_mode,
@@ -39,6 +35,7 @@ SMS_FOOTERS = OPT_OUT_LINES
 SMS_FOOTER = SMS_FOOTERS["en"]
 TEXT_CHANNELS = ("sms", "whatsapp")  # both reach the patient's phone, and patients answer on both
 CHANNEL_LABEL = {"sms": "SMS", "whatsapp": "WhatsApp", "email": "EMAIL"}
+PHONE_APP = "whatsapp_phone"  # Message.provider of what the clinic typed in the WhatsApp app on its own phone
 WHATSAPP_WINDOW = timedelta(hours=24)  # after a patient writes, we may answer in our own words for this long
 
 
@@ -225,7 +222,7 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
     if action.channel == "whatsapp" and content is None and action.kind != "reply":
         actions.mark_blocked(db, action, "no_approved_template")
         return "blocked:no_approved_template"
-    provider = {"sms": get_sms_provider, "whatsapp": get_whatsapp_provider}.get(action.channel, get_email_provider)()
+    provider = whatsapp.gateway(db, tenant) if action.channel == "whatsapp" else get_sms_provider() if action.channel == "sms" else get_email_provider()
     body = ("" if content else demo_label) + (action.draft_body or "")
     subject = demo_label + (action.draft_subject or (f"Un message de {tenant.name}" if tenant_lang(tenant) == "fr" else f"A note from {tenant.name}"))
     extra: dict = {}
@@ -290,15 +287,46 @@ def auto_reply_enabled(tenant: Tenant) -> bool:
 
 
 def record_inbound_sms(db: Session, to_number: str, from_number: str, body: str, provider_message_id: str) -> str:
-    return _record_inbound(db, get_tenant_by_sms_number(db, to_number), "sms", from_number, body, provider_message_id)
+    return _record_inbound(db, get_tenant_by_sms_number(db, to_number), "sms", from_number, body, provider_message_id, "twilio")
 
 
 def record_inbound_whatsapp(db: Session, to_number: str, from_number: str, body: str, provider_message_id: str) -> str:
-    """The same for WhatsApp. Numbers come without Twilio's "whatsapp:" in front."""
-    return _record_inbound(db, get_tenant_by_whatsapp_number(db, to_number), "whatsapp", from_number, body, provider_message_id)
+    """The same for WhatsApp through Twilio. Numbers come without Twilio's "whatsapp:" in front."""
+    return _record_inbound(db, get_tenant_by_whatsapp_number(db, to_number), "whatsapp", from_number, body, provider_message_id, "twilio")
 
 
-def _record_inbound(db: Session, tenant: Tenant | None, channel: str, from_number: str, body: str, provider_message_id: str) -> str:
+def record_whatsapp_event(db: Session, e: whatsapp.Event, provider: str) -> str:
+    """Something a WhatsApp provider told us about a clinic's number: a patient's message, one the clinic typed on its own
+    phone, a delivery receipt, or a patient who switched marketing messages off in WhatsApp. Safe to repeat."""
+    if e.kind == "status":
+        return "status" if update_delivery(db, e.message_id, e.status, e.detail) else "unknown_message"
+    tenant = whatsapp.tenant_by_sender(db, e.sender_ref)
+    if tenant is None:
+        return "unknown_number"
+    if e.kind == "message":
+        return _record_inbound(db, tenant, "whatsapp", e.phone, e.text, e.message_id, provider, e.at)
+    patient = patients.find_patient_by_phone(db, tenant.id, e.phone)
+    if patient is None:
+        return "unknown_patient"  # the clinic's phone also holds chats that are not about patients: nothing of them is kept
+    if e.kind == "choice":
+        patients.mark_whatsapp(db, patient.id, opted_in=e.status == "start")
+        audit.record(db, tenant.id, "reply_received", f"{patient.full_name} - turned marketing messages {'on' if e.status == 'start' else 'off'} in WhatsApp",
+                     status="replied", actor_type="patient", patient_id=patient.id)
+        return "opted_in" if e.status == "start" else "opted_out"
+    if db.scalar(select(Message.id).where(Message.provider_message_id == e.message_id)):
+        return "duplicate"
+    db.add(Message(tenant_id=tenant.id, patient_id=patient.id, channel="whatsapp", direction="out", body=e.text[:2000],
+                   provider=PHONE_APP, provider_message_id=e.message_id, status="sent", created_at=e.at or datetime.now(timezone.utc)))
+    db.flush()
+    if not waiting_inbound(db, tenant.id, patient.id):  # the patient may have written again since
+        actions.close_reply_cards(db, patient, "the clinic's phone")
+    audit.record(db, tenant.id, "message_sent", f"{patient.full_name} - WhatsApp sent from the clinic's phone", status="sent",
+                 actor_type="user", actor_id="the clinic's phone", patient_id=patient.id)
+    return "recorded"
+
+
+def _record_inbound(db: Session, tenant: Tenant | None, channel: str, from_number: str, body: str, provider_message_id: str,
+                    provider: str, at: datetime | None = None) -> str:
     """Save a patient's text. Commands (STOP, HELP, START) are handled here by code. Everything else is queued for the agent."""
     if tenant is None:
         return "unknown_number"
@@ -314,7 +342,7 @@ def _record_inbound(db: Session, tenant: Tenant | None, channel: str, from_numbe
     if patient is None:
         return "unknown_patient"
     msg = Message(tenant_id=tenant.id, patient_id=patient.id, channel=channel, direction="in", body=body[:2000],
-                  provider="twilio", provider_message_id=provider_message_id, status="received")
+                  provider=provider, provider_message_id=provider_message_id, status="received", created_at=at or datetime.now(timezone.utc))
     db.add(msg)
     db.flush()
 
@@ -346,10 +374,10 @@ def _record_inbound(db: Session, tenant: Tenant | None, channel: str, from_numbe
     return "queued"
 
 
-def _send_free_text(tenant: Tenant, channel: str, to: str, body: str) -> tuple[str, str]:
+def _send_free_text(db: Session, tenant: Tenant, channel: str, to: str, body: str) -> tuple[str, str]:
     """Send words nobody approved before: an answer to a patient. Returns (provider message id, provider name)."""
     if channel == "whatsapp":
-        wa = get_whatsapp_provider()
+        wa = whatsapp.gateway(db, tenant)
         return wa.send(to, tenant.whatsapp_from_number, body=body), wa.name
     sms = get_sms_provider()
     return sms.send(to, body, tenant.sms_from_number), sms.name
@@ -362,11 +390,11 @@ def _send_help(db: Session, tenant: Tenant, patient, channel: str) -> None:
         to, label = destination(tenant, patient, channel)
         if not to:
             raise ProviderError("demo mode is on but there is no demo phone", permanent=True)
-        (pid, name), status = _send_free_text(tenant, channel, to, label + text), "sent"
+        (pid, name), status = _send_free_text(db, tenant, channel, to, label + text), "sent"
     except ProviderError as exc:
         log.warning("help reply failed: %s", exc)
         emit("send_failed", tenant_id=tenant.id, channel=channel, error=exc)
-        pid, status, name = None, "failed", "twilio"
+        pid, status, name = None, "failed", whatsapp.gateway(db, tenant).name if channel == "whatsapp" else "twilio"
     db.add(Message(tenant_id=tenant.id, patient_id=patient.id, channel=channel, direction="out", body=text, provider=name,
                    provider_message_id=pid, status=status))
     audit.record(db, tenant.id, "reply_received", f"{patient.full_name} - asked for help, help text sent", status="replied",
@@ -454,7 +482,7 @@ def send_staff_text(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, te
         raise StaffTextError(f"Quiet hours: the clinic cannot text patients between {QUIET_END}:00 and {QUIET_START}:00. Try again later.")
     body = text + (sms_footer(tenant) if channel == "sms" else "")
     try:
-        pid, provider_name = _send_free_text(tenant, channel, to, label + body)
+        pid, provider_name = _send_free_text(db, tenant, channel, to, label + body)
     except ProviderError as exc:
         log.warning("staff text failed: %s", exc)
         emit("send_failed", tenant_id=tenant.id, channel=channel, error=exc)
@@ -550,9 +578,8 @@ def _escalate(db: Session, tenant: Tenant, patient, analysis, draft, text: str) 
 
 
 def update_delivery(db: Session, provider_message_id: str, status: str, error: str | None = None) -> bool:
-    """Delivery receipts from Twilio and SendGrid. Never moves a message backwards."""
-    pid = provider_message_id.split(".")[0]
-    msg = db.scalar(select(Message).where(Message.provider_message_id == pid, Message.direction == "out"))
+    """Delivery receipts from Twilio, SendGrid and Meta. Never moves a message backwards."""
+    msg = db.scalar(select(Message).where(Message.provider_message_id == provider_message_id, Message.direction == "out")) if provider_message_id else None
     if msg is None:
         return False
     rank = {"queued": 0, "sent": 1, "delivered": 2, "failed": 3}
@@ -567,7 +594,7 @@ def update_delivery(db: Session, provider_message_id: str, status: str, error: s
 
 
 def record_email_unsubscribe(db: Session, provider_message_id: str) -> None:
-    msg = db.scalar(select(Message).where(Message.provider_message_id == provider_message_id.split(".")[0]))
+    msg = db.scalar(select(Message).where(Message.provider_message_id == provider_message_id.split(".")[0]))  # SendGrid adds the recipient after a dot
     if msg:
         patients.mark_email_opted_out(db, msg.patient_id)
         audit.record(db, msg.tenant_id, "reply_received", "Patient unsubscribed from email", status="replied",

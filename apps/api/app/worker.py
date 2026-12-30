@@ -78,10 +78,10 @@ def outbox_dispatch():
     with SessionLocal() as db:
         n = actions.dispatch_outbox(db)
         db.commit()
-    return {"dispatched": n, "whatsapp_checked": _whatsapp_answers()}
+    return {"dispatched": n, "whatsapp_checked": whatsapp_answers()}
 
 
-def _whatsapp_answers() -> int:
+def whatsapp_answers() -> int:
     """Has Meta approved, or stopped, a WhatsApp message? A problem here never stops the sending above."""
     try:
         with SessionLocal() as db:

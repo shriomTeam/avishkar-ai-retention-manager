@@ -58,7 +58,7 @@ The GCP project `avishkar-market-intelligence` already runs the prod app. This s
    ```
 8. Google sign-in: create an OAuth client (Web). Add the web URL (`terraform output web_url`) as an authorized JavaScript origin. Put the client id in `terraform.tfvars` as `google_client_id`. Merge the change.
 9. Twilio and SendGrid (when ready): add the GitHub secrets above. Then set `sms_provider = "twilio"` and `email_provider = "sendgrid"` in `terraform.tfvars`. Set the clinic's Twilio number in the app (Connections page). Replies and webhooks are not part of this version.
-   WhatsApp uses the same Twilio secrets: set `whatsapp_provider = "twilio"` only after the clinic's number is a WhatsApp sender in Twilio **and** its incoming-message URL is the `twilio_inbound_webhook` output. Without that URL a patient's STOP on WhatsApp does not reach the app.
+   WhatsApp through Meta needs nothing here: its keys are entered in `/admin/whatsapp`. WhatsApp through Twilio uses the same Twilio secrets: set `whatsapp_provider = "twilio"` only after the clinic's number is a WhatsApp sender in Twilio **and** its incoming-message URL is the `twilio_inbound_webhook` output. Without that URL a patient's STOP on WhatsApp does not reach the app.
 
 ## Daily work
 

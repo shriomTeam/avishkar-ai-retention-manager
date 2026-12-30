@@ -15,10 +15,11 @@ from app.modules.templates.service import (
     send_problem,
     totals,
     whatsapp_counts,
+    whatsapp_event,
     whatsapp_message,
     write_action,
 )
 
 __all__ = ["MessageTemplate", "TemplateError", "TemplateJob", "add_starters", "another_version", "approve", "fill_missing", "preview_voice",
            "reopen_waiting", "send_problem", "totals", "write_action",
-           "add_whatsapp", "refresh_whatsapp", "register_whatsapp", "whatsapp_counts", "whatsapp_message"]
+           "add_whatsapp", "refresh_whatsapp", "register_whatsapp", "whatsapp_counts", "whatsapp_event", "whatsapp_message"]

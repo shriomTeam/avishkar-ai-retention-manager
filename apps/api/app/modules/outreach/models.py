@@ -21,7 +21,7 @@ class Message(Base):
     direction: Mapped[str] = mapped_column(String(4))  # out | in
     body: Mapped[str] = mapped_column(Text)
     subject: Mapped[str | None] = mapped_column(String(200))
-    provider: Mapped[str] = mapped_column(String(16))  # twilio | sendgrid | mock
+    provider: Mapped[str] = mapped_column(String(16))  # twilio | sendgrid | meta | mock | whatsapp_phone (typed on the clinic's phone)
     provider_message_id: Mapped[str | None] = mapped_column(String(128), index=True)
     status: Mapped[str] = mapped_column(String(16), default="queued")  # queued | sent | delivered | failed | received
     error: Mapped[str | None] = mapped_column(String(200))

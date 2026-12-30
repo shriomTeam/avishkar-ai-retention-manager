@@ -20,6 +20,7 @@ from app.modules.actions import Action
 from app.modules.outreach.models import Message
 from app.modules.outreach.service import (
     AUTO_REPLY_BY,
+    PHONE_APP,
     SMS_FOOTERS,
     StaffTextError,
     auto_reply_enabled,
@@ -64,6 +65,8 @@ def _state(last: Message, pending: Action | None, auto_by: bool) -> tuple[str, s
 def _sender(m: Message, action: Action | None) -> str:
     if m.direction == "in":
         return "Patient"
+    if m.provider == PHONE_APP:
+        return "Sent from the clinic's phone"
     if action is None:
         return "Automatic reply"  # for example the HELP answer
     who = action.approved_by or ""

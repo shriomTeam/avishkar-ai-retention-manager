@@ -64,6 +64,8 @@ const EXACT: Record<string, string> = {
   "whatsapp us number": "numéro américain (+1), non livré par WhatsApp", "whatsapp not connected": "WhatsApp non connecté", "whatsapp window closed": "plus de 24 heures depuis le message WhatsApp du patient",
   "WhatsApp is not connected": "WhatsApp n'est pas connecté", "Connected · no message approved by WhatsApp yet": "Connecté · aucun message approuvé par WhatsApp pour le moment",
   "A WhatsApp message goes out exactly as approved. Pick another message, or send a text or an email to write your own": "Un message WhatsApp part exactement tel qu'approuvé. Choisissez un autre message, ou envoyez un SMS ou un e-mail pour écrire le vôtre",
+  "Needs attention · ask your Avishkar administrator": "À vérifier · contactez votre administrateur Avishkar", "Sent from the clinic's phone": "Envoyé depuis le téléphone de la clinique",
+  "Your WhatsApp number is set by Avishkar. Ask your Avishkar administrator to change it.": "Votre numéro WhatsApp est défini par Avishkar. Demandez à votre administrateur Avishkar de le modifier.",
   "This number is not a WhatsApp sender in the Twilio account yet. Register it there first.": "Ce numéro n'est pas encore un expéditeur WhatsApp du compte Twilio. Enregistrez-le d'abord.",
   "Phone number must be in international format, for example +16025550100": "Le numéro doit être au format international, par exemple +33612345678",
   "This number is already used by another clinic": "Ce numéro est déjà utilisé par une autre clinique",

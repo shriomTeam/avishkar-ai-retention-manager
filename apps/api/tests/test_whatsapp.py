@@ -11,10 +11,10 @@ from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.security import Principal, current_admin, current_principal
 from app.main import create_app
-from app.modules import actions, outreach, templates
+from app.modules import actions, outreach, templates, whatsapp
 from app.modules.outreach import Message
-from app.modules.outreach import service as outreach_service
-from app.modules.templates import MessageTemplate, whatsapp
+from app.modules.templates import MessageTemplate
+from app.modules.whatsapp import twilio as twilio_api
 
 SENDER, PHONE = "+33644600001", "+33612345678"
 NOON = datetime(2026, 12, 21, 19, 0, tzinfo=timezone.utc)  # noon in Phoenix
@@ -50,14 +50,12 @@ def sent(monkeypatch):
     """What reaches the WhatsApp provider."""
     out = []
 
-    class Provider:
-        name = "twilio"
+    def send(self, to, from_number, *, body="", content=None):
+        out.append({"to": to, "from": from_number, "body": body, "content": content})
+        return f"WA-{len(out)}"
 
-        def send(self, to, from_number, *, body="", content=None):
-            out.append({"to": to, "from": from_number, "body": body, "content": content})
-            return f"WA-{len(out)}"
-
-    monkeypatch.setattr(outreach_service, "get_whatsapp_provider", Provider)
+    for gateway in (whatsapp.mock.MockGateway, twilio_api.TwilioGateway):
+        monkeypatch.setattr(gateway, "send", send)
     return out
 
 
@@ -77,7 +75,7 @@ def twilio(monkeypatch):
             return dict(answer)
         return {"whatsapp": dict(answer)}
 
-    monkeypatch.setattr(whatsapp, "_call", call)
+    monkeypatch.setattr(twilio_api, "_call", call)
     return calls, answer
 
 
@@ -284,16 +282,16 @@ def test_the_old_version_stays_in_use_until_meta_approves_the_new_one(db, tenant
 
 
 def test_twilio_trouble_keeps_the_approval_and_can_be_tried_again(client, db, tenant, monkeypatch, twilio):
-    good = whatsapp._call
+    good = twilio_api._call
 
     def broken(*a, **k):
         raise whatsapp.ContentError("Twilio said: no")
 
     t = _template(db, tenant)
-    monkeypatch.setattr(whatsapp, "_call", broken)
+    monkeypatch.setattr(twilio_api, "_call", broken)
     r = client.post(f"/api/admin/clinics/{tenant.id}/templates/{t.id}/approve")
     assert r.status_code == 200 and r.json()["wa_status"] == "error" and t.status == "approved"
-    monkeypatch.setattr(whatsapp, "_call", good)
+    monkeypatch.setattr(twilio_api, "_call", good)
     assert client.post(f"/api/admin/clinics/{tenant.id}/templates/{t.id}/whatsapp").json()["wa_status"] == "pending"
 
 
@@ -354,11 +352,10 @@ def test_a_sender_belongs_to_one_clinic(client, db, tenant):
 def test_twilio_gets_the_right_fields(monkeypatch, twilio):
     from types import SimpleNamespace
 
-    from app.modules.outreach.providers import TwilioWhatsApp
-
     out = []
-    p = TwilioWhatsApp()
-    p._client = SimpleNamespace(messages=SimpleNamespace(create=lambda **k: out.append(k) or SimpleNamespace(sid="SM1")))
+    client = SimpleNamespace(messages=SimpleNamespace(create=lambda **k: out.append(k) or SimpleNamespace(sid="SM1")))
+    monkeypatch.setattr("twilio.rest.Client", lambda *a: client)
+    p = twilio_api.TwilioGateway()
     monkeypatch.setattr(get_settings(), "twilio_messaging_service_sid", "")
     p.send(PHONE, SENDER, content=("HX1", {"1": "Zoé"}))
     p.send(PHONE, SENDER, body="Yes")

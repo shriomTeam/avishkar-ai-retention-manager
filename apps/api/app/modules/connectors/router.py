@@ -64,7 +64,7 @@ def overview(p: Principal = Depends(current_principal), db: Session = Depends(ge
             card["webhook_url"] = None
 
     sms_ok, sms_label = outreach.sms_summary(tenant)
-    wa_ok, wa_label = outreach.whatsapp_summary(tenant, templates.whatsapp_counts(db, tenant)["ready"])
+    wa_ok, wa_label = outreach.whatsapp_summary(db, tenant, templates.whatsapp_counts(db, tenant)["ready"])
     email_ok, email_label = outreach.email_summary(tenant)
     channels = [
         {"key": "sms", "name": "SMS (Twilio)", "logo": "SMS", "healthy": sms_ok, "status_label": sms_label},

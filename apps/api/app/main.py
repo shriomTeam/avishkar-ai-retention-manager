@@ -39,6 +39,7 @@ def create_app() -> FastAPI:
             def _tick():
                 from app.core.db import SessionLocal
                 from app.modules import actions
+                from app.worker import whatsapp_answers
 
                 while True:
                     time.sleep(30)
@@ -48,6 +49,7 @@ def create_app() -> FastAPI:
                             db.commit()
                     except Exception:
                         logging.getLogger(__name__).exception("local outbox tick failed")
+                    whatsapp_answers()
 
             app.add_event_handler("startup", lambda: threading.Thread(target=_tick, daemon=True).start())
         return app
@@ -69,9 +71,10 @@ def create_app() -> FastAPI:
     from app.modules.tenancy.router import router as tenancy_router
     from app.modules.translation.router import router as translation_router
     from app.modules.webhooks.router import router as webhooks_router
+    from app.modules.whatsapp.router import router as whatsapp_admin_router
 
     guard = [Depends(check_origin)]
-    for r in (admin_router, tenancy_router, audit_router, brand_router, campaigns_router, connectors_router, outreach_router, sync_router, actions_router, rules_router, reports_router, translation_router, nurture_router, templates_router):
+    for r in (admin_router, tenancy_router, audit_router, brand_router, campaigns_router, connectors_router, outreach_router, sync_router, actions_router, rules_router, reports_router, translation_router, nurture_router, templates_router, whatsapp_admin_router):
         app.include_router(r, prefix="/api", dependencies=guard)
     app.include_router(unsubscribe_router, prefix="/api")  # public: the patient has no session; the token is the proof
     app.include_router(webhooks_router)  # public, signature checked
