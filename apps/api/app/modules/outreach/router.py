@@ -31,6 +31,8 @@ from app.modules.tenancy import (
     merge_settings,
     normalize_sms_number,
     quiet_hours_off,
+    sending_paused,
+    set_sending_paused,
     set_sms_number,
     tenant_setting,
 )
@@ -84,6 +86,7 @@ def sending_rules(p: Principal = Depends(current_principal), db: Session = Depen
     return {
         "clinic": t.name, "timezone": t.timezone,
         "quiet_hours": {"start": QUIET_START, "end": QUIET_END, "off": quiet_hours_off(t)},
+        "paused": sending_paused(t),
         "weekly_limit": int(tenant_setting(t, "max_messages_per_patient_per_7d")),
         "positive_daily_cap": rules.POSITIVE_DAILY_CAP,
         "cooldown_days": get_settings().action_cooldown_days,
@@ -96,6 +99,25 @@ def sending_rules(p: Principal = Depends(current_principal), db: Session = Depen
         "has_review_link": bool(tenant_setting(t, "review_url")),
         "has_booking_link": bool(tenant_setting(t, "booking_url")),
     }
+
+
+# ---------------- pause all messages ----------------
+# Anyone who may send may stop sending at once. Starting again is a settings decision.
+
+@router.post("/sending/pause")
+def pause_sending(p: Principal = Depends(require(perm.MESSAGES_SEND)), db: Session = Depends(get_db)):
+    set_sending_paused(db, get_tenant(db, p.tenant_id), True)
+    held = actions.hold_approved(db, p.tenant_id)
+    audit.record(db, p.tenant_id, "settings_changed", f"{p.email} paused all messages ({held} waiting messages held)",
+                 actor_type="user", actor_id=p.email)
+    return {"paused": True, "held": held}
+
+
+@router.post("/sending/resume")
+def resume_sending(p: Principal = Depends(require(perm.SETTINGS_MANAGE)), db: Session = Depends(get_db)):
+    set_sending_paused(db, get_tenant(db, p.tenant_id), False)
+    audit.record(db, p.tenant_id, "settings_changed", f"{p.email} turned messages on again", actor_type="user", actor_id=p.email)
+    return {"paused": False}
 
 
 # ---------------- SMS (Twilio) ----------------

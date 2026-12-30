@@ -1,4 +1,5 @@
 "use client";
+import { useMedicineGuard } from "@/components/medicine";
 import Link from "next/link";
 import { useCan } from "@/components/me";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -233,6 +234,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
   const [busy, setBusy] = useState(false);
   const [writing, setWriting] = useState<string | null>(null);  // shown while the card changes
   const toast = useToast();
+  const { guard, dialog } = useMedicineGuard();
   useEffect(() => { setText(own); setEditing(false); setSaid(NOTHING_SAID); }, [own, c.channel]);
 
   const can = useCan();
@@ -259,7 +261,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
     ? (needsReason && c.channel === "call" ? setAsking("call")
       : act(() => post(`/actions/${c.id}/called`, { outcome: c.channel === "in_person" ? "flagged" : "reached" }),
           c.channel === "in_person" ? t("Flagged for the next visit") : t("Marked as called")))
-    : act(() => post(`/actions/${c.id}/approve`, editing ? { body: text, ...saidBody(said) } : {}),
+    : act(() => guard((confirm_medicine) => post(`/actions/${c.id}/approve`, { ...(editing ? { body: text, ...saidBody(said) } : {}), confirm_medicine })),
         t("{what} approved. Sending now.", { what: messages.map((m) => NAMES[m][0].toUpperCase() + NAMES[m].slice(1)).join(t(" and ")) }) +
         (withCall ? ` ${t("Call task added.")}` : ""));
 
@@ -344,6 +346,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
         <div className="note__reach-why">{c.channels.filter((o) => !o.available).map((o) => `${ts(o.label)}: ${ts(o.reason)}`).join(" · ")}</div>
       )}
 
+      {dialog}
       {writing ? (
         <div className="note__preview note__preview--plain note__writing" aria-live="polite">{writing}</div>
       ) : editing ? (

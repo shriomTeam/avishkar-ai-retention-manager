@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from app.core.config import get_settings
 from app.core.events import emit
+from app.core.message_rules import medicine_named
 from app.modules.ai_agent.template_prompt import TEMPLATE_SYSTEM, TemplateDraft, TemplateDrafts, TemplateSpec
 
 log = logging.getLogger(__name__)
@@ -228,6 +229,8 @@ def draft_reply(facts: dict) -> ReplyDraft:
         d.needs_human, d.reason = True, "The message touches a sensitive topic"
     if "$" in d.sms:  # the agent must never state a price
         d.needs_human, d.reason = True, "The draft mentions money"
+    if medicine_named(d.sms, ignore=facts.get("clinic_name", "")):
+        d.needs_human, d.reason = True, "The draft names a prescription medicine"
     return d
 
 
