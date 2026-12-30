@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useCan } from "@/components/me";
 import { ApiError, post, useApi } from "@/lib/api";
+import { PermissionLink } from "@/components/permission";
 import { Crumb, Empty, ErrorState, Loading } from "@/components/ui";
 import { useToast } from "@/components/toast";
 import { locale, tr, useT } from "@/lib/i18n";
@@ -106,6 +107,7 @@ function ThreadView({ id, onChanged, onBack }: { id: string; onChanged: () => vo
             <ChannelIcon channel={viaEmail ? "email" : "sms"} />{" "}
             {viaEmail ? (patient.email ?? t("No email")) : (patient.phone ?? t("No phone"))}
             {!viaEmail && patient.sms_opted_out ? ` · ${t("Opted out of texts")}` : ""}
+            {" · "}<PermissionLink patientId={id} />
           </div>
         </div>
         {data.auto_reply && <span className="conv__auto conv__auto--on">{t("Auto-reply on")}</span>}

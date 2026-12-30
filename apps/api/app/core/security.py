@@ -73,6 +73,7 @@ def current_principal(request: Request, db: Session = Depends(get_db)) -> Princi
     ), {"i": user_id}).first()
     if row is None:
         raise HTTPException(401, "Session is not valid")
+    db.info["actor"] = row.email  # who to name in permission history
     return Principal(user_id, row.tenant_id, row.role, row.email, effective(row.role, row.permissions), session.id)
 
 

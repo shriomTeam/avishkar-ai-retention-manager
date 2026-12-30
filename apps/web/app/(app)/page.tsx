@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useCan } from "@/components/me";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { post, useApi, money } from "@/lib/api";
+import { PermissionLink } from "@/components/permission";
 import { useToast } from "@/components/toast";
 import { Chips, Crumb, Empty, ErrorState, Loading, Modal } from "@/components/ui";
 import { EditWhy, NOTHING_SAID, saidBody } from "@/components/edit-why";
@@ -296,6 +297,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
         )}
         <div className="note__identity">
           <div className="note__name"><Link href={`/patients/${c.patient.id}`} className="name-link">{c.patient.name}</Link></div>
+          <PermissionLink patientId={c.patient.id} />
           <div className="note__context">{show(c.context)}</div>
         </div>
         <span className={`note__badge badge--${c.badge.type}`}>{ts(c.badge.label)}</span>
