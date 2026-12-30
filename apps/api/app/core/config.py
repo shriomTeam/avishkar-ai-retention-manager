@@ -10,6 +10,10 @@ class Settings(BaseSettings):
     # Run mode: the same image starts as api, worker or job.
     app_mode: Literal["api", "worker", "job"] = "api"
     env: str = "local"
+    # Which region's data this server holds. One server never holds both: each region is its own full deployment.
+    region: Literal["us", "eu"] = "us"
+    # Address of the other region's web app, shown as a link on the sign-in page. Empty hides the link.
+    other_region_url: str = ""
 
     database_url: str = "postgresql+psycopg://retention:retention@localhost:5432/retention"
 
@@ -43,6 +47,8 @@ class Settings(BaseSettings):
     # Queues
     queue_backend: Literal["local", "cloudtasks"] = "local"
     cloud_tasks_location: str = "us-east1"
+    # Region of the Cloud Run jobs. Empty means the same as Cloud Tasks (they differ in the EU: no Tasks in Paris).
+    run_region: str = ""
     queue_ai: str = "retention-dev-ai"
     queue_outreach: str = "retention-dev-outreach"
     job_sync_name: str = "retention-dev-sync"

@@ -12,12 +12,53 @@ infra/
     cloud_run_job          generic Cloud Run job (sync, rules, migrate)
     cloud_tasks            AI queue and outreach queue
     scheduler              nightly sync, daily rules, 5-minute outbox check
-    stack                  puts all of the above together for one environment
+    regional_lb            load balancer for a custom domain where Cloud Run has no domain mapping
+    stack                  puts all of the above together for one cell
   envs/
-    dev/                   backend, variables and values for dev
+    _cell/                 main.tf, variables.tf, outputs.tf: every cell links to these
+    dev/us, dev/eu         a cell: its own versions.tf (state) and terraform.tfvars
+    prod/us, prod/eu
 ```
 
-**A new environment** is a copy of `envs/dev` with a new `env`, a new backend `prefix` and new values. Nothing else changes.
+## Cells
+
+A **cell** is a full copy of the app for one environment in one region, with its own database, queues, secrets and state. All cells are in one Google Cloud project and use the same Twilio, SendGrid, Meta and Slack accounts.
+
+| Cell | Name prefix | Region | State | GitHub Environment |
+|---|---|---|---|---|
+| dev/us | `retention-dev-` | us-east1 | US bucket, `retention-manager/dev` | `dev` |
+| dev/eu | `retention-dev-eu-` | europe-west9 (tasks: europe-west1) | EU bucket, `retention-manager/dev-eu` | `dev-eu` |
+| prod/us | `retention-prod-` | us-east1 | US bucket, `retention-manager/prod` | `prod` |
+| prod/eu | `retention-prod-eu-` | europe-west9 (tasks: europe-west1) | EU bucket, `retention-manager/prod-eu` | `prod-eu` |
+
+What the EU cells do **not** keep in the EU:
+
+- Text and email content goes through Twilio and SendGrid servers in the United States (shared accounts).
+- Staff sign-in data (Google Identity Platform) and Google's admin audit logs are project-wide.
+- A lawyer must accept these points before real French patient data is used.
+
+### Add a cell (dev/eu, then prod)
+
+1. EU only, once: `infra/bootstrap/github-cicd.sh OWNER/NAME europe-west9`. It makes the EU state bucket and grants the load balancer roles.
+2. In GitHub, make the Environment (`dev-eu`, `prod` or `prod-eu`) with the variables `PROJECT_ID`, `REGION` and the same secrets as `dev`. Add required reviewers to the prod ones.
+3. Apply a dev cell: run "Terraform apply" with `cells` = `[{"env":"dev-eu","dir":"dev/eu"}]`. A prod cell: run "Terraform prod" (from `main`), choose the cell and `plan`, read the run summary, then run it again with `apply`. It stops if the plan deletes or replaces anything.
+4. Deploy: run "Deploy" with `cells` = `[{"env":"dev-eu","prefix":"retention-dev-eu"}]`.
+5. Add the cell's `web_url` and `monitor_url` to the OAuth client's authorized JavaScript origins.
+6. Create the first clinic on `/admin`.
+
+To run a dev cell on every merge, add it to the repository variables `CELLS` (Terraform) and `DEPLOY_CELLS` (deploy), for example `[{"env":"dev","dir":"dev/us"},{"env":"dev-eu","dir":"dev/eu"}]`. Keep prod out of both.
+
+### Move the domain to prod (after everything is deployed)
+
+Dev uses its `run.app` addresses. `retention.avishkar.app` is mapped to `retention-dev-web` today.
+
+1. Set `web_domain = "retention.avishkar.app"` in `envs/prod/us/terraform.tfvars` and apply.
+2. Move the Cloud Run domain mapping from `retention-dev-web` to `retention-prod-web` (delete, then create). The site is down until the new certificate is ready.
+3. Delete the `extra_allowed_origins` line in `envs/dev/us/terraform.tfvars` and apply.
+4. EU: set `web_domain = "eu.retention.avishkar.app"` in `envs/prod/eu/terraform.tfvars`, apply, then add the two DNS records from `terraform output domain_dns_records`.
+5. Set `other_region_url` in both prod tfvars, so each sign-in page links to the other.
+
+A prod database starts empty. Moving clinic data from dev to prod needs its own plan: no tool exists.
 
 ## State
 
@@ -25,7 +66,7 @@ State is in the existing bucket `avishkar-market-intelligence-tfstate`, folder `
 
 ## This project is shared with prod
 
-The GCP project `avishkar-market-intelligence` already runs the prod app. This stack uses only new names that start with `retention-dev-`. It does not import, change or read prod resources. Two things to know:
+The GCP project `avishkar-market-intelligence` already runs the prod app. This stack uses only new names that start with `retention-dev-` or `retention-prod-` (not `prod-avishkar-`, the other application). It does not import, change or read prod resources. Two things to know:
 
 - The CI/CD account (`retention-dev-cicd`) has the same project-wide admin roles as the prod `github-cicd` account. It could change prod resources if someone edits the code to do that. A separate GCP project for dev removes this risk. To move, change `project_id`, `project_number` and the state settings.
 - Like the parent repo, one service account does plan, apply and deploy. It is not managed by Terraform. A script makes it with `gcloud`. The prod provider and the prod `github-cicd` account are not changed.
@@ -93,7 +134,7 @@ Do these steps in order. `mfa_required = true` before step 3 locks everyone out.
 2. Add the GitHub secret `IDENTITY_API_KEY`: an API key that can call the Identity Toolkit API, with no website
    (referrer) limit, because our server calls it.
 3. Test on a laptop (below).
-4. Set `mfa_required = true` in `envs/dev/terraform.tfvars` and merge. The next sign-in of each person shows a QR code.
+4. Set `mfa_required = true` in `envs/dev/us/terraform.tfvars` and merge. The next sign-in of each person shows a QR code.
 
 Laptop test (Google sign-in, mock texts and emails):
 

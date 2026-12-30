@@ -52,7 +52,7 @@ Do steps 1 to 3 **before** you merge. The merge starts Terraform, and Terraform 
 
 1. Run `infra/bootstrap/github-cicd.sh OWNER/NAME` again (the CI account needs three new roles).
 2. Add the GitHub secret `SLACK_WEBHOOK_URL` in the `dev` environment.
-3. Check `alert_emails` in `infra/envs/dev/terraform.tfvars`. These addresses always get alerts, and only they get the
+3. Check `alert_emails` in `infra/envs/dev/us/terraform.tfvars`. These addresses always get alerts, and only they get the
    "monitor is down" email from Google. Everyone else is added later on the Alerts page.
 4. Merge. Wait for "Terraform apply (dev)", then run the "Deploy dev" workflow to put the real image on the service.
 5. In the Google OAuth client, add the monitor URL (`terraform output monitor_url`) to "Authorized JavaScript origins".

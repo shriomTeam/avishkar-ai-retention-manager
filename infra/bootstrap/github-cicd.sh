@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # One-time setup so GitHub Actions can sign in to Google Cloud without keys. Run it once with your own gcloud login.
-# Usage: infra/bootstrap/github-cicd.sh OWNER/NAME
+# Usage: infra/bootstrap/github-cicd.sh OWNER/NAME [REGION]
+# Run it again with europe-west9 before the first EU cell: it also makes the EU bucket for Terraform state.
 # It adds a NEW provider to the existing pool and makes a NEW service account. It changes nothing that exists.
 set -euo pipefail
 
 REPO="${1:?Usage: $0 OWNER/NAME}"
 PROJECT="avishkar-market-intelligence"
+REGION="${2:-us-east1}"
 POOL="github-pool"
 PROVIDER="retention-provider"
 SA_ID="retention-dev-cicd"
@@ -33,13 +35,23 @@ gcloud iam service-accounts add-iam-policy-binding "$SA" --project="$PROJECT" \
 for role in artifactregistry.admin cloudscheduler.admin cloudsql.admin cloudtasks.admin compute.networkAdmin \
             iam.serviceAccountAdmin iam.serviceAccountUser resourcemanager.projectIamAdmin run.admin \
             secretmanager.admin servicenetworking.networksAdmin serviceusage.serviceUsageAdmin storage.admin \
-            pubsub.admin logging.configWriter monitoring.editor; do
+            pubsub.admin logging.configWriter monitoring.editor \
+            compute.loadBalancerAdmin certificatemanager.owner; do
   gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:${SA}" --role="roles/${role}" --condition=None >/dev/null
 done
+
+# 5. EU cells keep their Terraform state, which holds secrets, in the EU.
+if [[ "$REGION" == europe-* ]]; then
+  BUCKET="gs://${PROJECT}-tfstate-eu"
+  gcloud storage buckets describe "$BUCKET" >/dev/null 2>&1 \
+    || gcloud storage buckets create "$BUCKET" --project="$PROJECT" --location="$REGION" \
+         --uniform-bucket-level-access --public-access-prevention
+  gcloud storage buckets update "$BUCKET" --versioning >/dev/null
+fi
 
 echo
 echo "Add these GitHub Actions VARIABLES:"
 echo "  WIF_PROVIDER = projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${POOL}/providers/${PROVIDER}"
 echo "  CICD_SA      = ${SA}"
 echo "  PROJECT_ID   = ${PROJECT}"
-echo "  REGION       = us-east1"
+echo "  REGION       = ${REGION}"

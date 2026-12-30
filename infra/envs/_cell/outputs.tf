@@ -25,3 +25,7 @@ output "sendgrid_event_webhook" {
 output "monitor_url" {
   value = module.stack.monitor_url
 }
+
+output "domain_dns_records" {
+  value = module.stack.domain_dns_records
+}

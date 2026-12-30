@@ -1,0 +1,85 @@
+name: Terraform prod
+
+# The only way to plan or apply a prod cell. Manual: run "plan" first, read it in the run summary, then run "apply".
+# Never add a prod cell to the CELLS variable: that would apply prod on every merge.
+on:
+  workflow_dispatch:
+    inputs:
+      cell:
+        description: Prod cell
+        required: true
+        type: choice
+        options: [prod/us, prod/eu]
+      action:
+        description: '"plan" only shows the changes. "apply" makes them.'
+        required: true
+        default: plan
+        type: choice
+        options: [plan, apply]
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: terraform-${{ inputs.cell }}
+  cancel-in-progress: false
+
+jobs:
+  terraform:
+    name: ${{ inputs.action }} ${{ inputs.cell }}
+    if: ${{ github.ref == 'refs/heads/main' && vars.WIF_PROVIDER != '' && vars.CICD_SA != '' }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.cell == 'prod/eu' && 'prod-eu' || 'prod' }}
+    timeout-minutes: 45 # a first apply creates a database
+    env:
+      TF_VAR_twilio_account_sid: ${{ secrets.TWILIO_ACCOUNT_SID }}
+      TF_VAR_twilio_auth_token: ${{ secrets.TWILIO_AUTH_TOKEN }}
+      TF_VAR_sendgrid_api_key: ${{ secrets.SENDGRID_API_KEY }}
+      TF_VAR_sendgrid_webhook_public_key: ${{ secrets.SENDGRID_WEBHOOK_PUBLIC_KEY }}
+      TF_VAR_meta_app_id: ${{ vars.META_APP_ID }}
+      TF_VAR_meta_es_config_id: ${{ vars.META_ES_CONFIG_ID }}
+      TF_VAR_meta_app_secret: ${{ secrets.META_APP_SECRET }}
+      TF_VAR_meta_webhook_verify_token: ${{ secrets.META_WEBHOOK_VERIFY_TOKEN }}
+      TF_VAR_identity_api_key: ${{ secrets.IDENTITY_API_KEY }}
+      TF_VAR_slack_webhook_url: ${{ secrets.SLACK_WEBHOOK_URL }}
+    defaults:
+      run:
+        working-directory: infra/envs/${{ inputs.cell }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.14.6
+          terraform_wrapper: false
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.CICD_SA }}
+      - name: Terraform init (connects to the GCS state backend)
+        run: terraform init -input=false
+      - name: Terraform validate
+        run: terraform validate
+      - name: Plan
+        run: |
+          set -o pipefail
+          terraform plan -input=false -no-color -lock-timeout=300s -out=tfplan | tee plan.txt
+      - name: Show the plan in the run summary
+        run: |
+          {
+            echo '```'
+            grep -vE 'Refreshing state|Reading\.\.\.|Read complete' plan.txt | head -c 900000
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Stop if the plan deletes or replaces anything
+        run: |
+          terraform show -json tfplan > tfplan.json
+          gone=$(jq -r '.resource_changes[]? | select(.change.actions | index("delete")) | .address' tfplan.json)
+          if [ -n "$gone" ]; then
+            echo "::error::The plan deletes or replaces resources. Check it, and apply by hand if it is intended."
+            echo "$gone"
+            exit 1
+          fi
+      - name: Apply the plan above
+        if: ${{ inputs.action == 'apply' }}
+        run: terraform apply -input=false -lock-timeout=300s tfplan

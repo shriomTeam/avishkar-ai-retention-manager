@@ -63,7 +63,18 @@ resource "google_secret_manager_secret" "session" {
   secret_id = "${var.prefix}-monitor-session-secret"
   labels    = var.labels
   replication {
-    auto {}
+    dynamic "auto" {
+      for_each = var.secret_location == "" ? [1] : []
+      content {}
+    }
+    dynamic "user_managed" {
+      for_each = var.secret_location == "" ? [] : [var.secret_location]
+      content {
+        replicas {
+          location = user_managed.value
+        }
+      }
+    }
   }
 }
 
@@ -77,7 +88,18 @@ resource "google_secret_manager_secret" "slack" {
   secret_id = "${var.prefix}-slack-webhook-url"
   labels    = var.labels
   replication {
-    auto {}
+    dynamic "auto" {
+      for_each = var.secret_location == "" ? [1] : []
+      content {}
+    }
+    dynamic "user_managed" {
+      for_each = var.secret_location == "" ? [] : [var.secret_location]
+      content {
+        replicas {
+          location = user_managed.value
+        }
+      }
+    }
   }
 }
 
@@ -170,9 +192,16 @@ resource "google_cloud_run_v2_service_iam_member" "monitor_checks_worker" {
 # ---------------- Logs -> Pub/Sub -> monitor ----------------
 
 resource "google_pubsub_topic" "events" {
-  project    = var.project_id
-  name       = "${var.prefix}-monitor-events"
-  labels     = var.labels
+  project = var.project_id
+  name    = "${var.prefix}-monitor-events"
+  labels  = var.labels
+  # Stored messages stay in the region when the cell has one for its secrets.
+  dynamic "message_storage_policy" {
+    for_each = var.secret_location == "" ? [] : [var.secret_location]
+    content {
+      allowed_persistence_regions = [message_storage_policy.value]
+    }
+  }
   depends_on = [google_project_service.apis]
 }
 

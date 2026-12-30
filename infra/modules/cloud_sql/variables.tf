@@ -56,3 +56,9 @@ variable "private_connection_id" {
   description = "Id of the private services connection. Used only to wait for it."
   type        = string
 }
+
+variable "backup_location" {
+  description = "Where backups are kept. Empty means the Google default."
+  type        = string
+  default     = ""
+}

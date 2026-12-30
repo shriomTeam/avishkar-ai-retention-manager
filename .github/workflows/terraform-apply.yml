@@ -1,11 +1,18 @@
-name: Terraform apply (dev)
+name: Terraform apply
 
-# Runs after a merge to main that changes infra. Secrets come from the GitHub Environment "dev".
+# Runs after a merge to main that changes infra, once for each cell in the repository variable CELLS (JSON, default
+# the dev US cell). Each cell takes its secrets and variables from the GitHub Environment of the same name.
+# Prod cells use the "Terraform prod" workflow, not this one.
 on:
   push:
     branches: [main]
     paths: ["infra/**"]
   workflow_dispatch:
+    inputs:
+      cells:
+        description: 'Cells, for example [{"env":"dev-eu","dir":"dev/eu"}]. Empty means the CELLS variable.'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -19,7 +26,12 @@ jobs:
   apply:
     if: ${{ vars.WIF_PROVIDER != '' && vars.CICD_SA != '' }}
     runs-on: ubuntu-latest
-    environment: dev
+    strategy:
+      fail-fast: true
+      max-parallel: 1 # one cell at a time, in the order listed: a problem stops the ones after it
+      matrix:
+        cell: ${{ fromJSON(inputs.cells || vars.CELLS || '[{"env":"dev","dir":"dev/us"}]') }}
+    environment: ${{ matrix.cell.env }}
     timeout-minutes: 30
     env:
       TF_VAR_twilio_account_sid: ${{ secrets.TWILIO_ACCOUNT_SID }}
@@ -34,7 +46,7 @@ jobs:
       TF_VAR_slack_webhook_url: ${{ secrets.SLACK_WEBHOOK_URL }}
     defaults:
       run:
-        working-directory: infra/envs/dev
+        working-directory: infra/envs/${{ matrix.cell.dir }}
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3

@@ -361,3 +361,13 @@ def test_twilio_gets_the_right_fields(monkeypatch, twilio):
     p.send(PHONE, SENDER, body="Yes")
     assert out == [{"to": f"whatsapp:{PHONE}", "from_": f"whatsapp:{SENDER}", "content_sid": "HX1", "content_variables": '{"1": "Zoé"}'},
                    {"to": f"whatsapp:{PHONE}", "from_": f"whatsapp:{SENDER}", "body": "Yes"}]
+
+
+def test_eu_rules_on_whatsapp(db, connected, make_patient, sent, monkeypatch):
+    monkeypatch.setattr(get_settings(), "region", "eu")
+    connected.sms_from_number = "Clinique"  # texts carry a web link, the approved WhatsApp wording must not change
+    a = _drafted(db, make_patient(phone=PHONE))
+    _approved(db, connected, a)
+    assert outreach.send_action(db, a.id, NOON + timedelta(days=6)) == "rescheduled" and not sent  # a Sunday
+    assert outreach.send_action(db, a.id, NOON + timedelta(days=7)) == "sent"
+    assert db.scalar(select(Message).where(Message.action_id == a.id)).body == a.draft_body + " Reply STOP to opt out."

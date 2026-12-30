@@ -2,6 +2,7 @@
 project_id     = "avishkar-market-intelligence"
 project_number = "287171356403"
 region         = "us-east1"
+env            = "dev"
 
 # Public value (not a secret). It is shown in the browser at sign-in.
 google_client_id = "287171356403-u3jh8c76tmocjqc9eldi9viq15aepn23.apps.googleusercontent.com"
@@ -18,7 +19,8 @@ sendgrid_from_email = "noreply@avishkar.app"
 # monitor's Alerts page.
 alert_emails = ["vishnu.arredhula@avishkar.app"]
 
-# Custom domain for the web app. The API accepts browser calls from these origins as well as the Cloud Run address.
+# retention.avishkar.app is mapped to this cell's web service today. Dev uses its run.app address: when the domain
+# moves to prod, delete this line. Until then it lets sign-in on the domain keep working.
 extra_allowed_origins = ["https://retention.avishkar.app"]
 
 # Two-step sign-in. Needs the Google provider in Identity Platform and the IDENTITY_API_KEY secret (infra/README.md).

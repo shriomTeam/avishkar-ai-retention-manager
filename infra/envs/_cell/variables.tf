@@ -130,3 +130,70 @@ variable "identity_api_key" {
   default     = ""
   sensitive   = true
 }
+
+# ---------------- Which cell this is ----------------
+
+variable "env" {
+  description = "dev or prod."
+  type        = string
+}
+
+variable "data_region" {
+  type    = string
+  default = "us"
+}
+
+variable "name_suffix" {
+  type    = string
+  default = ""
+}
+
+variable "tasks_region" {
+  type    = string
+  default = ""
+}
+
+variable "gemini_location" {
+  type    = string
+  default = "us"
+}
+
+variable "web_domain" {
+  type    = string
+  default = ""
+}
+
+variable "other_region_url" {
+  type    = string
+  default = ""
+}
+
+variable "secret_location" {
+  type    = string
+  default = ""
+}
+
+variable "sql_backup_location" {
+  type    = string
+  default = ""
+}
+
+variable "regional_logs" {
+  type    = bool
+  default = false
+}
+
+variable "load_balancer" {
+  type    = bool
+  default = false
+}
+
+variable "sql_tier" {
+  type    = string
+  default = "db-f1-micro"
+}
+
+variable "max_instances" {
+  type    = number
+  default = 2
+}

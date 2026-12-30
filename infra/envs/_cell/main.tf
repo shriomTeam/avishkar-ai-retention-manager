@@ -1,11 +1,23 @@
-# Dev environment. A new environment is a copy of this folder with its own backend prefix and tfvars.
+# One cell: a full copy of the app for one environment in one region. Every cell folder (dev/us, dev/eu, prod/us,
+# prod/eu) links to this file, so they cannot drift apart. A cell differs only in its versions.tf (state) and tfvars.
 module "stack" {
-  source = "../../modules/stack"
+  source = "../../../modules/stack"
 
-  env            = "dev"
+  env            = var.env
   project_id     = var.project_id
   project_number = var.project_number
   region         = var.region
+
+  data_region         = var.data_region
+  name_suffix         = var.name_suffix
+  tasks_region        = var.tasks_region
+  gemini_location     = var.gemini_location
+  web_domain          = var.web_domain
+  other_region_url    = var.other_region_url
+  secret_location     = var.secret_location
+  sql_backup_location = var.sql_backup_location
+  regional_logs       = var.regional_logs
+  load_balancer       = var.load_balancer
 
   google_client_id      = var.google_client_id
   platform_admin_emails = var.platform_admin_emails
@@ -32,12 +44,12 @@ module "stack" {
   meta_app_secret           = var.meta_app_secret
   meta_webhook_verify_token = var.meta_webhook_verify_token
 
-  # Smallest sizes, but with backups and deletion protection: this environment can hold real patient data (HIPAA
-  # requires a backup and recovery plan). To delete the database on purpose, set sql_deletion_protection = false first.
-  sql_tier                = "db-f1-micro"
+  # Backups and deletion protection everywhere: every cell may hold real patient data (HIPAA requires a backup and
+  # recovery plan). To delete a database on purpose, set sql_deletion_protection = false first.
+  sql_tier                = var.sql_tier
   sql_backups_enabled     = true
   sql_deletion_protection = true
-  api_max_instances       = 2
-  worker_max_instances    = 2
-  web_max_instances       = 2
+  api_max_instances       = var.max_instances
+  worker_max_instances    = var.max_instances
+  web_max_instances       = var.max_instances
 }

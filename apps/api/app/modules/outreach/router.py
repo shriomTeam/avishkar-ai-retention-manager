@@ -29,6 +29,7 @@ from app.modules.tenancy import (
     get_tenant,
     get_tenant_by_sms_number,
     get_tenant_by_whatsapp_number,
+    is_sender_name,
     merge_settings,
     normalize_sms_number,
     quiet_hours_off,
@@ -145,7 +146,7 @@ def sms_status(p: Principal = Depends(current_principal), db: Session = Depends(
         "number": tenant.sms_from_number,
         "account": numbers.account_info() if live else None,
         # False means the saved number is not in the Twilio account, so every message would fail.
-        "number_in_account": numbers.owns_number(tenant.sms_from_number) if live and tenant.sms_from_number else None,
+        "number_in_account": numbers.owns_number(tenant.sms_from_number) if live and tenant.sms_from_number and not is_sender_name(tenant.sms_from_number) else None,
         "number_releasable": numbers.can_release(tenant.sms_from_number) if live and tenant.sms_from_number else None,
         "messaging_service": bool(get_settings().twilio_messaging_service_sid),
         "auto_reply": auto_reply_enabled(tenant),

@@ -1,12 +1,19 @@
-name: Deploy dev
+name: Deploy
 
 # On every merge to main: build the images, push them to Artifact Registry, run database
 # migrations, then roll out the worker, API, jobs, web and monitor. Skips itself until GitHub variables are set.
+# It does this once for each cell in the repository variable DEPLOY_CELLS (JSON, default the dev US cell). Each cell
+# takes PROJECT_ID and REGION from the GitHub Environment of the same name. Deploy prod by hand ("Run workflow").
 on:
   push:
     branches: [main]
     paths: ["apps/**", ".github/workflows/deploy-dev.yml"]
   workflow_dispatch:
+    inputs:
+      cells:
+        description: 'Cells, for example [{"env":"prod","prefix":"retention-prod"}]. Empty means DEPLOY_CELLS.'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -15,9 +22,6 @@ permissions:
 concurrency:
   group: deploy-dev
   cancel-in-progress: false
-
-env:
-  PREFIX: retention-dev
 
 jobs:
   test:
@@ -32,11 +36,17 @@ jobs:
     needs: test
     if: ${{ vars.WIF_PROVIDER != '' && vars.CICD_SA != '' }}
     runs-on: ubuntu-latest
-    environment: dev
+    strategy:
+      fail-fast: true
+      max-parallel: 1 # one cell at a time, in the order listed: a problem stops the ones after it
+      matrix:
+        cell: ${{ fromJSON(inputs.cells || vars.DEPLOY_CELLS || '[{"env":"dev","prefix":"retention-dev"}]') }}
+    environment: ${{ matrix.cell.env }}
     timeout-minutes: 40
     env:
       PROJECT: ${{ vars.PROJECT_ID }}
       REGION: ${{ vars.REGION }}
+      PREFIX: ${{ matrix.cell.prefix }}
     steps:
       - uses: actions/checkout@v4
 
@@ -111,11 +121,17 @@ jobs:
   monitor:
     needs: deploy
     runs-on: ubuntu-latest
-    environment: dev
+    strategy:
+      fail-fast: true
+      max-parallel: 1 # one cell at a time, in the order listed: a problem stops the ones after it
+      matrix:
+        cell: ${{ fromJSON(inputs.cells || vars.DEPLOY_CELLS || '[{"env":"dev","prefix":"retention-dev"}]') }}
+    environment: ${{ matrix.cell.env }}
     timeout-minutes: 20
     env:
       PROJECT: ${{ vars.PROJECT_ID }}
       REGION: ${{ vars.REGION }}
+      PREFIX: ${{ matrix.cell.prefix }}
     steps:
       - uses: actions/checkout@v4
       - run: docker compose run --rm --build monitor-test
@@ -144,7 +160,7 @@ jobs:
         run: |
           FOUND=$(gcloud run services list --region "$REGION" --project "$PROJECT" --filter="metadata.name=${PREFIX}-monitor" --format='value(metadata.name)')
           if [ -z "$FOUND" ]; then
-            echo "::warning::${PREFIX}-monitor does not exist yet. Run 'Terraform apply (dev)', then 'Deploy dev' again."
+            echo "::warning::${PREFIX}-monitor does not exist yet. Run 'Terraform apply' for this cell, then 'Deploy' again."
             exit 0
           fi
           gcloud run services update "${PREFIX}-monitor" --region "$REGION" --project "$PROJECT" --image "$MONITOR_IMAGE" --quiet

@@ -182,7 +182,7 @@ docker compose run --rm --build test
 
 You (the Avishkar team) create clinics here. Clinic staff cannot open it.
 
-1. Put your Google email in `PLATFORM_ADMIN_EMAILS` (`.env` locally, `platform_admin_emails` in `infra/envs/dev/terraform.tfvars` in the cloud). Local dev login uses `admin@radiance.test` when `AUTH_MODE=dev`.
+1. Put your Google email in `PLATFORM_ADMIN_EMAILS` (`.env` locally, `platform_admin_emails` in `infra/envs/dev/us/terraform.tfvars` in the cloud). Local dev login uses `admin@radiance.test` when `AUTH_MODE=dev`.
 2. Open `/admin` and sign in. It has its own cookie and its own sign-in, separate from the clinic app.
 3. Click **Create clinic**. Enter the clinic name, time zone, optional SMS number and the owner's Google email.
 4. The owner opens `/login`, signs in with that Google email and starts setup: Connections (Zenoti), Settings, Team.

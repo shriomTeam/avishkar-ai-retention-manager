@@ -179,7 +179,7 @@ def test_resolve_with_no_unanswered_text_only_closes_the_card(db, tenant, make_p
 
 def test_staff_text_goes_out_and_replaces_the_ai_draft(db, tenant, make_patient, monkeypatch, sms, client):
     _agent(monkeypatch)
-    monkeypatch.setattr(out_service, "_quiet_until", lambda t, n: None)
+    monkeypatch.setattr(out_service, "_quiet_until", lambda *_: None)
     p = make_patient(first_name="Ana", last_name="Diaz")
     _patient_writes(db, tenant, p)
     r = client.post(f"/api/conversations/{p.id}/send", json={"text": "Hi Ana, Friday at 3 works."})
@@ -194,7 +194,7 @@ def test_staff_text_goes_out_and_replaces_the_ai_draft(db, tenant, make_patient,
 def test_staff_text_closes_a_needs_a_person_card(db, tenant, make_patient, monkeypatch, sms, client):
     monkeypatch.setattr(ai_agent, "classify_reply", lambda t: ReplyAnalysis(sentiment="negative", intent="complaint", summary="unhappy"))
     monkeypatch.setattr(ai_agent, "draft_reply", lambda facts: ReplyDraft(sms="", needs_human=True, reason="t"))
-    monkeypatch.setattr(out_service, "_quiet_until", lambda t, n: None)
+    monkeypatch.setattr(out_service, "_quiet_until", lambda *_: None)
     tenant.settings = {"sms_auto_reply": True}
     p = make_patient()
     _patient_writes(db, tenant, p, "That was bad")
@@ -205,9 +205,9 @@ def test_staff_text_closes_a_needs_a_person_card(db, tenant, make_patient, monke
 
 def test_staff_text_respects_consent_quiet_hours_and_length(db, tenant, make_patient, monkeypatch, sms, client):
     p = make_patient()
-    monkeypatch.setattr(out_service, "_quiet_until", lambda t, n: datetime(2026, 12, 1, 16, tzinfo=timezone.utc))
+    monkeypatch.setattr(out_service, "_quiet_until", lambda *_: datetime(2026, 12, 1, 16, tzinfo=timezone.utc))
     assert client.post(f"/api/conversations/{p.id}/send", json={"text": "Hello"}).status_code == 409  # quiet hours
-    monkeypatch.setattr(out_service, "_quiet_until", lambda t, n: None)
+    monkeypatch.setattr(out_service, "_quiet_until", lambda *_: None)
     assert client.post(f"/api/conversations/{p.id}/send", json={"text": "   "}).status_code == 409
     assert client.post(f"/api/conversations/{p.id}/send", json={"text": "x" * 1001}).status_code == 409
     p.sms_opt_in = False

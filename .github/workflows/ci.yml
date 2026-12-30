@@ -59,12 +59,14 @@ jobs:
       - name: Format
         run: terraform fmt -check -recursive -diff
         working-directory: infra
-      - name: Terraform init (no backend, no credentials)
-        working-directory: infra/envs/dev
-        run: terraform init -backend=false -input=false
-      - name: Terraform validate
-        working-directory: infra/envs/dev
-        run: terraform validate
+      - name: Terraform init and validate, every cell (no backend, no credentials)
+        working-directory: infra/envs
+        run: |
+          for cell in */*/; do
+            echo "== ${cell}"
+            terraform -chdir="$cell" init -backend=false -input=false
+            terraform -chdir="$cell" validate
+          done
 
   images:
     name: Production images build

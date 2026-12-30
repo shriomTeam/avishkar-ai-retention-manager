@@ -5,6 +5,7 @@ import { useToast } from "@/components/toast";
 import { useCan, useMe } from "@/components/me";
 import { ErrorState, Loading, SectionHead } from "@/components/ui";
 import { T, useT } from "@/lib/i18n";
+import { useRegion } from "@/lib/region";
 import { timeZones } from "@/lib/timezones";
 
 type S = {
@@ -23,6 +24,7 @@ const RULES: { key: keyof S; label: string; help: string }[] = [
 
 export default function SettingsPage() {
   const { t, tx } = useT();
+  const eu = useRegion() === "eu";
   const { data, error, loading, reload } = useApi<S>("/settings");
   const me = useMe();
   const isOwner = useCan()("settings.manage");
@@ -131,10 +133,12 @@ export default function SettingsPage() {
 
           <div className="card">
             <div className="card__title">{t("Messaging and compliance")}</div>
-            {input(t("SMS sender number"), "sms_from_number", { placeholder: "+16025550100" }, t("The Twilio number for this clinic, with country code. Replies to this number come back to this clinic."))}
+            {eu
+              ? input(t("SMS sender"), "sms_from_number", { placeholder: "Clinique" }, t("The sender name patients see: 3 to 11 letters or digits. Each text then ends with a link to unsubscribe. Patients cannot reply."))
+              : input(t("SMS sender number"), "sms_from_number", { placeholder: "+16025550100" }, t("The Twilio number for this clinic, with country code. Replies to this number come back to this clinic."))}
             {input(t("Booking link"), "booking_url", { placeholder: "https://…", type: "url" }, t("Optional. Some messages include it. Must start with https://"))}
             {input(t("Review link"), "review_url", { placeholder: "https://g.page/r/…", type: "url" }, t("Optional. Your Google review link. When it is set, loyal patients get a review request a few days after a visit. Must start with https://"))}
-            {input(t("HIPAA BAA signed on"), "hipaa_baa_signed_on", { type: "date" }, t("Shown on the Connections page."))}
+            {!eu && input(t("HIPAA BAA signed on"), "hipaa_baa_signed_on", { type: "date" }, t("Shown on the Connections page."))}
           </div>
         </div>
 

@@ -6,6 +6,7 @@ import { AdminShell } from "@/components/admin-shell";
 import { useToast } from "@/components/toast";
 import { Empty, ErrorState, Loading, Modal } from "@/components/ui";
 import { timeZones } from "@/lib/timezones";
+import { useRegion } from "@/lib/region";
 
 type User = { id: string; email: string; name: string; role: string };
 type Clinic = {
@@ -76,7 +77,8 @@ function Clinics() {
 }
 
 function CreateModal({ signInUrl, onClose, onDone }: { signInUrl: string; onClose: () => void; onDone: (msg: string) => void }) {
-  const [f, setF] = useState({ name: "", location: "", timezone: "America/Phoenix", sms_from_number: "", owner_email: "", owner_name: "" });
+  const eu = useRegion() === "eu";
+  const [f, setF] = useState({ name: "", location: "", timezone: eu ? "Europe/Paris" : "America/Phoenix", sms_from_number: "", owner_email: "", owner_name: "" });
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const set = (k: keyof typeof f, v: string) => setF({ ...f, [k]: v });
@@ -91,15 +93,15 @@ function CreateModal({ signInUrl, onClose, onDone }: { signInUrl: string; onClos
   };
 
   return (
-    <Modal title="Create clinic" sub="The owner can add staff, connect Zenoti and change settings after sign-in." onClose={onClose}>
+    <Modal title="Create clinic" sub={`The owner can add staff, connect Zenoti and change settings after sign-in. Data of this clinic stays in the ${eu ? "EU" : "US"}.`} onClose={onClose}>
       <form onSubmit={submit}>
         <label className="field">Clinic name<input className="input" value={f.name} onChange={(e) => set("name", e.target.value)} required maxLength={200} autoFocus /></label>
-        <label className="field">Location<input className="input" value={f.location} onChange={(e) => set("location", e.target.value)} maxLength={200} placeholder="Scottsdale, AZ" /></label>
+        <label className="field">Location<input className="input" value={f.location} onChange={(e) => set("location", e.target.value)} maxLength={200} placeholder={eu ? "Paris" : "Scottsdale, AZ"} /></label>
         <label className="field">Time zone
           <input className="input" list="admin-zones" value={f.timezone} onChange={(e) => set("timezone", e.target.value)} required />
           <datalist id="admin-zones">{timeZones(f.timezone).map((z) => <option key={z} value={z} />)}</datalist>
         </label>
-        <label className="field">SMS sender number (optional)<input className="input" value={f.sms_from_number} onChange={(e) => set("sms_from_number", e.target.value)} placeholder="+16025550100" /></label>
+        <label className="field">{eu ? "SMS sender name (optional)" : "SMS sender number (optional)"}<input className="input" value={f.sms_from_number} onChange={(e) => set("sms_from_number", e.target.value)} placeholder={eu ? "Clinique" : "+16025550100"} /></label>
         <label className="field">Owner Google email<input className="input" type="email" value={f.owner_email} onChange={(e) => set("owner_email", e.target.value)} required /></label>
         <label className="field">Owner name<input className="input" value={f.owner_name} onChange={(e) => set("owner_name", e.target.value)} maxLength={200} /></label>
         {err && <div className="form-error" role="alert">{err}</div>}

@@ -48,7 +48,7 @@ class MfaCode(BaseModel):
 class ClinicIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     location: str = Field(default="", max_length=200)
-    timezone: str = "America/Phoenix"
+    timezone: str = Field(default_factory=tenancy.default_timezone)
     sms_from_number: str | None = None
     owner_email: EmailStr
     owner_name: str = Field(default="", max_length=200)
@@ -56,12 +56,12 @@ class ClinicIn(BaseModel):
     @field_validator("timezone")
     @classmethod
     def _tz(cls, v: str) -> str:
-        return tenancy.validate_timezone(v)
+        return tenancy.check_region_timezone(tenancy.validate_timezone(v))
 
     @field_validator("sms_from_number")
     @classmethod
     def _phone(cls, v: str | None) -> str | None:
-        return tenancy.normalize_sms_number(v)
+        return tenancy.normalize_sms_sender(v)
 
 
 class OwnerEmailIn(BaseModel):

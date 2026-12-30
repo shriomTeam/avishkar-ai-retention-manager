@@ -7,7 +7,7 @@ import { post, useApi } from "@/lib/api";
 import { LangToggle, tr, useT } from "@/lib/i18n";
 
 type Mfa = { step: "enroll" | "code"; ticket: string; qr?: string; secret?: string };
-type Cfg = { mode: "dev" | "google"; google_client_id: string };
+type Cfg = { mode: "dev" | "google"; google_client_id: string; region?: "us" | "eu"; other_region_url?: string };
 type Gsi = { accounts: { id: {
   initialize: (o: { client_id: string; callback: (r: { credential: string }) => void }) => void;
   renderButton: (el: HTMLElement, o: Record<string, unknown>) => void;
@@ -111,6 +111,11 @@ export function SignIn({ title, sub, prefix, redirectTo, devEmail }: {
           </form>
         )}
         {error && <div className="form-error" role="alert">{error}</div>}
+        {cfg?.other_region_url && (
+          <p className="login__tag" style={{ marginTop: 16, marginBottom: 0 }}>
+            <a href={`${cfg.other_region_url}/login`}>{cfg.region === "eu" ? t("Clinic in the United States? Sign in on the US site") : t("Clinic in Europe? Sign in on the EU site")}</a>
+          </p>
+        )}
       </div>
       <p className="login__foot">{t("Sign in with the Google account your clinic owner added. Need access? Ask your clinic owner to add you under Settings › Team.")} <Link href="/privacy">{t("Privacy policy")}</Link> · <Link href="/terms">{t("Terms")}</Link></p>
     </div>

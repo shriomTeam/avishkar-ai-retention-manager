@@ -3,13 +3,15 @@ import { LegalPage, Section, SUPPORT_EMAIL } from "@/components/legal";
 
 export const metadata: Metadata = { title: "Privacy policy" };
 
+// The EU wording is a draft: a lawyer must approve it before real French patient data is used.
 export default function PrivacyPage() {
+  const eu = process.env.REGION === "eu";
   return (
     <LegalPage
       title="Privacy policy"
       intro="This page explains what data Avishkar handles, why, who else touches it, and how we protect it. Avishkar is a service for medspas and clinics. The clinic decides what to do with its patients' data. Avishkar processes it on the clinic's behalf.">
       <Section id="roles" title="Who is responsible for what">
-        <p>For patient data, the clinic is the business that decides how the data is used. Avishkar acts as its service provider. For clinics that are covered by HIPAA, we sign a Business Associate Agreement before patient data is used.</p>
+        <p>For patient data, the clinic is the business that decides how the data is used. Avishkar acts as its service provider. {eu ? "Under the GDPR the clinic is the controller and Avishkar is its processor. We sign a data processing agreement before patient data is used." : "For clinics that are covered by HIPAA, we sign a Business Associate Agreement before patient data is used."}</p>
         <p>For the sign-in details of clinic staff, and for visitors to this website, Avishkar is responsible for the data.</p>
       </Section>
 
@@ -43,8 +45,8 @@ export default function PrivacyPage() {
 
       <Section id="share" title="Who else processes data">
         <ul>
-          <li><strong>Google Cloud</strong> hosts the service, database, background tasks and the AI. Data is stored in the United States.</li>
-          <li><strong>Twilio</strong> sends and receives text messages, and <strong>SendGrid</strong> (part of Twilio) sends emails.</li>
+          <li><strong>Google Cloud</strong> hosts the service, database, background tasks and the AI. {eu ? "Data is stored in the European Union. Staff sign-in data may be processed outside it." : "Data is stored in the United States."}</li>
+          <li><strong>Twilio</strong> sends and receives text messages, and <strong>SendGrid</strong> (part of Twilio) sends emails.{eu && " They process message data in the United States."}</li>
           <li><strong>The clinic&apos;s booking system</strong> is where the data comes from. Avishkar only reads from it.</li>
         </ul>
         <p>We share data with these companies only so they can provide the service. We may also share data when the law requires it.</p>
@@ -72,7 +74,7 @@ export default function PrivacyPage() {
       <Section id="rights" title="Your choices and rights">
         <p><strong>Patients.</strong> You can stop text messages at any time by replying STOP, and you can unsubscribe from any email. To see, correct or delete your data, contact the clinic that holds your record. The clinic can ask us to help, and we will act on its instructions. You can also write to us and we will pass your request to the clinic.</p>
         <p><strong>Clinic staff.</strong> You can ask us what data we hold about your sign-in and ask us to correct it.</p>
-        <p>Depending on where you live, you may have more rights under local law. Write to us and we will tell you what we can do.</p>
+        <p>{eu ? "Under the GDPR you can ask to see, correct, delete or receive your data, and object to its use. You can also complain to your data protection authority, in France the CNIL." : "Depending on where you live, you may have more rights under local law. Write to us and we will tell you what we can do."}</p>
       </Section>
 
       <Section id="children" title="Children">

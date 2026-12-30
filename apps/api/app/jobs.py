@@ -20,7 +20,12 @@ logging.getLogger("httpx").setLevel(logging.WARNING)  # URLs carry patient ids
 def bootstrap_tenant() -> int:
     """Create the first clinic and its owner. Reads BOOTSTRAP_* environment variables. Safe to run twice."""
     from app.core.db import SessionLocal
-    from app.modules.tenancy import create_tenant_with_owner
+    from app.modules.tenancy import (
+        check_region_timezone,
+        create_tenant_with_owner,
+        default_timezone,
+        validate_timezone,
+    )
     from app.modules.tenancy.service import get_user_by_email
 
     email = os.environ.get("BOOTSTRAP_OWNER_EMAIL", "").strip().lower()
@@ -28,13 +33,18 @@ def bootstrap_tenant() -> int:
     if not email or not name:
         logging.error("set BOOTSTRAP_OWNER_EMAIL and BOOTSTRAP_TENANT_NAME")
         return 2
+    try:
+        zone = check_region_timezone(validate_timezone(os.environ.get("BOOTSTRAP_TIMEZONE") or default_timezone()))
+    except ValueError as exc:
+        logging.error("%s", exc)
+        return 2
     with SessionLocal() as db:
         if get_user_by_email(db, email):
             logging.info("owner already exists, nothing to do")
             return 0
         t = create_tenant_with_owner(db, name, os.environ.get("BOOTSTRAP_LOCATION", ""), email,
                                      os.environ.get("BOOTSTRAP_OWNER_NAME", ""))
-        t.timezone = os.environ.get("BOOTSTRAP_TIMEZONE", "America/Phoenix")
+        t.timezone = zone
         t.sms_from_number = os.environ.get("BOOTSTRAP_SMS_FROM_NUMBER") or None  # Twilio number, E.164
         db.commit()
         logging.info("created clinic %s with owner %s", name, email)

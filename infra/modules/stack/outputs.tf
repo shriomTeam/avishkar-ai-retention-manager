@@ -36,3 +36,8 @@ output "monitor_url" {
   description = "Observability dashboard. Add it to the OAuth client's Authorized JavaScript origins."
   value       = module.monitoring.url
 }
+
+output "domain_dns_records" {
+  description = "DNS records to add by hand for web_domain when the cell has a load balancer."
+  value       = one(module.load_balancer[*].dns_records)
+}

@@ -11,10 +11,11 @@ from sqlalchemy.orm import Session, aliased
 from app.core.config import get_settings
 from app.core.errors import ProviderError
 from app.core.events import emit, reported
+from app.core.holidays_fr import is_holiday
 from app.core.message_rules import OPT_OUT_LINES, MedicineNamed, medicine_named
 from app.core.tasks import enqueue
 from app.modules import actions, ai_agent, audit, brand, patients, templates, whatsapp, whatsapp_send
-from app.modules.outreach import email_config
+from app.modules.outreach import email_config, unsubscribe
 from app.modules.outreach.models import Message
 from app.modules.outreach.providers import get_email_provider, get_sms_provider
 from app.modules.tenancy import (
@@ -23,6 +24,7 @@ from app.modules.tenancy import (
     get_tenant,
     get_tenant_by_sms_number,
     get_tenant_by_whatsapp_number,
+    is_sender_name,
     quiet_hours_off,
     sending_paused,
     tenant_lang,
@@ -42,24 +44,38 @@ SENDING_FOR = timedelta(minutes=1)  # a call to a provider ends well before this
 WHATSAPP_WINDOW = timedelta(hours=24)  # after a patient writes, we may answer in our own words for this long
 
 
-def sms_footer(tenant: Tenant) -> str:
-    return SMS_FOOTERS[tenant_lang(tenant)]
+def sms_footer(tenant: Tenant, patient_id: uuid.UUID | None = None) -> str:
+    """The opt-out line. A patient cannot reply to a sender name, so such a text carries a web link instead.
+    patient_id None gives the line for a preview, with no real link."""
+    if not is_sender_name(tenant.sms_from_number):
+        return SMS_FOOTERS[tenant_lang(tenant)]
+    token = unsubscribe.make_token(tenant.id, patient_id, "sms") if patient_id else "…"
+    return f" STOP : {unsubscribe.links(token)['page']}"
 
 
-def _quiet_until(tenant: Tenant, now: datetime) -> datetime | None:
-    """None when sending is allowed now. Otherwise the next 9am in the clinic's timezone."""
+def _day_allowed(day) -> bool:
+    """The EU server serves French clinics: no marketing text on a Sunday or a French public holiday."""
+    return get_settings().region != "eu" or (day.weekday() != 6 and not is_holiday(day))
+
+
+def _quiet_until(tenant: Tenant, now: datetime, marketing_text: bool = True) -> datetime | None:
+    """None when sending is allowed now. Otherwise the next 9am in the clinic's timezone on an allowed day.
+    marketing_text False (an email, or an answer to the patient's own text): only the night hours apply."""
     local = now.astimezone(ZoneInfo(tenant.timezone))
-    if QUIET_START <= local.hour < QUIET_END:
+    allowed = _day_allowed if marketing_text else (lambda day: True)
+    if QUIET_START <= local.hour < QUIET_END and allowed(local.date()):
         return None
     nxt = local.replace(hour=QUIET_START, minute=0, second=0, microsecond=0)
-    if local.hour >= QUIET_END:
+    if local.hour >= QUIET_START:
+        nxt += timedelta(days=1)
+    while not allowed(nxt.date()):
         nxt += timedelta(days=1)
     return nxt.astimezone(timezone.utc)
 
 
-def quiet_hours_delay(tenant: Tenant, when: datetime) -> datetime:
+def quiet_hours_delay(tenant: Tenant, when: datetime, marketing_text: bool = True) -> datetime:
     """`when`, or the next 9am in the clinic's time zone when `when` falls in quiet hours."""
-    return _quiet_until(tenant, when) or when
+    return _quiet_until(tenant, when, marketing_text) or when
 
 
 def is_valid_email(address: str | None) -> bool:
@@ -223,7 +239,7 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
     # Quiet hours protect patients, not the demo phone. The owner can also switch them off for tests (Settings).
     # A campaign message also waits for the morning instead of failing.
     if (action.channel in TEXT_CHANNELS or action.kind == "bulk_email") and not demo_label and not quiet_hours_off(tenant):
-        later = _quiet_until(tenant, now)
+        later = _quiet_until(tenant, now, action.channel in TEXT_CHANNELS and action.kind != "reply")
         if later:
             actions.reschedule_send(db, action, later)
             audit.record(db, tenant.id, "rescheduled", f"{CHANNEL_LABEL[action.channel]} held for quiet hours",
@@ -240,8 +256,10 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
     body = ("" if content else demo_label) + (action.draft_body or "")
     subject = demo_label + (action.draft_subject or (f"Un message de {tenant.name}" if tenant_lang(tenant) == "fr" else f"A note from {tenant.name}"))
     extra: dict = {}
-    if action.channel == "sms" or content:
-        body += sms_footer(tenant)  # for WhatsApp it is part of the approved wording
+    if action.channel == "sms":
+        body += sms_footer(tenant, patient.id)
+    elif content:
+        body += SMS_FOOTERS[tenant_lang(tenant)]  # part of the wording Meta approved, so never the web link
     elif action.channel == "email":
         es = email_config.email_settings(tenant)
         if action.kind == "bulk_email":
@@ -559,11 +577,13 @@ def send_staff_text(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID, te
     if not to:
         raise StaffTextError("Demo mode is on but there is no demo phone number. Add one in Settings.")
     if not label and not quiet_hours_off(tenant) and _quiet_until(tenant, now):
-        raise StaffTextError(f"Quiet hours: the clinic cannot text patients between {QUIET_END}:00 and {QUIET_START}:00. Try again later.")
+        days = ", on Sundays or on French public holidays" if get_settings().region == "eu" else ""
+        raise StaffTextError(f"Quiet hours: the clinic cannot text patients between {QUIET_END}:00 and {QUIET_START}:00{days}. Try again later.")
     medicine = medicine_named(text, ignore=tenant.name)
     if medicine and not confirm_medicine:
         raise MedicineNamed(medicine)
-    body, mid = text + (sms_footer(tenant) if channel == "sms" else ""), uuid.uuid4()
+    mid = uuid.uuid4()
+    body = text + (sms_footer(tenant, patient.id) if channel == "sms" else "")
     try:
         pid, provider_name, status = _send_free_text(db, tenant, channel, to, label + body, mid)
     except ProviderError as exc:

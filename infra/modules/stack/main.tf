@@ -1,5 +1,8 @@
 locals {
-  prefix = "retention-${var.env}"
+  prefix = "retention-${var.env}${var.name_suffix}"
+
+  tasks_region = var.tasks_region != "" ? var.tasks_region : var.region
+  use_lb       = var.load_balancer && var.web_domain != ""
 
   api_name    = "${local.prefix}-api"
   worker_name = "${local.prefix}-worker"
@@ -14,11 +17,14 @@ locals {
   web_public_url = "https://${local.web_name}-${var.project_number}.${var.region}.run.app"
   # The worker also adds tasks (held texts, the reply agent), so it needs its own address. A predictable URL avoids a loop.
   worker_public_url = "https://${local.worker_name}-${var.project_number}.${var.region}.run.app"
-  allowed_origin    = join(",", concat([local.web_public_url], var.extra_allowed_origins))
+  web_base_url      = var.web_domain != "" ? "https://${var.web_domain}" : local.web_public_url
+  allowed_origin    = join(",", distinct(concat([local.web_public_url, local.web_base_url], var.extra_allowed_origins)))
 
-  labels = merge({ app = "retention-manager", env = var.env, managed_by = "terraform" }, var.labels)
+  labels = merge({ app = "retention-manager", env = var.env, data_region = var.data_region, managed_by = "terraform" }, var.labels)
 
-  apis = [
+  apis = concat(local.base_apis, local.use_lb ? ["certificatemanager.googleapis.com"] : [])
+
+  base_apis = [
     "run.googleapis.com",
     "cloudtasks.googleapis.com",
     "cloudscheduler.googleapis.com",
@@ -43,7 +49,11 @@ locals {
     GEMINI_MODEL          = var.gemini_model
     GEMINI_LOCATION       = var.gemini_location
     QUEUE_BACKEND         = "cloudtasks"
-    CLOUD_TASKS_LOCATION  = var.region
+    CLOUD_TASKS_LOCATION  = local.tasks_region
+    RUN_REGION            = var.region
+    REGION                = var.data_region
+    OTHER_REGION_URL      = var.other_region_url
+    WEB_BASE_URL          = local.web_base_url
     QUEUE_AI              = module.cloud_tasks.queue_names["ai"]
     QUEUE_OUTREACH        = module.cloud_tasks.queue_names["outreach"]
     JOB_SYNC_NAME         = local.sync_job_name
@@ -121,6 +131,7 @@ module "cloud_sql" {
   tier                  = var.sql_tier
   backups_enabled       = var.sql_backups_enabled
   deletion_protection   = var.sql_deletion_protection
+  backup_location       = var.sql_backup_location
   labels                = local.labels
   depends_on            = [google_project_service.apis]
 }
@@ -139,6 +150,7 @@ module "secrets" {
   project_id   = var.project_id
   prefix       = local.prefix
   database_url = module.cloud_sql.database_url
+  location     = var.secret_location
   labels       = local.labels
   depends_on   = [google_project_service.apis]
 }
@@ -146,7 +158,7 @@ module "secrets" {
 module "cloud_tasks" {
   source     = "../cloud_tasks"
   project_id = var.project_id
-  region     = var.region
+  region     = local.tasks_region
   prefix     = local.prefix
 
   queues = {
@@ -187,7 +199,10 @@ module "worker" {
     GEMINI_MODEL          = var.gemini_model
     GEMINI_LOCATION       = var.gemini_location
     QUEUE_BACKEND         = "cloudtasks"
-    CLOUD_TASKS_LOCATION  = var.region
+    CLOUD_TASKS_LOCATION  = local.tasks_region
+    RUN_REGION            = var.region
+    REGION                = var.data_region
+    WEB_BASE_URL          = local.web_base_url
     QUEUE_OUTREACH        = "${local.prefix}-outreach"
     QUEUE_AI              = "${local.prefix}-ai"
     SMS_PROVIDER          = var.sms_provider
@@ -236,7 +251,7 @@ module "web" {
   public                = true
   labels                = local.labels
 
-  env        = { API_URL = module.api.uri }
+  env        = { API_URL = module.api.uri, REGION = var.data_region }
   depends_on = [google_project_service.apis]
 }
 
@@ -332,6 +347,7 @@ module "monitoring" {
   database_secret_id  = local.secret_ids["database-url"]
   sendgrid_secret_id  = local.secret_ids["sendgrid-api-key"]
   sendgrid_from_email = var.sendgrid_from_email
+  secret_location     = var.secret_location
 
   api_url       = local.api_public_url
   web_url       = local.web_public_url
@@ -420,4 +436,53 @@ resource "google_cloud_run_v2_job_iam_member" "api_runs_sync" {
   name     = module.sync_job.name
   role     = "roles/run.developer"
   member   = module.service_accounts.members["api"]
+}
+
+# ---------------- Data residency ----------------
+
+# Logs of this cell stay in its region. The exclusion is on the project's _Default sink, and names only this cell's
+# own services, jobs and database: logs of everything else in the project do not change.
+locals {
+  cell_log_filter = <<-EOT
+    (resource.type="cloud_run_revision" AND resource.labels.service_name=("${local.api_name}" OR "${local.worker_name}" OR "${local.web_name}" OR "${local.prefix}-monitor"))
+    OR (resource.type="cloud_run_job" AND resource.labels.job_name=("${local.sync_job_name}" OR "${local.rules_job_name}" OR "${local.migrate_job_name}"))
+    OR (resource.type="cloudsql_database" AND resource.labels.database_id="${var.project_id}:${local.prefix}-pg")
+  EOT
+}
+
+resource "google_logging_project_bucket_config" "cell" {
+  count          = var.regional_logs ? 1 : 0
+  project        = var.project_id
+  location       = var.region
+  bucket_id      = "${local.prefix}-logs"
+  retention_days = 30
+}
+
+resource "google_logging_project_sink" "cell" {
+  count                  = var.regional_logs ? 1 : 0
+  project                = var.project_id
+  name                   = "${local.prefix}-regional-logs"
+  destination            = "logging.googleapis.com/${google_logging_project_bucket_config.cell[0].id}"
+  filter                 = local.cell_log_filter
+  unique_writer_identity = true
+}
+
+resource "google_logging_project_exclusion" "cell" {
+  count      = var.regional_logs ? 1 : 0
+  project    = var.project_id
+  name       = "${local.prefix}-keep-in-region"
+  filter     = local.cell_log_filter
+  depends_on = [google_logging_project_sink.cell] # never drop a log line before it has somewhere else to go
+}
+
+module "load_balancer" {
+  source     = "../regional_lb"
+  count      = local.use_lb ? 1 : 0
+  project_id = var.project_id
+  region     = var.region
+  prefix     = local.prefix
+  network_id = module.network.vpc_id
+  service    = module.web.name
+  domain     = var.web_domain
+  depends_on = [google_project_service.apis]
 }
