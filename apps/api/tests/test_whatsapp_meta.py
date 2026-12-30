@@ -530,3 +530,29 @@ def test_no_patient_name_in_the_activity_log(client, db, on_meta, wording, make_
     _hook(client, "messages", _msg("STOP"))
     said = [e.summary for e in db.scalars(select(audit.AuditEvent).where(audit.AuditEvent.patient_id == p.id))]
     assert said and not any("Zoraida" in s for s in said)
+
+
+def test_a_message_written_before_there_is_a_number_waits_for_it(client, db, tenant, app_saved, graph, make_patient):  # noqa: F811
+    base = f"/api/admin/clinics/{tenant.id}/templates"
+    t = _template(db, tenant)
+    page = next(c for c in client.get(base).json()["criteria"] if c["purpose"] == "reactivation")
+    opened = client.get(f"{base}/criteria/{page['id']}").json()
+    assert opened["whatsapp"] is False and [m["id"] for m in opened["messages"] if m["channel"] == "whatsapp"] == [str(t.id)]
+    r = client.post(f"{base}/{t.id}/approve").json()
+    assert (r["wa_status"], r["wa_waits"]) == (None, True)  # test mode does not count it as approved by WhatsApp
+    assert client.post(f"{base}/{t.id}/whatsapp").json()["wa_waits"] is True
+    assert (t.status, t.wa_status, t.wa_sid) == ("approved", None, None)
+    assert client.get(base).json()["whatsapp_stopped"] == []  # nothing for an admin to do
+    t.reviewed_at = datetime.now(timezone.utc) - timedelta(minutes=5)
+    db.flush()
+    assert templates.refresh_whatsapp(db) == [] and t.wa_sid is None
+    assert "whatsapp" not in _drafted(db, make_patient(phone=PHONE)).drafts
+
+    assert _connect(client, tenant).status_code == 200
+    assert [m["id"] for m in client.get(base).json()["whatsapp_stopped"]] == [str(t.id)]
+    templates.refresh_whatsapp(db)
+    assert t.wa_status == "pending" and t.wa_account == f"meta:{WABA}"
+    asked = [b for m, p, _, b, _ in graph.calls if m == "POST" and p.endswith("message_templates")]
+    assert len(asked) == 1
+    templates.refresh_whatsapp(db)
+    assert len([1 for m, p, *_ in graph.calls if m == "POST" and p.endswith("message_templates")]) == 1  # asked once

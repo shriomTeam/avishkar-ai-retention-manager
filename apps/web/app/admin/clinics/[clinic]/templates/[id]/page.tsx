@@ -39,8 +39,8 @@ export default function CriteriaPage() {
   const old = here.filter((m) => m.status === "rejected" || m.status === "retired");
   const full = live.length >= c.max_versions;
   const review = (m: Message) => m.status === "in_review", asked = (m: Message) => m.status === "approved" && !inUse(m);
-  const done = c.messages.some(review) ? 2 : c.messages.some(inUse) ? 4 : 1;
-  const channels: Channel[] = ["sms", "email", ...(c.whatsapp || c.messages.some((m) => m.channel === "whatsapp") ? ["whatsapp" as const] : [])];
+  const done = c.messages.some(review) ? 2 : c.messages.some(inUse) ? 4 : c.messages.some(asked) ? 3 : 1;
+  const channels: Channel[] = ["sms", "email", "whatsapp"];
   const desc = conditions(t, c.segment_key, c.names);
 
   const rename = async () => {
@@ -78,7 +78,8 @@ export default function CriteriaPage() {
         </div>
       </div>
 
-      {channel === "whatsapp" && <p className="tpl__waiting">{t("A WhatsApp message is approved twice: by you, then by WhatsApp. It is used only after both, and the clinic cannot change its words.")}</p>}
+      {channel === "whatsapp" && <p className="tpl__waiting">{t("A WhatsApp message is approved twice: by you, then by WhatsApp. It is used only after both, and the clinic cannot change its words.")}
+        {!c.whatsapp && <> <strong>{t("This clinic has no WhatsApp number yet. You can write and approve messages now. We send them to WhatsApp for approval once a number is connected.")}</strong></>}</p>}
 
       <div className="make">
           <div className="make__way">
@@ -107,7 +108,7 @@ export default function CriteriaPage() {
             return rows.length > 0 && (
               <div key={title} className="tpl__part">
                 <h3 className="tpl__parthead">{title} ({rows.length})</h3>
-                <div className="notes">{rows.map((m) => <MessageCard key={m.id} m={m} missing={c.missing_links} values={example ? c.example : null} onChanged={reload} />)}</div>
+                <div className="notes">{rows.map((m) => <MessageCard key={m.id} m={m} noNumber={!c.whatsapp} missing={c.missing_links} values={example ? c.example : null} onChanged={reload} />)}</div>
               </div>
             );
           })}

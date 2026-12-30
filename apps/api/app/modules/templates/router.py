@@ -259,7 +259,8 @@ def ask_meta(template_id: uuid.UUID, p: Scope = Depends(scope), db: Session = De
     """Send an approved WhatsApp message to Meta, or look whether Meta has answered."""
     t, ids = _do(service.register_whatsapp, db, p.tenant_id, template_id)
     _write_again(db, ids)
-    return {"ok": True, "cards_written_again": len(ids), "wa_status": t.wa_status, "wa_reason": t.wa_reason}
+    return {"ok": True, "cards_written_again": len(ids), "wa_status": t.wa_status, "wa_reason": t.wa_reason,
+            "wa_waits": t.wa_sid is None and t.wa_status is None}  # the clinic has no WhatsApp number yet
 
 
 @router.post("/{template_id}/reject")
