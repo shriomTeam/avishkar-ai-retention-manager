@@ -1,7 +1,7 @@
 """Opt-out list by phone and email, and permission history
 
 Revision ID: f3c9a6b2d4e1
-Revises: e2b8d5f1a3c9
+Revises: d6b2c8f4e1a7
 """
 
 import uuid
@@ -14,7 +14,7 @@ from app.core.config import Settings, get_settings
 from app.core.fingerprint import fingerprint
 
 revision = "f3c9a6b2d4e1"
-down_revision = "e2b8d5f1a3c9"
+down_revision = "d6b2c8f4e1a7"
 branch_labels = None
 depends_on = None
 
