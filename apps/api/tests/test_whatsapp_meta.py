@@ -13,8 +13,8 @@ from sqlalchemy import select
 from app.core.config import get_settings
 from app.modules import actions, outreach, templates
 from app.modules.outreach import Message
-from app.modules.whatsapp import meta, service
-from app.modules.whatsapp.models import WhatsAppAccount, WhatsAppApp
+from app.modules.whatsapp_send import meta, service
+from app.modules.whatsapp_send.models import WhatsAppAccount, WhatsAppApp
 from tests.test_whatsapp import NOON, PHONE, _approved, _drafted, _template, client  # noqa: F401
 
 APP, SECRET, TOKEN, WABA, SENDER_ID, NUMBER = "1234567890", "app-secret", "EAAtoken", "555000111", "777000222", "+33644600009"

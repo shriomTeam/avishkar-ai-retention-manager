@@ -17,8 +17,8 @@ from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.security import current_admin
 from app.modules import audit, templates, tenancy
-from app.modules.whatsapp import meta, service
-from app.modules.whatsapp.base import SetupError
+from app.modules.whatsapp_send import meta, service
+from app.modules.whatsapp_send.base import SetupError
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin/whatsapp", tags=["admin"])

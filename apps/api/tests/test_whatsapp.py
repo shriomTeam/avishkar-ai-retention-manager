@@ -11,10 +11,10 @@ from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.security import Principal, current_admin, current_principal
 from app.main import create_app
-from app.modules import actions, outreach, templates, whatsapp
+from app.modules import actions, outreach, templates, whatsapp_send
 from app.modules.outreach import Message
 from app.modules.templates import MessageTemplate
-from app.modules.whatsapp import twilio as twilio_api
+from app.modules.whatsapp_send import twilio as twilio_api
 
 SENDER, PHONE = "+33644600001", "+33612345678"
 NOON = datetime(2026, 12, 21, 19, 0, tzinfo=timezone.utc)  # noon in Phoenix
@@ -54,7 +54,7 @@ def sent(monkeypatch):
         out.append({"to": to, "from": from_number, "body": body, "content": content})
         return f"WA-{len(out)}"
 
-    for gateway in (whatsapp.mock.MockGateway, twilio_api.TwilioGateway):
+    for gateway in (whatsapp_send.mock.MockGateway, twilio_api.TwilioGateway):
         monkeypatch.setattr(gateway, "send", send)
     return out
 
@@ -120,7 +120,7 @@ def test_card_offers_whatsapp_and_sends_the_approved_wording(client, db, connect
     tpl = db.get(MessageTemplate, a.template_id)
     assert sid == tpl.wa_sid and sent[0]["to"] == PHONE and sent[0]["from"] == SENDER
     # What Meta puts together is, letter for letter, what staff saw on the card.
-    text = whatsapp.numbered(tpl.wa_body)
+    text = whatsapp_send.numbered(tpl.wa_body)
     for n, v in details.items():
         text = text.replace(f"{{{{{n}}}}}", v)
     assert text == a.draft_body

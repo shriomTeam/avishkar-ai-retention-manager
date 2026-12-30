@@ -1,6 +1,6 @@
 """WhatsApp module: the providers (Meta, Twilio, test mode), which one a clinic uses, and its keys. Public interface only."""
 
-from app.modules.whatsapp.base import (
+from app.modules.whatsapp_send.base import (
     ContentError,
     ContentGone,
     Event,
@@ -10,7 +10,7 @@ from app.modules.whatsapp.base import (
     slots_in_order,
     variables,
 )
-from app.modules.whatsapp.service import (
+from app.modules.whatsapp_send.service import (
     expected_accounts,
     gateway,
     managed_number,

@@ -14,7 +14,7 @@ import httpx
 
 from app.core.config import get_settings
 from app.core.errors import ProviderError
-from app.modules.whatsapp.base import STATUSES, ContentError, ContentGone, Event, SetupError
+from app.modules.whatsapp_send.base import STATUSES, ContentError, ContentGone, Event, SetupError
 
 log = logging.getLogger(__name__)
 VERSION = "v27.0"  # Meta keeps a version for about two years: https://developers.facebook.com/docs/graph-api/changelog

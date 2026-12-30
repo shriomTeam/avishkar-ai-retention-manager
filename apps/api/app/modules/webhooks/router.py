@@ -11,8 +11,8 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.events import emit
-from app.modules import actions, connectors, outreach, sync, templates, whatsapp
-from app.modules.whatsapp import meta
+from app.modules import actions, connectors, outreach, sync, templates, whatsapp_send
+from app.modules.whatsapp_send import meta
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/webhooks", tags=["webhooks"])
@@ -94,7 +94,7 @@ async def sendgrid_events(request: Request, db: Session = Depends(get_db)):
 @router.get("/meta/whatsapp")
 def meta_hello(request: Request, db: Session = Depends(get_db)):
     """Meta checks the address once, when an admin enters it there with our verify token."""
-    q, verify = request.query_params, whatsapp.meta_keys(db)[2]
+    q, verify = request.query_params, whatsapp_send.meta_keys(db)[2]
     if not verify or q.get("hub.mode") != "subscribe" or not hmac.compare_digest(q.get("hub.verify_token", "").encode(), verify.encode()):
         raise HTTPException(403, "Bad verify token")
     return PlainTextResponse(q.get("hub.challenge", ""))
@@ -107,7 +107,7 @@ async def meta_whatsapp(request: Request, db: Session = Depends(get_db)):
     raw = await request.body()
     if len(raw) > 2 * MAX_WEBHOOK_BYTES:  # Meta sends up to 3 MB
         raise HTTPException(413)
-    if not meta.signed(raw, request.headers.get("x-hub-signature-256"), whatsapp.meta_keys(db)[1]):
+    if not meta.signed(raw, request.headers.get("x-hub-signature-256"), whatsapp_send.meta_keys(db)[1]):
         emit("webhook_rejected", severity="WARNING", channel="whatsapp")
         raise HTTPException(403, "Bad signature")
     try:
@@ -120,7 +120,7 @@ async def meta_whatsapp(request: Request, db: Session = Depends(get_db)):
             again += templates.whatsapp_event(db, f"meta:{e.account_ref}", e.ref, e.status, e.detail)
         elif e.kind == "account":
             lost = e.status == "lost"
-            for tenant_id in whatsapp.mark_account(db, e.account_ref, (f"Meta disconnected this number{f' ({e.detail})' if e.detail else ''}") if lost else None):
+            for tenant_id in whatsapp_send.mark_account(db, e.account_ref, (f"Meta disconnected this number{f' ({e.detail})' if e.detail else ''}") if lost else None):
                 emit("whatsapp_disconnected" if lost else "whatsapp_reconnected", severity="WARNING", tenant_id=tenant_id)
         else:
             log.info("meta whatsapp %s: %s", e.kind, outreach.record_whatsapp_event(db, e, "meta"))

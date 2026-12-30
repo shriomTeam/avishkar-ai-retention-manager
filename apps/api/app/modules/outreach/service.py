@@ -13,7 +13,7 @@ from app.core.errors import ProviderError
 from app.core.events import emit, reported
 from app.core.message_rules import OPT_OUT_LINES
 from app.core.tasks import enqueue
-from app.modules import actions, ai_agent, audit, brand, patients, templates, whatsapp
+from app.modules import actions, ai_agent, audit, brand, patients, templates, whatsapp_send
 from app.modules.outreach import email_config
 from app.modules.outreach.models import Message
 from app.modules.outreach.providers import get_email_provider, get_sms_provider
@@ -222,7 +222,7 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
     if action.channel == "whatsapp" and content is None and action.kind != "reply":
         actions.mark_blocked(db, action, "no_approved_template")
         return "blocked:no_approved_template"
-    provider = whatsapp.gateway(db, tenant) if action.channel == "whatsapp" else get_sms_provider() if action.channel == "sms" else get_email_provider()
+    provider = whatsapp_send.gateway(db, tenant) if action.channel == "whatsapp" else get_sms_provider() if action.channel == "sms" else get_email_provider()
     body = ("" if content else demo_label) + (action.draft_body or "")
     subject = demo_label + (action.draft_subject or (f"Un message de {tenant.name}" if tenant_lang(tenant) == "fr" else f"A note from {tenant.name}"))
     extra: dict = {}
@@ -300,7 +300,7 @@ def record_whatsapp_event(db: Session, e: whatsapp.Event, provider: str) -> str:
     phone, a delivery receipt, or a patient who switched marketing messages off in WhatsApp. Safe to repeat."""
     if e.kind == "status":
         return "status" if update_delivery(db, e.message_id, e.status, e.detail) else "unknown_message"
-    tenant = whatsapp.tenant_by_sender(db, e.sender_ref)
+    tenant = whatsapp_send.tenant_by_sender(db, e.sender_ref)
     if tenant is None:
         return "unknown_number"
     if e.kind == "message":
@@ -377,7 +377,7 @@ def _record_inbound(db: Session, tenant: Tenant | None, channel: str, from_numbe
 def _send_free_text(db: Session, tenant: Tenant, channel: str, to: str, body: str) -> tuple[str, str]:
     """Send words nobody approved before: an answer to a patient. Returns (provider message id, provider name)."""
     if channel == "whatsapp":
-        wa = whatsapp.gateway(db, tenant)
+        wa = whatsapp_send.gateway(db, tenant)
         return wa.send(to, tenant.whatsapp_from_number, body=body), wa.name
     sms = get_sms_provider()
     return sms.send(to, body, tenant.sms_from_number), sms.name
@@ -394,7 +394,7 @@ def _send_help(db: Session, tenant: Tenant, patient, channel: str) -> None:
     except ProviderError as exc:
         log.warning("help reply failed: %s", exc)
         emit("send_failed", tenant_id=tenant.id, channel=channel, error=exc)
-        pid, status, name = None, "failed", whatsapp.gateway(db, tenant).name if channel == "whatsapp" else "twilio"
+        pid, status, name = None, "failed", whatsapp_send.gateway(db, tenant).name if channel == "whatsapp" else "twilio"
     db.add(Message(tenant_id=tenant.id, patient_id=patient.id, channel=channel, direction="out", body=text, provider=name,
                    provider_message_id=pid, status=status))
     audit.record(db, tenant.id, "reply_received", f"{patient.full_name} - asked for help, help text sent", status="replied",

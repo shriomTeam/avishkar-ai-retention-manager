@@ -8,7 +8,7 @@ import httpx
 from app.core.config import get_settings
 from app.core.errors import ProviderError
 from app.core.twilio_client import TwilioClient
-from app.modules.whatsapp.base import STATUSES, ContentError, variables
+from app.modules.whatsapp_send.base import STATUSES, ContentError, variables
 
 log = logging.getLogger(__name__)
 CONTENT = "https://content.twilio.com/v1/Content"

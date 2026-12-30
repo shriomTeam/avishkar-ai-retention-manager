@@ -14,12 +14,12 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.security import decrypt_secret, encrypt_secret
 from app.modules import tenancy
-from app.modules.whatsapp import meta
-from app.modules.whatsapp.base import Gateway, SetupError
-from app.modules.whatsapp.meta import MetaGateway
-from app.modules.whatsapp.mock import MockGateway
-from app.modules.whatsapp.models import WhatsAppAccount, WhatsAppApp
-from app.modules.whatsapp.twilio import TwilioGateway
+from app.modules.whatsapp_send import meta
+from app.modules.whatsapp_send.base import Gateway, SetupError
+from app.modules.whatsapp_send.meta import MetaGateway
+from app.modules.whatsapp_send.mock import MockGateway
+from app.modules.whatsapp_send.models import WhatsAppAccount, WhatsAppApp
+from app.modules.whatsapp_send.twilio import TwilioGateway
 
 log = logging.getLogger(__name__)
 
