@@ -26,6 +26,13 @@ x-api-env: &api-env
   SENDGRID_FROM_EMAIL: ${SENDGRID_FROM_EMAIL:-noreply@example.com}
   SENDGRID_WEBHOOK_PUBLIC_KEY: ${SENDGRID_WEBHOOK_PUBLIC_KEY:-}
   PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8000}
+  # Connect WhatsApp. Leave empty and the Connect card says "not available yet". WHATSAPP_CONNECT_MODE=mock fakes Meta.
+  WHATSAPP_CONNECT_MODE: ${WHATSAPP_CONNECT_MODE:-meta}
+  META_APP_ID: ${META_APP_ID:-}
+  META_APP_SECRET: ${META_APP_SECRET:-}
+  META_ES_CONFIG_ID: ${META_ES_CONFIG_ID:-}
+  META_WEBHOOK_VERIFY_TOKEN: ${META_WEBHOOK_VERIFY_TOKEN:-}
+  META_GRAPH_VERSION: ${META_GRAPH_VERSION:-v25.0}
   EVENTS_URL: ${EVENTS_URL:-http://monitor:8090/events}
   EVENTS_TOKEN: local-monitor-token
   GOOGLE_APPLICATION_CREDENTIALS: /adc/application_default_credentials.json

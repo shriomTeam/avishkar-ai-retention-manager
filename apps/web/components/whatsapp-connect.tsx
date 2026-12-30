@@ -1,0 +1,260 @@
+"use client";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { post, useApi } from "@/lib/api";
+import { useToast } from "@/components/toast";
+import { Loading, Modal } from "@/components/ui";
+import { useT } from "@/lib/i18n";
+
+/* Connect a clinic's own WhatsApp number through Meta's Embedded Signup.
+   The browser only opens Meta's window and passes on what it returns. The server checks every id with Meta. */
+
+export type WaState = "unavailable" | "not_connected" | "connecting" | "connected" | "needs_attention" | "needs_reconnect";
+type Cfg = { available: boolean; mode: "meta" | "mock" | "off"; app_id: string; config_id: string; graph_version: string };
+type Status = {
+  state: WaState; display_number?: string | null; verified_name?: string | null; coexistence?: boolean;
+  failed_step?: string | null; error?: string | null; needs_pin?: boolean;
+};
+type Phase = "idle" | "waiting" | "saving" | "cancelled" | "error";
+type Fb = {
+  init: (o: object) => void;
+  login: (cb: (r: { authResponse?: { code?: string } | null }) => void, o: object) => void;
+};
+declare global { interface Window { FB?: Fb; fbAsyncInit?: () => void } }
+
+/** Meta sends its window's messages from facebook.com. Anything from another origin is ignored. */
+export const isMetaOrigin = (origin: string) => {
+  try {
+    const u = new URL(origin);
+    return u.protocol === "https:" && (u.hostname === "facebook.com" || u.hostname.endsWith(".facebook.com"));
+  } catch { return false; }
+};
+
+let sdkPromise: Promise<void> | null = null;
+function loadSdk(cfg: Cfg): Promise<void> {
+  if (sdkPromise) return sdkPromise;
+  sdkPromise = new Promise<void>((resolve, reject) => {
+    window.fbAsyncInit = () => { window.FB?.init({ appId: cfg.app_id, autoLogAppEvents: true, xfbml: false, version: cfg.graph_version }); resolve(); };
+    const s = document.createElement("script");
+    s.src = "https://connect.facebook.net/en_US/sdk.js";
+    s.async = true; s.defer = true; s.crossOrigin = "anonymous";
+    s.onerror = () => { sdkPromise = null; reject(new Error("sdk")); };
+    document.body.appendChild(s);
+  });
+  return sdkPromise;
+}
+
+/** Pretend Meta windows for a laptop. The server's mock mode understands these codes. */
+const MOCK = [
+  ["mock-ok", "Everything works"], ["mock-subscribe-fails", "Webhook step fails once"], ["mock-register-fails", "Registration fails once"],
+  ["mock-pin-needed", "The number has its own PIN (123456)"], ["mock-expired", "The code expired"], ["mock-no-access", "No access to the account"],
+  ["mock-wrong-account", "The number is not on the account"], ["mock-revoked", "Meta refuses the token"], ["cancel", "Close the window"],
+] as const;
+
+export function WhatsAppModal({ owner, onClose, onDone }: { owner: boolean; onClose: () => void; onDone: () => void }) {
+  const { t } = useT();
+  const toast = useToast();
+  const cfg = useApi<Cfg>("/whatsapp/connect/config");
+  const st = useApi<Status>("/whatsapp/connect");
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [err, setErr] = useState<string | null>(null);
+  const [coexistence, setCoexistence] = useState(false);
+  const [dial, setDial] = useState("");
+  const [phone, setPhone] = useState("");
+  const [pin, setPin] = useState("");
+  const [scenario, setScenario] = useState<string>("mock-ok");
+  const [confirmOff, setConfirmOff] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const got = useRef<{ code?: string; waba?: string; phone?: string; coexistence?: boolean }>({});
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bad = (m: string) => { setErr(m); setPhase("error"); };
+
+  const stop = useCallback(() => { if (timer.current) clearTimeout(timer.current); timer.current = null; }, []);
+  useEffect(() => stop, [stop]);
+
+  const save = useCallback(async () => {
+    const g = got.current;
+    if (!g.code || !g.waba || !g.phone) return;
+    stop(); setPhase("saving"); setErr(null);
+    got.current = {};
+    try {
+      const r = await post<Status>("/whatsapp/connect", { code: g.code, waba_id: g.waba, phone_number_id: g.phone, coexistence: !!g.coexistence });
+      setPhase("idle"); st.reload(); onDone();
+      if (r.state === "connected") toast(t("WhatsApp connected."));
+    } catch (e) { bad(e instanceof Error ? e.message : t("Could not connect WhatsApp")); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stop]);
+
+  const gotCode = (code: string) => {
+    got.current.code = code;
+    if (got.current.waba) void save();
+    else { stop(); timer.current = setTimeout(() => bad(t("Meta did not finish the sign-in. Try again.")), 20000); }
+  };
+  const gotIds = (waba: string, phoneId: string, coex: boolean) => {
+    got.current.waba = waba; got.current.phone = phoneId; got.current.coexistence = coex;
+    if (got.current.code) void save();
+  };
+  const cancelled = () => { stop(); got.current = {}; setPhase("cancelled"); };
+
+  // Meta's window reports its progress with postMessage. Only messages from Meta's own origin count.
+  useEffect(() => {
+    if (cfg.data?.mode !== "meta") return;
+    const onMessage = (e: MessageEvent) => {
+      if (!isMetaOrigin(e.origin)) return;
+      let d: { type?: string; event?: string; data?: { waba_id?: string; phone_number_id?: string } };
+      try { d = typeof e.data === "string" ? JSON.parse(e.data) : e.data; } catch { return; }
+      if (!d || d.type !== "WA_EMBEDDED_SIGNUP") return;
+      if (d.event === "FINISH" || d.event === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING") {
+        const { waba_id, phone_number_id } = d.data ?? {};
+        if (waba_id && phone_number_id) gotIds(String(waba_id), String(phone_number_id), d.event === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING");
+        else bad(t("Meta did not return the WhatsApp account. Try again."));
+      } else if (d.event === "CANCEL") cancelled();
+      else if (d.event === "ERROR") bad(t("Meta reported a problem. Try again."));
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cfg.data?.mode]);
+
+  const start = async () => {
+    if (!cfg.data?.available) return;
+    setErr(null); got.current = {}; setPhase("waiting");
+    if (cfg.data.mode === "mock") {
+      if (scenario === "cancel") return cancelled();
+      got.current.coexistence = coexistence;
+      gotIds("mock-waba-1", "mock-phone-1", coexistence);
+      gotCode(scenario);
+      return;
+    }
+    try { await loadSdk(cfg.data); } catch { return bad(t("Could not load Meta's sign-in. Check your connection and try again.")); }
+    const digits = phone.replace(/\D/g, ""), code = dial.replace(/\D/g, "");
+    const business = digits && code ? { phone: { code, number: digits } } : undefined;
+    window.FB!.login((r) => {
+      const c = r.authResponse?.code;
+      if (c) gotCode(c);
+      else if (!got.current.waba) cancelled();
+    }, {
+      config_id: cfg.data.config_id, response_type: "code", override_default_response_type: true,
+      extras: { setup: business ? { business } : {}, sessionInfoVersion: "3", ...(coexistence ? { featureType: "whatsapp_business_app_onboarding" } : {}) },
+    });
+  };
+
+  const retry = async (withPin?: string) => {
+    setBusy(true); setErr(null);
+    try { await post("/whatsapp/connect/retry", withPin ? { pin: withPin } : {}); setPin(""); st.reload(); onDone(); }
+    catch (e) { setErr(e instanceof Error ? e.message : t("Could not retry")); }
+    setBusy(false);
+  };
+  const disconnect = async () => {
+    setBusy(true); setErr(null);
+    try { await post("/whatsapp/connect/disconnect"); setConfirmOff(false); st.reload(); onDone(); toast(t("WhatsApp disconnected.")); }
+    catch (e) { setErr(e instanceof Error ? e.message : t("Could not disconnect")); }
+    setBusy(false);
+  };
+
+  const s = st.data, c = cfg.data;
+  const connecting = phase === "waiting" || phase === "saving";
+  const notAvailable = c && !c.available && (!s || s.state === "unavailable" || s.state === "not_connected");
+  const offer = !!c?.available && (!s || s.state === "not_connected" || s.state === "unavailable" || s.state === "needs_reconnect");
+
+  return (
+    <Modal title={t("WhatsApp Business")} sub={t("Connect your clinic's own WhatsApp number through Meta. Avishkar never sees your WhatsApp password.")} onClose={onClose}>
+      {(cfg.loading || st.loading) && !s ? <div style={{ marginTop: 16 }}><Loading rows={1} height={60} /></div> : (
+        <>
+          {notAvailable && <p style={{ fontSize: 14 }} role="status">{t("WhatsApp is not available yet. Your Avishkar administrator has not turned it on.")}</p>}
+          {c?.mode === "mock" && <p className="table__sub" style={{ textTransform: "none", letterSpacing: 0 }}>{t("Test mode: Meta is simulated. Nothing leaves this computer.")}</p>}
+
+          {s?.state === "connected" && (
+            <>
+              <div className="breakdown" style={{ marginTop: 12 }}>
+                <div className="breakdown__row"><span className="breakdown__label">{t("Number")}</span><span className="breakdown__value">{s.display_number ?? "—"}</span></div>
+                <div className="breakdown__row"><span className="breakdown__label">{t("Name shown to patients")}</span><span className="breakdown__value">{s.verified_name ?? "—"}</span></div>
+                <div className="breakdown__row"><span className="breakdown__label">{t("Also in the WhatsApp Business app")}</span><span className="breakdown__value">{s.coexistence ? t("Yes") : t("No")}</span></div>
+              </div>
+              <p className="table__sub" style={{ textTransform: "none", letterSpacing: 0 }}>{t("The number is connected. Sending messages comes later.")}</p>
+              {owner && !confirmOff && <div className="modal__actions"><button className="conn__btn" onClick={() => setConfirmOff(true)}>{t("Disconnect")}</button></div>}
+              {owner && confirmOff && (
+                <div className="state" style={{ marginTop: 12, textAlign: "left" }} role="alertdialog" aria-label={t("Disconnect WhatsApp")}>
+                  <div className="state__title">{t("Disconnect WhatsApp?")}</div>
+                  <div>{t("Avishkar forgets the connection and stops receiving updates. Your number and chats stay with you at Meta.")}</div>
+                  <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+                    <button className="conn__btn" disabled={busy} onClick={() => setConfirmOff(false)}>{t("Cancel")}</button>
+                    <button className="conn__btn conn__btn--primary" disabled={busy} onClick={disconnect}>{busy ? t("Saving…") : t("Disconnect")}</button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+
+          {s?.state === "needs_attention" && (
+            <div className="state" style={{ marginTop: 12, textAlign: "left" }} role="alert">
+              <div className="state__title">{t("Almost connected")}</div>
+              <div>{s.needs_pin
+                ? t("This number already has a two-step verification PIN. Enter it to finish.")
+                : s.error === "account_restricted" ? t("Meta has limited this WhatsApp account. Check it in WhatsApp Manager, then try again.")
+                : s.failed_step === "check" ? t("We could not check this WhatsApp account with Meta. Try again in a minute.")
+                : s.failed_step === "subscribe" ? t("Meta did not confirm the connection. Nothing is connected yet.")
+                : t("The number could not be registered. Nothing is connected yet.")}</div>
+              {owner && (
+                <>
+                  {s.needs_pin && (
+                    <label className="field" style={{ marginTop: 12 }}>{t("Two-step verification PIN")}
+                      <input className="input" inputMode="numeric" autoComplete="off" pattern="\d{6}" maxLength={6} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))} />
+                    </label>
+                  )}
+                  <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+                    <button className="conn__btn conn__btn--primary" disabled={busy || (!!s.needs_pin && pin.length !== 6)} onClick={() => retry(s.needs_pin ? pin : undefined)}>{busy ? t("Trying…") : t("Try again")}</button>
+                    <button className="conn__btn" disabled={busy} onClick={() => setConfirmOff(true)}>{t("Disconnect")}</button>
+                  </div>
+                  {confirmOff && <div style={{ marginTop: 12 }}><button className="conn__btn conn__btn--primary" disabled={busy} onClick={disconnect}>{t("Yes, disconnect")}</button></div>}
+                </>
+              )}
+            </div>
+          )}
+
+          {s?.state === "needs_reconnect" && (
+            <div className="state" style={{ marginTop: 12, textAlign: "left" }} role="alert">
+              <div className="state__title">{t("Needs reconnect")}</div>
+              <div>{t("Meta no longer accepts this connection. Sign in with Meta again to fix it.")}</div>
+            </div>
+          )}
+
+          {owner && offer && (
+            <>
+              <label style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 14, marginTop: 14 }}>
+                <input type="checkbox" checked={coexistence} disabled={connecting} onChange={(e) => setCoexistence(e.target.checked)} style={{ marginTop: 3 }} />
+                <span>{t("This number is already used in the WhatsApp Business app, and I want to keep using it there.")}</span>
+              </label>
+              {c?.mode === "mock" ? (
+                <label className="field">{t("What should the pretend Meta window do?")}
+                  <select className="input" value={scenario} onChange={(e) => setScenario(e.target.value)} disabled={connecting}>
+                    {MOCK.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+                  </select>
+                </label>
+              ) : (
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <label className="field" style={{ flex: "0 0 96px" }}>{t("Country code")}
+                    <input className="input" inputMode="numeric" placeholder="+33" maxLength={5} value={dial} disabled={connecting} onChange={(e) => setDial(e.target.value.replace(/[^\d+]/g, ""))} />
+                  </label>
+                  <label className="field" style={{ flex: "1 1 160px" }}>{t("Phone number (optional)")}
+                    <input className="input" type="tel" inputMode="tel" placeholder="6 12 34 56 78" value={phone} disabled={connecting} onChange={(e) => setPhone(e.target.value)} />
+                  </label>
+                </div>
+              )}
+              {phase === "waiting" && <p style={{ fontSize: 13 }} role="status" aria-live="polite">{t("Finish the steps in the Meta window…")}</p>}
+              {phase === "saving" && <p style={{ fontSize: 13 }} role="status" aria-live="polite">{t("Checking your account with Meta…")}</p>}
+              {phase === "cancelled" && <p style={{ fontSize: 13 }} role="status">{t("You closed the Meta window before the end. Nothing was connected.")}</p>}
+              <div className="modal__actions">
+                <button className="conn__btn conn__btn--primary" disabled={connecting} onClick={start}>
+                  {connecting ? t("Connecting…") : s?.state === "needs_reconnect" ? t("Reconnect") : phase === "cancelled" || phase === "error" ? t("Try again") : t("Connect WhatsApp")}
+                </button>
+              </div>
+            </>
+          )}
+          {!owner && !notAvailable && s?.state !== "connected" && <p className="table__sub" style={{ textTransform: "none", letterSpacing: 0, marginTop: 12 }}>{t("Only an owner can connect WhatsApp.")}</p>}
+          {(err || st.error || cfg.error) && <div className="form-error" role="alert">{err ?? st.error ?? cfg.error}</div>}
+        </>
+      )}
+      <div className="modal__actions"><button className="conn__btn" onClick={onClose}>{t("Close")}</button></div>
+    </Modal>
+  );
+}
