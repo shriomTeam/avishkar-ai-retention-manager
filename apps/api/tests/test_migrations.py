@@ -70,7 +70,7 @@ def test_existing_opt_outs_are_copied_to_the_list_and_history_cannot_change(migr
     cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
     original, app_db.engine = app_db.engine, create_engine(migrated_url)
     try:
-        command.downgrade(cfg, "e2b8d5f1a3c9")
+        command.downgrade(cfg, "c8e0a2b4d6f1")
         with app_db.engine.begin() as c:
             tid = c.execute(text("insert into retention.tenants (id,name,location,timezone,settings,created_at) "
                                  "values (gen_random_uuid(),'m','','UTC','{}',now()) returning id")).scalar()
@@ -89,3 +89,65 @@ def test_existing_opt_outs_are_copied_to_the_list_and_history_cannot_change(migr
                 c.execute(text(stmt))
     finally:
         app_db.engine = original
+
+
+def test_timeline_is_filled_from_existing_rows(migrated_url):
+    from sqlalchemy import text
+
+    cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+    eng = create_engine(migrated_url)
+    command.downgrade(cfg, "a1b2c3d4e5f7")
+    with eng.begin() as c:
+        run = lambda sql, **p: c.execute(text(sql), p)  # noqa: E731
+        t = run("insert into retention.tenants (id,name,location,timezone,settings,created_at) "
+                "values (gen_random_uuid(),'old','','UTC','{}',now()) returning id").scalar()
+        p = run("insert into retention.patients (id,tenant_id,source,external_id,first_name,last_name,sms_opt_in,"
+                "email_opt_in,sms_opted_out_at,visit_count,ltv,segment,risk_score,signals,created_at) values "
+                "(gen_random_uuid(),:t,'x','1','A','B',false,false,now(),0,0,'new',0,'[]',now()) returning id", t=t).scalar()
+        for ext, status in (("1", "closed"), ("2", "cancelled"), ("3", "booked")):
+            run("insert into retention.appointments (id,tenant_id,patient_id,source,external_id,service_name,start_at,"
+                "status) values (gen_random_uuid(),:t,:p,'x',:e,'s',now(),:s)", t=t, p=p, e=ext, s=status)
+        run("insert into retention.messages (id,tenant_id,patient_id,channel,direction,body,provider,status,created_at) "
+            "values (gen_random_uuid(),:t,:p,'sms','in','hi','x','processed',now() - interval '1 minute')", t=t, p=p)
+        run("insert into retention.audit_events (tenant_id,ts,actor_type,event_type,status,summary,patient_id,meta) "
+            "values (:t,now(),'patient','reply_received','replied','s',:p,'{\"sentiment\": \"positive\"}')", t=t, p=p)
+    command.upgrade(cfg, "head")
+    with eng.connect() as c:
+        kinds = sorted(c.execute(text("select event_type from retention.audit_events where patient_id = :p "
+                                      "and event_type <> 'reply_received'"), {"p": p}).scalars())
+        sentiment = c.execute(text("select sentiment from retention.messages where patient_id = :p"), {"p": p}).scalar()
+    assert kinds == ["booked", "booking_cancelled", "opt_out", "reply", "visit"]
+    assert sentiment == "positive"
+
+
+def test_upgrade_removes_names_from_old_audit_entries_and_keeps_the_edit_block(migrated_url):
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+
+    cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+    eng = create_engine(migrated_url)
+    command.downgrade(cfg, "b2e4f6a8c0d1")
+    with eng.begin() as c:
+        tid = c.execute(text("insert into retention.tenants (id,name,location,timezone,settings,created_at) "
+                             "values (gen_random_uuid(),'old','','UTC','{}',now()) returning id")).scalar()
+        add = text("insert into retention.audit_events (tenant_id,ts,actor_type,event_type,status,summary,patient_id,meta) "
+                   "values (:t,now(),'system',:k,'done',:s,:p,cast(:m as jsonb))")
+        pid = c.execute(text("select gen_random_uuid()")).scalar()
+        for kind, summary, patient, meta in (
+                ("message_sent", "Anne - Marie O'Neil - SMS sent to the demo contact (demo mode)", pid, "{}"),
+                ("send_failed", "Zelda Quartz - send failed", pid, '{"reason": "bad +16025550100"}'),
+                ("delivery_failed", "Message could not be delivered", pid, '{"error": "bad +16025550100"}'),
+                ("settings_changed", "owner@example.com changed settings - booking", None, "{}")):
+            c.execute(add, {"t": tid, "k": kind, "s": summary, "p": patient, "m": meta})
+    command.upgrade(cfg, "head")
+    with eng.connect() as c:
+        rows = c.execute(text("select summary, meta::text from retention.audit_events where tenant_id = :t order by id"),
+                         {"t": tid}).all()
+    assert [r[0] for r in rows] == ["SMS sent to the demo contact (demo mode)", "send failed",
+                                    "Message could not be delivered", "owner@example.com changed settings - booking"]
+    assert all(r[1] == "{}" for r in rows)
+    for stmt in ("update retention.audit_events set summary='changed'", "delete from retention.audit_events"):
+        with pytest.raises(DBAPIError), eng.begin() as c:
+            c.execute(text(stmt))

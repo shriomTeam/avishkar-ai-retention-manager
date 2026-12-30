@@ -54,6 +54,9 @@ locals {
     SMS_PROVIDER          = var.sms_provider
     EMAIL_PROVIDER        = var.email_provider
     SENDGRID_FROM_EMAIL   = var.sendgrid_from_email
+    META_APP_ID           = var.meta_app_id
+    META_ES_CONFIG_ID     = var.meta_es_config_id
+    META_GRAPH_VERSION    = var.meta_graph_version
   }
 
   vpc        = { network = module.network.vpc_id, subnet = module.network.subnet_id }
@@ -67,6 +70,8 @@ locals {
     SENDGRID_API_KEY            = local.secret_ids["sendgrid-api-key"]
     SENDGRID_WEBHOOK_PUBLIC_KEY = local.secret_ids["sendgrid-webhook-public-key"]
     IDENTITY_API_KEY            = local.secret_ids["identity-api-key"]
+    META_APP_SECRET             = local.secret_ids["meta-app-secret"]
+    META_WEBHOOK_VERIFY_TOKEN   = local.secret_ids["meta-webhook-verify-token"]
   }
   secret_env_job = {
     DATABASE_URL = local.secret_ids["database-url"]
@@ -127,6 +132,8 @@ module "secrets" {
     "sendgrid-api-key"            = var.sendgrid_api_key
     "sendgrid-webhook-public-key" = var.sendgrid_webhook_public_key
     "identity-api-key"            = var.identity_api_key
+    "meta-app-secret"             = var.meta_app_secret
+    "meta-webhook-verify-token"   = var.meta_webhook_verify_token
   }
   project_id   = var.project_id
   prefix       = local.prefix

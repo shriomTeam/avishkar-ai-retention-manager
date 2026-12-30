@@ -4,6 +4,7 @@ from app.modules.patients.consent import history as consent_history
 from app.modules.patients.consent import lift as lift_opt_out
 from app.modules.patients.consent import listed as opted_out
 from app.modules.patients.consent import opt_out
+from app.modules.patients.erased import any_erased, erased_match, name_key, remember_erased
 from app.modules.patients.models import (
     Appointment,
     CatalogService,
@@ -18,6 +19,7 @@ from app.modules.patients.models import (
     Suppression,
 )
 from app.modules.patients.service import (
+    BOOKING_CHANNELS,
     Features,
     apply_assessment,
     count_opted_in_sms,
@@ -34,10 +36,12 @@ from app.modules.patients.service import (
     known_external_ids,
     lift_suppression,
     list_segment,
+    load_by_external,
     mark_email_opted_in,
     mark_email_opted_out,
     mark_sms_opted_in,
     mark_sms_opted_out,
+    normalize_booking_channel,
     normalize_gender,
     normalize_phone,
     normalize_us_phone,
@@ -47,6 +51,7 @@ from app.modules.patients.service import (
     save_snapshot,
     segment_counts,
     services_sold,
+    set_booking_channel,
     snapshot_before,
     suppress,
     suppressed_patients,
@@ -59,9 +64,12 @@ from app.modules.patients.service import (
     upsert_service,
     upsert_staff,
     visit_facts,
+    wipe_identity,
 )
 
 __all__ = [
+    "any_erased", "erased_match", "load_by_external", "name_key", "remember_erased", "wipe_identity",
+    "BOOKING_CHANNELS", "normalize_booking_channel", "set_booking_channel",
     "genders_known", "normalize_gender", "practitioners", "services_sold", "visit_facts",
     "Appointment", "Patient", "PatientPackage", "RiskSnapshot", "Features", "apply_assessment", "grant_consent", "known_external_ids",
     "count_opted_in_sms", "find_patient_by_email", "find_patient_by_external", "find_patient_by_phone", "get_patient", "get_patients",

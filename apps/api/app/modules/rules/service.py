@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.modules import actions, audit, patients
 from app.modules.patients import Features, Patient
 from app.modules.rules.engine import Assessment, Thresholds, assess, priority, spend_percentiles
-from app.modules.tenancy import Tenant, tenant_setting
+from app.modules.tenancy import Tenant, money_text, tenant_setting
 
 log = logging.getLogger(__name__)
 POSITIVE_DAILY_CAP = 5  # most Growth and most Upsell cards created in one daily run
@@ -43,12 +43,12 @@ def _growth_or_upsell(p: Patient, f: Features, a: Assessment, th: Thresholds, tr
     return None
 
 
-def _outreach_context(f: Features) -> str:
+def _outreach_context(f: Features, tenant: Tenant) -> str:
     treatment = f.main_treatment or "Last visit"
     if f.expiring_package_days is not None and f.expiring_package_days <= 14:
         n = f.expiring_package_sessions
         return (f"{f.expiring_package_name} · {n} session{'s' if n != 1 else ''} expire in {f.expiring_package_days} days")
-    return f"{treatment} · {f.days_since_last_visit or 0} days since last visit · ${f.ltv:,.0f} LTV"
+    return f"{treatment} · {f.days_since_last_visit or 0} days since last visit · {money_text(tenant, f.ltv)} LTV"
 
 
 def segment_counts(db: Session, tenant: Tenant) -> dict[str, int]:
@@ -157,7 +157,7 @@ def _fill_today(db: Session, tenant: Tenant, now: datetime, features: list[Featu
             break
         pr, f = scored[pid], feat[pid]
         action = actions.create_action(db, by_id[pid], "outreach", priority=pr.score, score=pr.score, reason=pr.reason,
-                                       context=_outreach_context(f), cooldown_days=0, listed_on=today)
+                                       context=_outreach_context(f, tenant), cooldown_days=0, listed_on=today)
         if action:
             action.created_at = now  # the run's clock decides "since the patient was listed"
             created.append(action.id)

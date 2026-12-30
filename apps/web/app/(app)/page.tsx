@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useCan } from "@/components/me";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { post, useApi, money } from "@/lib/api";
@@ -295,7 +296,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
             onChange={(e) => onCheck(e.target.checked)} aria-label={t("Select {name}", { name: c.patient.name })} />
         )}
         <div className="note__identity">
-          <div className="note__name">{c.patient.name}</div>
+          <div className="note__name"><Link href={`/patients/${c.patient.id}`} className="name-link">{c.patient.name}</Link></div>
           <PermissionLink patientId={c.patient.id} />
           <div className="note__context">{show(c.context)}</div>
         </div>

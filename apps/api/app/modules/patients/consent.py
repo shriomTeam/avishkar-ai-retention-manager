@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.core.fingerprint import fingerprint
+from app.modules import audit
 from app.modules.patients.models import ConsentEvent, OptOut, Patient
 
 # channel: (where the address is, the permission flag, when the person opted out)
@@ -61,6 +62,7 @@ def opt_out(db: Session, tenant_id: uuid.UUID, channel: str, address: str | None
             setattr(p, flag, False)
             setattr(p, out_at, now)
             record(db, tenant_id, p.id, channel, False, source)
+            audit.history(db, tenant_id, p.id, "opt_out", meta={"channel": channel})
     if not people:
         record(db, tenant_id, None, channel, False, source)
     db.flush()
@@ -78,6 +80,8 @@ def opt_in(db: Session, patient: Patient, channel: str, source: str) -> None:
     address_field, flag, out_at = FIELDS[channel]
     address = getattr(patient, address_field)
     lift(db, patient.tenant_id, channel, address)
+    if getattr(patient, out_at) is not None:  # the timeline shows a change, not a repeat
+        audit.history(db, patient.tenant_id, patient.id, "opt_in", meta={"channel": channel})
     for p in _sharing(db, patient.tenant_id, channel, address):
         setattr(p, out_at, None)
     setattr(patient, out_at, None)

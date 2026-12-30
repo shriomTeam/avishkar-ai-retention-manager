@@ -4,6 +4,7 @@ import { ago, api, post, useApi } from "@/lib/api";
 import { useToast } from "@/components/toast";
 import { ErrorState, Loading, Modal, SectionHead } from "@/components/ui";
 import { EmailModal, SmsModal } from "@/components/channel-modals";
+import { WhatsAppModal } from "@/components/whatsapp-connect";
 import { useCan, useMe } from "@/components/me";
 import { T, currentLang, locale, tr, useT } from "@/lib/i18n";
 import { serverText } from "@/lib/servertext";
@@ -28,14 +29,14 @@ function syncLine(c: Pms): string {
   if (s.state === "never") return tr("Connected · first sync pending");
   return tr("Connected · last sync {when}", { when: ago(s.last_synced_at) });
 }
-type Simple = { key: string; name: string; logo?: string; healthy: boolean; status_label: string };
+type Simple = { key: string; name: string; logo?: string; healthy: boolean; status_label: string; state?: string };
 type Data = { pms: Pms[]; channels: Simple[]; compliance: Simple[] };
 
 export default function ConnectionsPage() {
   const { t, ts } = useT();
   const { data, error, loading, reload } = useApi<Data>("/connections");
   const [modal, setModal] = useState<Pms | null>(null);
-  const [channel, setChannel] = useState<"sms" | "email" | null>(null);
+  const [channel, setChannel] = useState<"sms" | "email" | "whatsapp" | null>(null);
   const [csvFor, setCsvFor] = useState<Pms | null>(null);
   const toast = useToast();
   const me = useMe();
@@ -83,7 +84,7 @@ export default function ConnectionsPage() {
           <h3 className="h3">{t("Outreach channels")}</h3>
           <SimpleList rows={data.channels} on={(r) => {
             if (r.key === "sms" || r.key === "email") setChannel(r.key);
-            else if (r.key === "whatsapp") toast(t("WhatsApp is coming soon."));
+            else if (r.key === "whatsapp") r.state === "unavailable" ? toast(t("WhatsApp is not available yet.")) : setChannel("whatsapp");
             else toast(t("Phone call tasks are on for every clinic. More settings come later."));
           }} />
           <h3 className="h3">{t("Compliance")}</h3>
@@ -92,6 +93,7 @@ export default function ConnectionsPage() {
       )}
 
       {channel === "sms" && <SmsModal owner={!!isOwner} onClose={() => setChannel(null)} onDone={() => { setChannel(null); void reload(); }} />}
+      {channel === "whatsapp" && <WhatsAppModal owner={!!can("team.manage")} onClose={() => setChannel(null)} onDone={() => void reload()} />}
       {channel === "email" && <EmailModal owner={!!isOwner} onClose={() => setChannel(null)} onDone={() => { setChannel(null); void reload(); }} />}
       {csvFor && <Modal title={t("Upload a CSV or Excel export")} sub={t(UPLOAD_HELP)} onClose={() => setCsvFor(null)}>
         <CsvUpload provider={csvFor.key} entities={csvFor.csv_entities} onDone={() => void reload()} onClose={() => setCsvFor(null)} />
@@ -99,6 +101,18 @@ export default function ConnectionsPage() {
       {modal && <PmsModal pms={modal} owner={!!isOwner} onClose={() => setModal(null)} onDone={(sync) => { setModal(null); if (sync) setPollUntil(Date.now() + 90000); void reload(); }} />}
     </>
   );
+}
+
+/** The WhatsApp row says its own state: the API sends a code, not a sentence. */
+function waLabel(state: string | undefined, t: (s: string) => string): string {
+  switch (state) {
+    case "connected": return t("Connected");
+    case "connecting": return t("Connecting…");
+    case "needs_attention": return t("Needs attention");
+    case "needs_reconnect": return t("Needs reconnect");
+    case "not_connected": return t("Not connected");
+    default: return t("WhatsApp is not available yet.");
+  }
 }
 
 function SimpleList({ rows, on, btn = "Configure", check }: { rows: Simple[]; on: (r: Simple) => void; btn?: string; check?: boolean }) {
@@ -110,10 +124,10 @@ function SimpleList({ rows, on, btn = "Configure", check }: { rows: Simple[]; on
           <div className="conn__logo">{check ? "✓" : r.logo}</div>
           <div className="conn__body">
             <div className="conn__name">{ts(r.name)}</div>
-            <div className={`conn__status${r.healthy ? " conn__status--on" : ""}`}>{r.healthy ? "● " : ""}{statusLabel(r.status_label)}</div>
+            <div className={`conn__status${r.healthy ? " conn__status--on" : r.state === "needs_attention" || r.state === "needs_reconnect" ? " conn__status--err" : ""}`} aria-live="polite">{r.healthy ? "● " : ""}{r.key === "whatsapp" ? waLabel(r.state, t) : statusLabel(r.status_label)}</div>
           </div>
-          <button className={`conn__btn${!r.healthy && !check && r.key === "whatsapp" ? " conn__btn--primary" : ""}`} onClick={() => on(r)}>
-            {r.key === "whatsapp" ? t("Connect") : t(btn)}
+          <button className={`conn__btn${!r.healthy && !check && r.key === "whatsapp" && r.state === "not_connected" ? " conn__btn--primary" : ""}`} onClick={() => on(r)}>
+            {r.key === "whatsapp" ? (r.state === "connected" ? t("Configure") : r.state === "needs_reconnect" ? t("Reconnect") : r.state === "needs_attention" ? t("Fix") : t("Connect")) : t(btn)}
           </button>
         </div>
       ))}
