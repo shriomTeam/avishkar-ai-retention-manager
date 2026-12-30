@@ -8,7 +8,6 @@ import { Crumb, Empty, ErrorState, Loading, Metric, Modal } from "@/components/u
 import { ClientFileModal } from "@/components/client-file-upload";
 import { EditWhy, NOTHING_SAID, type Said, saidBody } from "@/components/edit-why";
 import { HowMade, type Made } from "@/components/how-made";
-import { useMedicineGuard } from "@/components/medicine";
 import { locale, T, useT } from "@/lib/i18n";
 
 type Step = { step: string; name: string; at: string; action_id: string | null; status: string; channel: string | null; draft: string | null; takes_feedback?: boolean; subject: string | null; script?: string | null; outcome?: string | null; attempts?: number; note?: string | null; made?: Made | null };
@@ -164,7 +163,6 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
   const toast = useToast();
   const canSend = useCan()("messages.send");
   const [busy, setBusy] = useState<string | null>(null);
-  const { guard, dialog } = useMedicineGuard();
   const [editing, setEditing] = useState<{ id: string; text: string; said: Said } | null>(null);  // the card whose draft is open for changes
   const [open, setOpen] = useState<Set<string>>(new Set());  // cards showing their whole draft or script
   const toggleOpen = (id: string) => setOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
@@ -190,8 +188,7 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
 
   const act = async (id: string, path: string, ok: string, body?: object) => {
     setBusy(id);
-    // only an approval can ask: the server answers 428 when the message names a medicine
-    try { await guard((confirm_medicine) => post(path, confirm_medicine ? { ...body, confirm_medicine } : body)); toast(ok); setEditing(null); await reload(); }
+    try { await post(path, body); toast(ok); setEditing(null); await reload(); }
     catch (e) { toast(e instanceof Error ? e.message : t("Something went wrong"), true); }
     finally { setBusy(null); }
   };
@@ -314,7 +311,6 @@ function Journeys({ rows, plan, reload, todayView }: { rows: Row[]; plan: PlanSt
           </article>
         );
       })}
-      {dialog}
       {logging && (
         <Modal title={t("How did the call go?")} sub={logging.row.name} onClose={() => setLogging(null)}>
           <label className="field">{t("Note (optional)")}
