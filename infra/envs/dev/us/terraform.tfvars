@@ -4,6 +4,9 @@ project_number = "287171356403"
 region         = "us-east1"
 env            = "dev"
 
+# Dev address (Cloud Run domain mapping). The run.app address keeps working.
+web_domain = "retention-dev.avishkar.app"
+
 # Public value (not a secret). It is shown in the browser at sign-in.
 google_client_id = "287171356403-u3jh8c76tmocjqc9eldi9viq15aepn23.apps.googleusercontent.com"
 

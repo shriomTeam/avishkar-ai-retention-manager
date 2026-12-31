@@ -48,7 +48,7 @@ What the EU cells do **not** keep in the EU:
 
 ### Domains
 
-Dev uses its `run.app` addresses. Prod US maps `retention.avishkar.app` (Cloud Run domain mapping, in Terraform). Prod EU serves `eu.retention.avishkar.app` through its load balancer.
+Dev US maps `retention-dev.avishkar.app` and prod US maps `retention.avishkar.app` (Cloud Run domain mapping, in Terraform). Each needs a DNS record: CNAME to `ghs.googlehosted.com.`. Prod EU serves `eu.retention.avishkar.app` through its load balancer.
 
 1. Before the first prod US apply: in Google Search Console, add `retention-dev-cicd@avishkar-market-intelligence.iam.gserviceaccount.com` as an owner of `avishkar.app`. Without it, Terraform cannot create the mapping.
 2. Prod US keeps the old DNS record. The domain answers when the certificate is ready (often 15 minutes, at most 24 hours).
