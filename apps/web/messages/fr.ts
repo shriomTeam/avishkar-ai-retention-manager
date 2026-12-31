@@ -118,6 +118,7 @@ export const fr: Record<string, string> = {
   "Demo overview": "Aperçu de démo",
   "Open menu": "Ouvrir le menu",
   "Sign out": "Se déconnecter",
+  "Version {v}": "Version {v}",
   "Account owner": "Propriétaire du compte",
   "Staff": "Équipe",
   "Demo mode is on.": "Le mode démo est activé.",
