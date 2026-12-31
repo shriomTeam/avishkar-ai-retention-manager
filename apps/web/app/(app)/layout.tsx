@@ -43,6 +43,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   }, [reloadMe]);
   const [open, setOpen] = useState(false);
   const roleLabel = useRoleLabel();
+  const { data: running } = useApi<{ version: string; commit: string }>("/version");
   const can = (p?: Permission) => !p || !!me?.user.permissions.includes(p);
   // A role with no access to patients has no Today page: start it in Settings.
   const lost = !!me && pathname === "/" && !me.user.permissions.includes("patients.view");
@@ -99,6 +100,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
                 <div className="workspace__role">{me.user.role === "owner" ? t("Account owner") : roleLabel(me.user.role, me.user.role_name)} · {t("Sign out")}</div>
               </div>
             </button>
+            {running && <div className="table__sub" style={{ textAlign: "center" }} title={running.commit.slice(0, 7)}>{t("Version {v}", { v: running.version })}</div>}
           </div>
         </aside>
         <main className="main">
