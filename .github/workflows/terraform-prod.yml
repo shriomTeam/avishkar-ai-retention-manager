@@ -1,6 +1,6 @@
 name: Terraform prod
 
-# The only way to plan or apply a prod cell. Manual: run "plan" first, read it in the run summary, then run "apply".
+# For repairs only: normal prod releases use "Prod release". Run "plan" first, read the run summary, then "apply".
 # Never add a prod cell to the CELLS variable: that would apply prod on every merge.
 on:
   workflow_dispatch:

@@ -1,0 +1,112 @@
+name: Rollback
+
+# Manual. Puts an earlier version back on one cell with the images already built for it. It changes no Terraform and
+# no database: it is safe only if the newer database changes removed or renamed nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      cell:
+        description: Cell
+        required: true
+        type: choice
+        options: [prod/us, prod/eu, dev/us]
+      version:
+        description: "Version, for example v1.1.0 (dev also takes v1.2.0-rc.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: rollback-${{ inputs.cell }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.v.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: v
+        env:
+          CELL: ${{ inputs.cell }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          pattern='^v[0-9]+\.[0-9]+\.[0-9]+$'
+          [ "$CELL" = "dev/us" ] && pattern='^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$'
+          [[ "$VERSION" =~ $pattern ]] || { echo "::error::Not a version this cell can take: use vX.Y.Z"; exit 1; }
+          sha=$(git rev-list -n 1 "refs/tags/${VERSION}") || { echo "::error::There is no tag ${VERSION}"; exit 1; }
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          case "$CELL" in
+            prod/us) host=retention-prod-web-287171356403.us-east1 ;;
+            prod/eu) host=retention-prod-eu-web-287171356403.europe-west9 ;;
+            *) host=retention-dev-web-287171356403.us-east1 ;;
+          esac
+          now=$(curl -s -m 30 "https://${host}.run.app/api/version" || true)
+          current=$(echo "$now" | jq -r '.commit // empty' 2>/dev/null || true)
+          {
+            echo "### Roll ${CELL} back to ${VERSION}"
+            echo "Runs now: ${now:-unknown}"
+            if [ -n "$current" ] && git cat-file -e "${current}^{commit}" 2>/dev/null; then
+              newer=$(git diff --name-only --diff-filter=A "${sha}" "${current}" -- apps/api/alembic/versions)
+              if [ -n "$newer" ]; then
+                echo "**Warning: these database changes stay in place. Check that ${VERSION} can work with them:**"
+                echo "- ${newer//$'\n'/$'\n- '}"
+              else
+                echo "No newer database change."
+              fi
+            else
+              echo "**Warning: the running version is unknown, so database changes were not checked.**"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  approve:
+    name: Approve rollback
+    needs: prepare
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.cell == 'dev/us' && 'dev-approval' || 'prod-approval' }}
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the approval was real
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/need-reviewers.sh "${{ inputs.cell == 'dev/us' && 'dev-approval' || 'prod-approval' }}"
+
+  rollback:
+    needs: [prepare, approve]
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.cell == 'prod/us' && 'prod' || inputs.cell == 'prod/eu' && 'prod-eu' || 'dev' }}
+    timeout-minutes: 30
+    concurrency: # never at the same time as a release of this cell
+      group: cell-${{ inputs.cell == 'prod/us' && 'retention-prod' || inputs.cell == 'prod/eu' && 'retention-prod-eu' || 'retention-dev' }}-release
+      cancel-in-progress: false
+    env:
+      PROJECT: ${{ vars.PROJECT_ID }}
+      REGION: ${{ vars.REGION }}
+      PREFIX: ${{ inputs.cell == 'prod/us' && 'retention-prod' || inputs.cell == 'prod/eu' && 'retention-prod-eu' || 'retention-dev' }}
+      SHA: ${{ needs.prepare.outputs.sha }}
+      MIGRATE: "false"
+    steps:
+      - uses: actions/checkout@v4 # today's scripts, the old images
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.CICD_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Check that the images exist
+        run: |
+          for image in api web monitor; do
+            gcloud artifacts docker images describe "${REGION}-docker.pkg.dev/${PROJECT}/${PREFIX}-docker/${image}:${SHA}" >/dev/null
+          done
+      - name: Deploy and check
+        run: .github/scripts/deploy.sh
+      - run: echo "### ${{ inputs.cell }} runs ${{ inputs.version }} again" >> "$GITHUB_STEP_SUMMARY"

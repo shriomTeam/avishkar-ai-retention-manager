@@ -2,15 +2,14 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main]
+  workflow_call: # the Release workflow runs these checks first on every merge
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   api:
@@ -19,6 +18,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Warn about database changes that remove or rename
+        if: ${{ github.event_name == 'pull_request' }}
+        run: python3 .github/scripts/version.py risky HEAD^1 HEAD
       - name: Lint
         run: docker compose run --rm --build --no-deps --entrypoint "" test ruff check app tests
       - name: Tests (starts Postgres)
@@ -56,6 +60,8 @@ jobs:
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: 1.14.6
+      - name: Version number tests
+        run: python3 -m unittest discover -s .github/scripts
       - name: Format
         run: terraform fmt -check -recursive -diff
         working-directory: infra

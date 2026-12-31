@@ -10,6 +10,9 @@ class Settings(BaseSettings):
     # Run mode: the same image starts as api, worker or job.
     app_mode: Literal["api", "worker", "job"] = "api"
     env: str = "local"
+    # What this server runs. Built into the image by the Release workflow.
+    app_version: str = "dev"
+    app_commit: str = "local"
     # Which region's data this server holds. One server never holds both: each region is its own full deployment.
     region: Literal["us", "eu"] = "us"
     # Address of the other region's web app, shown as a link on the sign-in page. Empty hides the link.

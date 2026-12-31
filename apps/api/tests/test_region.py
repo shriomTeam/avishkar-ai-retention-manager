@@ -80,3 +80,12 @@ def test_sender_name_text_carries_an_unsubscribe_link(db, eu):
     assert unsubscribe.confirm(db, token)["already"]
     db.refresh(patient)
     assert patient.sms_opted_out_at is not None and patient.email_opted_out_at is None
+
+
+def test_version_is_public_and_says_what_runs(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    monkeypatch.setattr(get_settings(), "app_version", "1.2.0")
+    assert TestClient(create_app()).get("/api/version").json() == {"version": "1.2.0", "commit": "local", "region": "us"}

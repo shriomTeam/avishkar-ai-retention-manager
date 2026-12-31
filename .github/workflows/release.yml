@@ -1,0 +1,127 @@
+name: Release
+
+# On every merge to main: checks, images, dev plan, your approval, dev apply and deploy, then a release candidate tag
+# such as v1.2.0-rc.1. Prod is a separate, manual workflow ("Prod release").
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write # the rc tag
+  id-token: write
+
+# While a run waits for approval, only the newest later merge waits behind it. It holds the earlier changes too.
+concurrency:
+  group: release-dev
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  version:
+    needs: checks
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      rc: ${{ steps.v.outputs.rc }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: v
+        run: |
+          python3 .github/scripts/version.py next | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    runs-on: ubuntu-latest
+    environment: dev
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.CICD_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - run: gcloud auth configure-docker "${{ vars.REGION }}-docker.pkg.dev" --quiet
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: apps/api
+          target: base
+          push: true
+          provenance: false
+          build-args: |
+            APP_VERSION=${{ needs.version.outputs.version }}
+            APP_COMMIT=${{ github.sha }}
+          tags: ${{ vars.REGION }}-docker.pkg.dev/${{ vars.PROJECT_ID }}/retention-dev-docker/api:${{ github.sha }}
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,scope=api,mode=max
+      - uses: docker/build-push-action@v6
+        with:
+          context: apps/web
+          push: true
+          provenance: false
+          tags: ${{ vars.REGION }}-docker.pkg.dev/${{ vars.PROJECT_ID }}/retention-dev-docker/web:${{ github.sha }}
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,scope=web,mode=max
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: apps/monitor/Dockerfile
+          target: base
+          push: true
+          provenance: false
+          tags: ${{ vars.REGION }}-docker.pkg.dev/${{ vars.PROJECT_ID }}/retention-dev-docker/monitor:${{ github.sha }}
+          cache-from: type=gha,scope=monitor
+          cache-to: type=gha,scope=monitor,mode=max
+
+  plan:
+    needs: build
+    uses: ./.github/workflows/cell.yml
+    with: { environment: dev, dir: dev/us, prefix: retention-dev, sha: "${{ github.sha }}", action: plan }
+    secrets: inherit
+
+  approve:
+    name: Approve dev
+    needs: [version, plan]
+    runs-on: ubuntu-latest
+    environment: dev-approval # its required reviewers are the approval
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the approval was real
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/need-reviewers.sh dev-approval
+
+  deploy:
+    needs: approve
+    uses: ./.github/workflows/cell.yml
+    with: { environment: dev, dir: dev/us, prefix: retention-dev, sha: "${{ github.sha }}", action: release }
+    secrets: inherit
+
+  tag:
+    name: Tag the release candidate
+    needs: [version, deploy]
+    if: ${{ needs.version.outputs.rc != '' }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RC: ${{ needs.version.outputs.rc }}
+    steps:
+      - name: Create the tag
+        run: |
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RC}" >/dev/null 2>&1; then
+            echo "${RC} exists already"
+          else
+            gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f "ref=refs/tags/${RC}" -f "sha=${GITHUB_SHA}" >/dev/null
+          fi
+          echo "### ${RC} is in dev and ready for prod" >> "$GITHUB_STEP_SUMMARY"
