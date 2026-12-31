@@ -1,0 +1,75 @@
+name: Cell
+
+# One cell, for the Release and Prod release workflows: "plan" shows the Terraform changes, "release" applies them and
+# deploys the images of one commit. Secrets and variables come from the GitHub Environment of the cell.
+on:
+  workflow_call:
+    inputs:
+      environment: { required: true, type: string }
+      dir: { required: true, type: string }
+      prefix: { required: true, type: string }
+      sha: { required: true, type: string }
+      action: { required: true, type: string }
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  cell:
+    name: ${{ inputs.action }} ${{ inputs.dir }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: cell-${{ inputs.prefix }}-${{ inputs.action }}
+      cancel-in-progress: false
+    timeout-minutes: 60
+    env:
+      PROJECT: ${{ vars.PROJECT_ID }}
+      REGION: ${{ vars.REGION }}
+      PREFIX: ${{ inputs.prefix }}
+      SHA: ${{ inputs.sha }}
+      TF_VAR_twilio_account_sid: ${{ secrets.TWILIO_ACCOUNT_SID }}
+      TF_VAR_twilio_auth_token: ${{ secrets.TWILIO_AUTH_TOKEN }}
+      TF_VAR_sendgrid_api_key: ${{ secrets.SENDGRID_API_KEY }}
+      TF_VAR_sendgrid_webhook_public_key: ${{ secrets.SENDGRID_WEBHOOK_PUBLIC_KEY }}
+      TF_VAR_meta_app_id: ${{ vars.META_APP_ID }}
+      TF_VAR_meta_es_config_id: ${{ vars.META_ES_CONFIG_ID }}
+      TF_VAR_meta_app_secret: ${{ secrets.META_APP_SECRET }}
+      TF_VAR_meta_webhook_verify_token: ${{ secrets.META_WEBHOOK_VERIFY_TOKEN }}
+      TF_VAR_identity_api_key: ${{ secrets.IDENTITY_API_KEY }}
+      TF_VAR_slack_webhook_url: ${{ secrets.SLACK_WEBHOOK_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.14.6
+          terraform_wrapper: false
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.CICD_SA }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Terraform plan
+        if: ${{ inputs.action == 'plan' }}
+        run: .github/scripts/terraform.sh plan "infra/envs/${{ inputs.dir }}"
+      - name: Terraform apply
+        if: ${{ inputs.action == 'release' }}
+        run: .github/scripts/terraform.sh apply "infra/envs/${{ inputs.dir }}"
+      # Images are built one time, into the dev registry. Another cell gets a copy of the same images.
+      - name: Copy the tested images
+        if: ${{ inputs.action == 'release' && inputs.prefix != 'retention-dev' }}
+        run: |
+          gcloud auth configure-docker "us-east1-docker.pkg.dev,${REGION}-docker.pkg.dev" --quiet
+          from="us-east1-docker.pkg.dev/${PROJECT}/retention-dev-docker"
+          to="${REGION}-docker.pkg.dev/${PROJECT}/${PREFIX}-docker"
+          for image in api web monitor; do
+            docker pull --quiet "${from}/${image}:${SHA}"
+            docker tag "${from}/${image}:${SHA}" "${to}/${image}:${SHA}"
+            docker push --quiet "${to}/${image}:${SHA}"
+          done
+      - name: Deploy and check
+        if: ${{ inputs.action == 'release' }}
+        run: .github/scripts/deploy.sh

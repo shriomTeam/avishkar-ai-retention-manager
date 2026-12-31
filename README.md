@@ -316,7 +316,7 @@ Growth and Upsell are rule-based guesses: Zenoti gives no satisfaction score, so
 
 ## Deploy
 
-See `infra/README.md`. Short version: Terraform builds the cloud resources, a merge to `main` builds the images and deploys them to dev.
+See `infra/README.md`. Short version: Terraform builds the cloud resources, a merge to `main` releases to dev after your approval, and "Prod release" (manual) releases to prod.
 
 Health, alerts and the team dashboard are a separate service in `apps/monitor` (see its README).
 

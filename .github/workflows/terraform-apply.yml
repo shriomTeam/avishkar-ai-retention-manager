@@ -1,16 +1,11 @@
 name: Terraform apply
 
-# Runs after a merge to main that changes infra, once for each cell in the repository variable CELLS (JSON, default
-# the dev US cell). Each cell takes its secrets and variables from the GitHub Environment of the same name.
-# Prod cells use the "Terraform prod" workflow, not this one.
+# By hand only, for repairs. Normal releases use "Release" (dev) and "Prod release". This one has no delete check.
 on:
-  push:
-    branches: [main]
-    paths: ["infra/**"]
   workflow_dispatch:
     inputs:
       cells:
-        description: 'Cells, for example [{"env":"dev-eu","dir":"dev/eu"}]. Empty means the CELLS variable.'
+        description: 'Cells, for example [{"env":"dev","dir":"dev/us"}]. Empty means the CELLS variable.'
         required: false
         type: string
 

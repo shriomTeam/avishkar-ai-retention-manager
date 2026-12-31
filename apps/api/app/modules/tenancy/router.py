@@ -132,6 +132,13 @@ def auth_config():
             "region": s.region, "other_region_url": s.other_region_url}
 
 
+@router.get("/version")
+def version():
+    """Public: the deploy checks it, and it answers "which version is in prod"."""
+    s = get_settings()
+    return {"version": s.app_version, "commit": s.app_commit, "region": s.region}
+
+
 @router.get("/me")
 def me(p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
     t = service.get_tenant(db, p.tenant_id)

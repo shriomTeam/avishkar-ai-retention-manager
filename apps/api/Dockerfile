@@ -13,7 +13,10 @@ COPY alembic ./alembic
 COPY alembic.ini ./
 RUN useradd --uid 10001 --no-create-home app && chown -R app /srv
 USER app
-ENV PORT=8080
+# Set by the Release workflow. Part of the image, so a copy or a rollback still says what it is.
+ARG APP_VERSION=dev
+ARG APP_COMMIT=local
+ENV PORT=8080 APP_VERSION=$APP_VERSION APP_COMMIT=$APP_COMMIT
 CMD ["python", "-m", "app.entrypoint"]
 
 FROM base AS test

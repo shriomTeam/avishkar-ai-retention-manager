@@ -25,6 +25,7 @@ function Clinics() {
   const [creating, setCreating] = useState(false);
   const [correcting, setCorrecting] = useState<Clinic | null>(null);
   const toast = useToast();
+  const { data: running } = useApi<{ version: string; commit: string }>("/version");
 
   const signInUrl = typeof window !== "undefined" ? `${window.location.origin}/login` : "/login";
 
@@ -66,6 +67,7 @@ function Clinics() {
               </table>
             </div>
           )}
+          {running && <div className="table__sub">Version {running.version} ({running.commit.slice(0, 7)})</div>}
         </section>
 
       {creating && <CreateModal signInUrl={signInUrl} onClose={() => setCreating(false)}

@@ -17,6 +17,8 @@ from app.modules import tenancy
 PUBLIC = {
     "/healthz", "/health", "/api/admin/auth/google", "/api/admin/auth/dev-login", "/api/admin/auth/logout",
     "/api/auth/google", "/api/auth/mfa", "/api/admin/auth/mfa", "/api/auth/dev-login", "/api/auth/logout", "/api/auth/config", "/api/unsubscribe/{token}",
+    "/api/version",  # version, commit and region only: the deploy check and "what runs in prod"
+   
     "/webhooks/twilio/sms", "/webhooks/twilio/status", "/webhooks/sendgrid/events", "/webhooks/pms/{token}",
     "/webhooks/whatsapp/meta",  # signed by Meta (app secret) or answered with the verify token
 }

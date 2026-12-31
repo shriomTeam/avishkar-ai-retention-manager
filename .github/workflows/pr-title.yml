@@ -1,0 +1,24 @@
+name: PR title
+
+# The title decides the next version number: feat!: or fix!: major, feat: minor, everything else patch.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  title:
+    name: PR title
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the title
+        env:
+          TITLE: ${{ github.event.pull_request.title }} # through the environment: a title is untrusted text
+        run: |
+          if [[ "$TITLE" =~ ^(feat|fix|chore|docs|refactor|test|ci|perf|build|infra|revert)(\([A-Za-z0-9._/-]+\))?!?:\ .+ || "$TITLE" =~ ^Bump\  ]]; then
+            echo "ok"
+          else
+            echo "::error::Start the title with feat:, fix:, chore:, docs:, refactor:, test:, ci:, perf:, build:, infra: or revert: (add ! for a breaking change)."
+            exit 1
+          fi

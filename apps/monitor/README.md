@@ -54,7 +54,7 @@ Do steps 1 to 3 **before** you merge. The merge starts Terraform, and Terraform 
 2. Add the GitHub secret `SLACK_WEBHOOK_URL` in the `dev` environment.
 3. Check `alert_emails` in `infra/envs/dev/us/terraform.tfvars`. These addresses always get alerts, and only they get the
    "monitor is down" email from Google. Everyone else is added later on the Alerts page.
-4. Merge. Wait for "Terraform apply (dev)", then run the "Deploy dev" workflow to put the real image on the service.
+4. Merge and approve the "Release" run: it applies Terraform and puts the real image on the service.
 5. In the Google OAuth client, add the monitor URL (`terraform output monitor_url`) to "Authorized JavaScript origins".
 6. Open the dashboard, go to Alerts and press "Send test alert".
 

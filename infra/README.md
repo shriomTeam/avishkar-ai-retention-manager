@@ -41,12 +41,10 @@ What the EU cells do **not** keep in the EU:
 
 1. EU only, once: `infra/bootstrap/github-cicd.sh OWNER/NAME europe-west9`. It makes the EU state bucket and grants the load balancer roles.
 2. In GitHub, make the Environment (`dev-eu`, `prod` or `prod-eu`) with the variables `PROJECT_ID`, `REGION` and the same secrets as `dev`. Add required reviewers to the prod ones.
-3. Apply a dev cell: run "Terraform apply" with `cells` = `[{"env":"dev-eu","dir":"dev/eu"}]`. A prod cell: run "Terraform prod" (from `main`), choose the cell and `plan`, read the run summary, then run it again with `apply`. It stops if the plan deletes or replaces anything.
-4. Deploy: run "Deploy" with `cells` = `[{"env":"dev-eu","prefix":"retention-dev-eu"}]`.
+3. Apply: run "Terraform prod" (from `main`) for a prod cell, first `plan`, then `apply`; "Terraform apply" for another cell.
+4. Deploy: a prod cell gets the app with the next "Prod release". A new kind of cell must first be added to `release.yml`, `prod-release.yml` and `rollback.yml`.
 5. Add the cell's `web_url` and `monitor_url` to the OAuth client's authorized JavaScript origins.
 6. Create the first clinic on `/admin`.
-
-To run a dev cell on every merge, add it to the repository variables `CELLS` (Terraform) and `DEPLOY_CELLS` (deploy), for example `[{"env":"dev","dir":"dev/us"},{"env":"dev-eu","dir":"dev/eu"}]`. Keep prod out of both.
 
 ### Domains
 
@@ -89,8 +87,8 @@ The GCP project `avishkar-market-intelligence` already runs the prod app. This s
    | `SLACK_WEBHOOK_URL` | Monitor alerts in Slack |
 
    The workflow passes them to Terraform as `TF_VAR_*`. Terraform stores them in Secret Manager. Cloud Run reads them from there. An empty secret is stored as the word `unset`.
-5. Push to `main`. The workflow `terraform-apply` creates the resources. Run it before `deploy-dev`, because the deploy needs the Artifact Registry and the Cloud Run services.
-6. Then `deploy-dev` builds the images, runs the migrations and deploys.
+5. Run "Terraform apply" once. It creates the Artifact Registry and the Cloud Run services that a release needs.
+6. Push to `main` and approve the "Release" run: it builds the images, runs the migrations and deploys.
 7. Create the first clinic and owner:
    ```bash
    gcloud run jobs execute retention-dev-sync --region us-east1 --project avishkar-market-intelligence --wait \
@@ -100,15 +98,32 @@ The GCP project `avishkar-market-intelligence` already runs the prod app. This s
 9. Twilio and SendGrid (when ready): add the GitHub secrets above. Then set `sms_provider = "twilio"` and `email_provider = "sendgrid"` in `terraform.tfvars`. Set the clinic's Twilio number in the app (Connections page). Replies and webhooks are not part of this version.
    WhatsApp through Meta needs nothing here: its keys are entered in `/admin/whatsapp`. WhatsApp through Twilio uses the same Twilio secrets: set `whatsapp_provider = "twilio"` only after the clinic's number is a WhatsApp sender in Twilio **and** its incoming-message URL is the `twilio_inbound_webhook` output. Without that URL a patient's STOP on WhatsApp does not reach the app.
 
-## Daily work
+## Releases
 
 | You do | What happens |
 |---|---|
-| Open a pull request | `ci.yml` checks code. `terraform-plan.yml` posts the plan if `infra/` changed |
-| Merge to `main` (code in `apps/`) | `deploy-dev.yml`: test, build, push, migrate, roll out, smoke test |
-| Merge to `main` (code in `infra/`) | `terraform-apply.yml`: plan and apply |
+| Open a pull request | `ci.yml` checks the code, `pr-title.yml` the title, `terraform-plan.yml` posts the dev plan if `infra/` changed |
+| Merge to `main` | `release.yml`: checks, images, dev plan, **your approval**, dev apply and deploy, tag `vX.Y.Z-rc.N` |
+| Run "Prod release" | `prod-release.yml`: both prod plans, **your approval**, prod US, then prod EU, tag `vX.Y.Z` and a GitHub release with `release.json` |
+| Run "Rollback" | `rollback.yml`: **your approval**, then an earlier version's images on one cell |
 
-Terraform sets up each Cloud Run service with a placeholder image. After that, the deploy workflow owns the image tag. Terraform ignores image changes, so `terraform apply` never rolls back a deploy.
+**Version numbers** come from the pull request titles since the last prod release: `feat!:` or `fix!:` major, `feat:` minor, anything else patch. Nobody types a number. The `rc` number counts the dev releases of that version.
+
+**What runs where:** open `/api/version` on a cell's web address, or `/admin`.
+
+**Approvals** are the required reviewers of the GitHub Environments `dev-approval` and `prod-approval`. Make both before the first release; a run stops if one has no reviewer. This needs a public repository or a paid GitHub plan.
+
+```bash
+for e in dev-approval prod-approval; do gh api -X PUT "repos/OWNER/NAME/environments/$e" -F "reviewers[][type]=User" -F "reviewers[][id]=$(gh api user --jq .id)"; done
+```
+
+**Images** are built one time, in the dev registry, and copied to each prod cell. So prod runs exactly what dev ran.
+
+**Rollback** does not undo database or Terraform changes. Keep database changes additive: remove or rename a column only in a later release, after no version that uses it is needed. The rollback summary lists newer database changes before you approve. For Terraform, revert the pull request. Versions from before this pipeline have no tag.
+
+A release stops if a plan deletes or replaces a resource. If that is intended, apply by hand ("Terraform apply" or "Terraform prod"), then run the release again.
+
+Terraform sets up each Cloud Run service with a placeholder image. After that, the release workflows own the image tag. Terraform ignores image changes, so `terraform apply` never rolls back a deploy.
 
 The monitor (health, alerts, dashboard) is in `modules/monitoring`. See `apps/monitor/README.md`.
 
