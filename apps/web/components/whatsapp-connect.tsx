@@ -84,14 +84,13 @@ export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: bool
   const st = useApi<Status>("/whatsapp/connect");
   const [phase, setPhase] = useState<Phase>("idle");
   const [err, setErr] = useState<string | null>(null);
-  const [coexistence, setCoexistence] = useState(false);
   const [dial, setDial] = useState("");
   const [phone, setPhone] = useState("");
   const [pin, setPin] = useState("");
   const [scenario, setScenario] = useState<string>("mock-ok");
   const [confirmOff, setConfirmOff] = useState(false);
   const [busy, setBusy] = useState(false);
-  const got = useRef<{ code?: string; waba?: string; phone?: string; coexistence?: boolean }>({});
+  const got = useRef<{ code?: string; waba?: string; phone?: string }>({});
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bad = (m: string) => { setErr(m); setPhase("error"); };
 
@@ -104,7 +103,7 @@ export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: bool
     stop(); setPhase("saving"); setErr(null);
     got.current = {};
     try {
-      const r = await post<Status>("/whatsapp/connect", { code: g.code, waba_id: g.waba, phone_number_id: g.phone, coexistence: !!g.coexistence });
+      const r = await post<Status>("/whatsapp/connect", { code: g.code, waba_id: g.waba, phone_number_id: g.phone, coexistence: false });
       setPhase("idle"); st.reload(); onDone();
       if (r.state === "connected") toast(t("WhatsApp connected."));
     } catch (e) { bad(e instanceof Error ? e.message : t("Could not connect WhatsApp")); }
@@ -116,8 +115,8 @@ export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: bool
     if (got.current.waba) void save();
     else { stop(); timer.current = setTimeout(() => bad(t("Meta did not finish the sign-in. Try again.")), 20000); }
   };
-  const gotIds = (waba: string, phoneId: string, coex: boolean) => {
-    got.current.waba = waba; got.current.phone = phoneId; got.current.coexistence = coex;
+  const gotIds = (waba: string, phoneId: string) => {
+    got.current.waba = waba; got.current.phone = phoneId;
     if (got.current.code) void save();
   };
   const cancelled = () => { stop(); got.current = {}; setPhase("cancelled"); };
@@ -127,13 +126,17 @@ export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: bool
     if (cfg.data?.mode !== "meta") return;
     const onMessage = (e: MessageEvent) => {
       if (!isMetaOrigin(e.origin)) return;
-      let d: { type?: string; event?: string; data?: { waba_id?: string; phone_number_id?: string } };
+      let d: { type?: string; event?: string; data?: { waba_id?: string; messaging_account_ids?: string[]; phone_number_id?: string } };
       try { d = typeof e.data === "string" ? JSON.parse(e.data) : e.data; } catch { return; }
       if (!d || d.type !== "WA_EMBEDDED_SIGNUP") return;
-      if (d.event === "FINISH" || d.event === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING") {
-        const { waba_id, phone_number_id } = d.data ?? {};
-        if (waba_id && phone_number_id) gotIds(String(waba_id), String(phone_number_id), d.event === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING");
+      if (d.event === "FINISH") {
+        // Embedded Signup v4 sends waba_id, v5 a list of account ids.
+        const waba = d.data?.waba_id ?? d.data?.messaging_account_ids?.[0], phoneId = d.data?.phone_number_id;
+        if (waba && phoneId) gotIds(String(waba), String(phoneId));
         else bad(t("Meta did not return the WhatsApp account. Try again."));
+      } else if (d.event === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING") {
+        stop(); got.current = {};
+        bad(t("Keeping the number in the WhatsApp Business app is not available yet. Use a number that is not in that app."));
       } else if (d.event === "CANCEL") cancelled();
       else if (d.event === "ERROR") bad(t("Meta reported a problem. Try again."));
     };
@@ -147,21 +150,20 @@ export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: bool
     setErr(null); got.current = {}; setPhase("waiting");
     if (cfg.data.mode === "mock") {
       if (scenario === "cancel") return cancelled();
-      got.current.coexistence = coexistence;
-      gotIds("mock-waba-1", "mock-phone-1", coexistence);
+      gotIds("mock-waba-1", "mock-phone-1");
       gotCode(scenario);
       return;
     }
     try { await loadSdk(cfg.data); } catch { return bad(t("Could not load Meta's sign-in. Check your connection and try again.")); }
     const digits = phone.replace(/\D/g, ""), code = dial.replace(/\D/g, "");
-    const business = digits && code ? { phone: { code, number: digits } } : undefined;
+    const business = digits && code ? { phone: { code: Number(code), number: digits } } : undefined;
     window.FB!.login((r) => {
       const c = r.authResponse?.code;
       if (c) gotCode(c);
       else if (!got.current.waba) cancelled();
     }, {
       config_id: cfg.data.config_id, response_type: "code", override_default_response_type: true,
-      extras: { setup: business ? { business } : {}, sessionInfoVersion: "3", ...(coexistence ? { featureType: "whatsapp_business_app_onboarding" } : {}) },
+      extras: { setup: business ? { business } : {}, sessionInfoVersion: "3" },
     });
   };
 
@@ -198,6 +200,10 @@ export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: bool
                 <div className="breakdown__row"><span className="breakdown__label">{t("Also in the WhatsApp Business app")}</span><span className="breakdown__value">{s.coexistence ? t("Yes") : t("No")}</span></div>
               </div>
               {s.reconnect_by && <p style={{ fontSize: 13, color: "var(--badge-critical)" }} role="alert">{t("Meta's access ends on {date}. Sign in with Meta again before then, or WhatsApp messages stop.", { date: new Date(s.reconnect_by).toLocaleDateString(locale(), { day: "numeric", month: "long" }) })}</p>}
+              <p style={{ fontSize: 13 }}>
+                {t("Meta bills your clinic for WhatsApp messages. Add a payment method in WhatsApp Manager (Overview, then Add payment method), or messages stop.")}{" "}
+                <a href="https://business.facebook.com/wa/manage/home/" target="_blank" rel="noreferrer">{t("Open WhatsApp Manager")}</a>
+              </p>
               <Sending canEdit={canEdit} />
               {owner && !confirmOff && <div className="modal__actions"><button className="conn__btn" onClick={() => setConfirmOff(true)}>{t("Disconnect")}</button></div>}
               {owner && confirmOff && (
@@ -248,10 +254,6 @@ export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: bool
 
           {owner && offer && (
             <>
-              <label style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 14, marginTop: 14 }}>
-                <input type="checkbox" checked={coexistence} disabled={connecting} onChange={(e) => setCoexistence(e.target.checked)} style={{ marginTop: 3 }} />
-                <span>{t("This number is already used in the WhatsApp Business app, and I want to keep using it there.")}</span>
-              </label>
               {c?.mode === "mock" ? (
                 <label className="field">{t("What should the pretend Meta window do?")}
                   <select className="input" value={scenario} onChange={(e) => setScenario(e.target.value)} disabled={connecting}>

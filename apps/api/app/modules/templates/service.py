@@ -573,7 +573,7 @@ def refresh_whatsapp(db: Session, limit: int = 10) -> list[uuid.UUID]:
             m.wa_sid.is_not(None) & or_(
                 (account != "mock") & (account != func.coalesce(m.wa_account, "")),
                 m.wa_status.in_(("pending", "paused")) & (m.wa_checked_at < now - timedelta(minutes=10)),
-                (m.wa_status == "approved") & (m.wa_checked_at < now - timedelta(days=1)))))
+                (m.wa_status == "approved") & (m.wa_checked_at < now - timedelta(hours=6)))))
         .order_by(m.wa_checked_at).limit(limit).with_for_update(skip_locked=True)).all()
     ids: list[uuid.UUID] = []
     for t in due:

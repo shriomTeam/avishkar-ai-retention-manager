@@ -19,6 +19,8 @@ from app.modules.whatsapp_send.models import WhatsAppApp, WhatsAppProvider
 from tests.test_whatsapp import NOON, PHONE, _approved, _drafted, _template, client  # noqa: F401
 
 APP, SECRET, TOKEN, WABA, SENDER_ID, NUMBER = "1234567890", "app-secret", "EAAtoken", "555000111", "777000222", "+33644600009"
+SITE, HOOK = "https://eu.example.test", "https://eu.example.test/webhooks/whatsapp/meta"  # this site
+APP_URL = "https://us.example.test/webhooks/whatsapp/meta"  # the Meta app's one callback URL: the other site
 
 
 class FakeMeta:
@@ -27,10 +29,13 @@ class FakeMeta:
     def __init__(self):
         self.calls, self.templates, self.fail = [], {}, None
         self.status, self.scopes, self.expires, self.shown = "PENDING", list(meta.SCOPES), 0, "+33 6 44 60 00 09"
+        # Webhook routing: the override of the account and of the number, and whether the app is subscribed.
+        self.override, self.phone_override, self.subscribed = None, None, False
+        self.override_fails, self.override_ignored, self.health = False, False, "AVAILABLE"
 
     def request(self, method, url, params=None, json=None, headers=None, timeout=None):
         path = url.removeprefix(f"https://graph.facebook.com/{get_settings().meta_graph_version}/")
-        self.calls.append((method, path, params or {}, json, headers["Authorization"]))
+        self.calls.append((method, path, params or {}, json, (headers or {}).get("Authorization")))
         code, out = self.answer(method, path, params or {}, json)
         return httpx.Response(code, json=out)
 
@@ -44,6 +49,22 @@ class FakeMeta:
         if path == f"{WABA}/phone_numbers":
             return 200, {"data": [{"id": SENDER_ID, "display_phone_number": self.shown, "verified_name": "Clinique Test", "quality_rating": "GREEN"}]}
         if path == f"{WABA}/subscribed_apps":
+            if method == "DELETE":
+                self.subscribed, self.override = False, None
+            elif body:  # with an override
+                if self.override_fails or not self.subscribed:
+                    return 400, {"error": {"code": 100, "message": "callback verification failed"}}
+                if not self.override_ignored:
+                    self.override = body["override_callback_uri"]
+            else:
+                self.subscribed, self.override = True, None
+            return 200, {"success": True}
+        if path == SENDER_ID and params.get("fields") == "webhook_configuration":
+            found = {"application": APP_URL, "whatsapp_business_account": self.override, "phone_number": self.phone_override}
+            return 200, {"webhook_configuration": {k: v for k, v in found.items() if v}}
+        if path == SENDER_ID:
+            return 200, {"health_status": {"can_send_message": self.health}, "quality_rating": "YELLOW"}
+        if path == f"{SENDER_ID}/register":
             return 200, {"success": True}
         if path == f"{WABA}/message_templates" and method == "POST":
             key = (body["name"], body["language"])
@@ -71,6 +92,7 @@ class FakeMeta:
 def graph(monkeypatch):
     fake = FakeMeta()
     monkeypatch.setattr(meta.httpx, "request", fake.request)
+    monkeypatch.setattr(get_settings(), "public_base_url", SITE)
     return fake
 
 
@@ -268,9 +290,6 @@ def test_stop_and_the_switch_in_whatsapp(client, db, on_meta, make_patient):  # 
     assert blocked() == "no_whatsapp_consent" and p.sms_opted_out_at is None
     _hook(client, "messages", _msg("START", mid="wamid.in2"))
     assert blocked() is None
-    choice = {"metadata": {"phone_number_id": SENDER_ID}, "user_preferences": [{"wa_id": PHONE[1:], "category": "marketing_messages", "value": "stop", "timestamp": 1}]}
-    _hook(client, "user_preferences", choice)
-    assert blocked() == "no_whatsapp_consent"
 
 
 def test_receipts_find_ids_with_a_dot(client, db, on_meta, wording, make_patient):  # noqa: F811

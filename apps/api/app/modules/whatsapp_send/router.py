@@ -33,6 +33,7 @@ class MetaIn(BaseModel):
     account_ref: str = Field(max_length=64)  # WhatsApp Business Account ID
     sender_ref: str = Field(max_length=64)  # phone number ID
     token: str = Field(default="", max_length=2000)  # empty: keep the saved one
+    pin: str = Field(default="", pattern=r"^(\d{6})?$")  # given: register the number with it
 
 
 class ProviderIn(BaseModel):
@@ -60,8 +61,8 @@ def _clinic(db: Session, clinic_id: uuid.UUID) -> tenancy.Tenant:
 
 
 def _webhook_url() -> tuple[str, bool]:
-    base = get_settings().public_base_url.rstrip("/")
-    return f"{base}/webhooks/whatsapp/meta", base.startswith("https://") and "localhost" not in base
+    url = service.webhook_url()
+    return url, url.startswith("https://") and "localhost" not in url
 
 
 def _row(db: Session, t: tenancy.Tenant) -> dict:
@@ -113,7 +114,7 @@ def _log(db: Session, t: tenancy.Tenant, admin: str, what: str) -> None:
 def connect(clinic_id: uuid.UUID, body: MetaIn, admin: str = Depends(current_admin), db: Session = Depends(get_db)):
     """Try a clinic's keys at Meta and save them. The clinic sends through Meta from then on."""
     t = _clinic(db, clinic_id)
-    _do(service.connect_meta, db, t, account_ref=body.account_ref, sender_ref=body.sender_ref, token=body.token, by=admin)
+    _do(service.connect_meta, db, t, account_ref=body.account_ref, sender_ref=body.sender_ref, token=body.token, by=admin, pin=body.pin)
     templates.add_whatsapp(db, t)
     _log(db, t, admin, f"connected WhatsApp through Meta ({t.whatsapp_from_number})")
     return _row(db, t)

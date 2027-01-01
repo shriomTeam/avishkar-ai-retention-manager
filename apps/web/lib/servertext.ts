@@ -78,6 +78,7 @@ const EXACT: Record<string, string> = {
   "Only an approved WhatsApp message can be sent to Meta": "Seul un message WhatsApp approuvé peut être envoyé à Meta",
   // Connect WhatsApp
   "WhatsApp is not available yet": "WhatsApp n'est pas encore disponible",
+  "Keeping the number in the WhatsApp Business app is not available yet": "Conserver le numéro dans l'application WhatsApp Business n'est pas encore possible",
   "This WhatsApp number or account is already in use and cannot be connected here": "Ce numéro ou ce compte WhatsApp est déjà utilisé et ne peut pas être connecté ici",
   "WhatsApp is already connected. Disconnect it first": "WhatsApp est déjà connecté. Déconnectez-le d'abord",
   "Sign in with Meta again to reconnect": "Reconnectez-vous avec Meta pour rétablir la connexion",

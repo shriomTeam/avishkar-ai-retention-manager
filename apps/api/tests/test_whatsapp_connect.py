@@ -476,7 +476,7 @@ def test_a_retry_skips_the_steps_that_already_worked(db, owner):
     calls = []
 
     class Counting(MockClient):
-        def subscribe(self, token, waba_id):
+        def subscribe(self, token, waba_id, phone_number_id):
             calls.append("subscribe")
 
         def register(self, token, phone_number_id, pin):
@@ -513,7 +513,7 @@ def test_a_number_with_its_own_pin_asks_the_owner_for_it(db, owner):
 
 def test_a_token_meta_refuses_means_needs_reconnect(db, owner):
     class Revoked(MockClient):
-        def subscribe(self, token, waba_id):
+        def subscribe(self, token, waba_id, phone_number_id):
             raise MetaError("invalid_token")
 
     meta.set_client(Revoked())
@@ -580,7 +580,7 @@ def test_disconnect_works_even_when_meta_cannot_be_reached(db, owner):
     _connect(owner)
 
     class Down(MockClient):
-        def unsubscribe(self, token, waba_id):
+        def unsubscribe(self, token, waba_id, phone_number_id):
             raise MetaError("failed")
 
     meta.set_client(Down())

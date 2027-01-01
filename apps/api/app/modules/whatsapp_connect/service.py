@@ -246,7 +246,7 @@ def _run_steps(db: Session, a: WhatsAppAccount, email: str) -> WhatsAppAccount:
     try:
         if a.webhook_subscribed_at is None:
             step = "subscribe"
-            api.subscribe(token, a.waba_id)
+            api.subscribe(token, a.waba_id, a.phone_number_id)
             a.webhook_subscribed_at = now
         if (
             not a.coexistence and a.registered_at is None
@@ -299,7 +299,7 @@ def disconnect(db: Session, tenant_id: uuid.UUID, email: str) -> None:
         raise ConnectError(NOT_CONNECTED, 404)
     if a.token_enc and available():
         try:
-            meta.client().unsubscribe(decrypt_secret(a.token_enc), a.waba_id)
+            meta.client().unsubscribe(decrypt_secret(a.token_enc), a.waba_id, a.phone_number_id)
         except (MetaError, InvalidToken):
             pass  # the token may be revoked already. Our side is cleaned up either way
     a.token_enc = None  # the PIN stays (encrypted): the number keeps it at Meta, and a reconnect needs it
@@ -411,7 +411,8 @@ def handle_webhook(db: Session, raw: bytes) -> int:
             a.status, a.last_error, a.failed_step = "needs_reconnect", "access_removed", None
             emit("whatsapp_disconnected", severity="WARNING", tenant_id=a.tenant_id)
         elif event in BACK_EVENTS:
-            if a.last_error != "access_removed":  # it says nothing about other problems
+            # It says nothing about other problems, and nothing about where Meta sends this account's messages.
+            if a.last_error != "access_removed" or a.webhook_subscribed_at is None:
                 continue
             a.status, a.last_error, a.failed_step = "connected", None, None
             emit("whatsapp_reconnected", severity="WARNING", tenant_id=a.tenant_id)

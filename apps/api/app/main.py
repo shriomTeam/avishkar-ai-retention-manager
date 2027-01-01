@@ -39,7 +39,7 @@ def create_app() -> FastAPI:
             def _tick():
                 from app.core.db import SessionLocal
                 from app.modules import actions
-                from app.worker import whatsapp_answers
+                from app.worker import whatsapp_answers, whatsapp_connections
 
                 while True:
                     time.sleep(30)
@@ -50,6 +50,7 @@ def create_app() -> FastAPI:
                     except Exception:
                         logging.getLogger(__name__).exception("local outbox tick failed")
                     whatsapp_answers()
+                    whatsapp_connections()
 
             app.add_event_handler("startup", lambda: threading.Thread(target=_tick, daemon=True).start())
         return app

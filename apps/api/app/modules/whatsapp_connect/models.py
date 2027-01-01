@@ -47,6 +47,7 @@ class WhatsAppAccount(Base):
     last_error: Mapped[str | None] = mapped_column(String(40))  # a short code, never text from Meta
     quality: Mapped[str | None] = mapped_column(String(16))  # Meta's rating of the number, read when an admin saves keys
     token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # empty: it does not end
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # the last regular check with Meta
     connected_by: Mapped[str | None] = mapped_column(String(200))
     connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     disconnected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

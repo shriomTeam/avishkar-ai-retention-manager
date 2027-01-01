@@ -67,6 +67,8 @@ def get_status(p: Principal = Depends(current_principal), db: Session = Depends(
 def connect(
     body: ConnectBody, p: Principal = Depends(require(perm.TEAM_MANAGE)), db: Session = Depends(get_db)
 ):
+    if body.coexistence and meta.mode() == "meta":  # Meta wants a contacts and history sync we do not do yet
+        raise HTTPException(400, "Keeping the number in the WhatsApp Business app is not available yet")
     a = _run(
         lambda: service.connect(
             db, p.tenant_id, p.email, body.code, body.waba_id, body.phone_number_id, body.coexistence

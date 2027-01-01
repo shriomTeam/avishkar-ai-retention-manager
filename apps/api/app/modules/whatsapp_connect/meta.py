@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import httpx
 
 from app.core.config import Settings, get_settings
+from app.modules.whatsapp_connect import routing
 
 MOCK_PIN = "123456"  # in mock mode only, the "PIN the number already has"
 
@@ -95,9 +96,11 @@ class MetaClient:
 
     def business_id(self, token: str, waba_id: str) -> str | None: ...
 
-    def subscribe(self, token: str, waba_id: str) -> None: ...
+    def subscribe(self, token: str, waba_id: str, phone_number_id: str) -> None:
+        """Subscribe to the account and have its messages sent to this site (see routing). Done only when confirmed."""
+        ...
 
-    def unsubscribe(self, token: str, waba_id: str) -> None: ...
+    def unsubscribe(self, token: str, waba_id: str, phone_number_id: str) -> None: ...
 
     def register(self, token: str, phone_number_id: str, pin: str) -> None: ...
 
@@ -128,6 +131,9 @@ class GraphClient(MetaClient):
         json: dict | None = None,
     ) -> dict:
         headers = {"Authorization": f"Bearer {token}"} if token else {}
+        if token:  # proves the call comes from our server. Needed when the Meta app requires the app secret
+            proof = hmac.new(_val(self.s.meta_app_secret).encode(), token.encode(), hashlib.sha256).hexdigest()
+            params = {**(params or {}), "appsecret_proof": proof}
         try:
             r = httpx.request(
                 method, f"{self.base}/{path}", params=params, json=json, headers=headers, timeout=15
@@ -219,10 +225,24 @@ class GraphClient(MetaClient):
         info = body.get("owner_business_info") or {}
         return str(info["id"]) if info.get("id") else None
 
-    def subscribe(self, token: str, waba_id: str) -> None:
-        self._call("POST", f"{waba_id}/subscribed_apps", token=token)
+    def _for(self, token: str) -> routing.Call:
+        return lambda method, path, params=None, body=None: self._call(
+            method, path, token=token, params=params, json=body
+        )
 
-    def unsubscribe(self, token: str, waba_id: str) -> None:
+    def subscribe(self, token: str, waba_id: str, phone_number_id: str) -> None:
+        url = routing.callback_url(self.s.public_base_url)
+        try:
+            routing.point_here(
+                self._for(token), waba_id, phone_number_id, url, _val(self.s.meta_webhook_verify_token)
+            )
+        except routing.WebhookNotOurs:
+            raise MetaError("failed") from None
+
+    def unsubscribe(self, token: str, waba_id: str, phone_number_id: str) -> None:
+        call, url = self._for(token), routing.callback_url(self.s.public_base_url)
+        if routing.read(call, phone_number_id)[0] not in (None, url):
+            return  # the account now belongs to our other site: leave its subscription alone
         self._call("DELETE", f"{waba_id}/subscribed_apps", token=token)
 
     def register(self, token: str, phone_number_id: str, pin: str) -> None:
@@ -296,10 +316,10 @@ class MockClient(MetaClient):
             self._failed.add(key)
             raise MetaError("failed")
 
-    def subscribe(self, token: str, waba_id: str) -> None:
+    def subscribe(self, token: str, waba_id: str, phone_number_id: str) -> None:
         self._once(token, "subscribe", "mock-subscribe-fails")
 
-    def unsubscribe(self, token: str, waba_id: str) -> None:
+    def unsubscribe(self, token: str, waba_id: str, phone_number_id: str) -> None:
         return None
 
     def register(self, token: str, phone_number_id: str, pin: str) -> None:
