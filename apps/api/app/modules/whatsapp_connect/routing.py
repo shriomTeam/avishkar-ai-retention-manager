@@ -14,6 +14,8 @@ https://developers.facebook.com/documentation/business-messaging/whatsapp/webhoo
 from collections.abc import Callable
 
 Call = Callable[..., dict]
+# Meta's codes that are worth another try: too many calls, or Meta is down
+TEMPORARY = {1, 2, 4, 80007, 130429, 131000, 131016, 131056, 131057, 131064, 133004, 133015, 2494100}
 
 
 class WebhookNotOurs(Exception):
@@ -42,10 +44,12 @@ def subscribed(call: Call, waba_id: str, app_id: str) -> bool:
 
 def point_here(call: Call, waba_id: str, phone_number_id: str, url: str, verify_token: str, app_id: str) -> None:
     """Have our app subscribed to this account and its messages sent to `url`. Raises when Meta does not confirm both:
-    WebhookNotOurs, or the client's own error. After a failure our app stays only where messages already come to `url`."""
+    WebhookNotOurs, or the client's own error. After a failure our app stays only where messages already come to `url`, and
+    the error's `arrives` says whether they still do."""
     if not url.startswith("https://"):
         raise WebhookNotOurs("the public address of this site is not https")
     override, app_url = read(call, phone_number_id)
+    on = None  # not known
     try:
         on = subscribed(call, waba_id, app_id)
         if on and override == url:
@@ -53,14 +57,18 @@ def point_here(call: Call, waba_id: str, phone_number_id: str, url: str, verify_
         account = f"{waba_id}/subscribed_apps"
         if not on:  # Meta wants the app subscribed before it takes an override. Never repeated: it clears the override
             call("POST", account)
+            on = True
         call("POST", account, body={"override_callback_uri": url, "verify_token": verify_token})
         override, app_url = read(call, phone_number_id)
         if (override or app_url) != url:
             raise WebhookNotOurs("Meta sends this number's messages somewhere else")
-        if not subscribed(call, waba_id, app_id):
+        on = subscribed(call, waba_id, app_id)
+        if not on:
             raise WebhookNotOurs("our app is not subscribed to this account")
-    except Exception:
-        if (override or app_url) != url:
+    except Exception as exc:
+        here = (override or app_url) == url  # the address in use
+        exc.arrives = here and on is not False
+        if not here:
             withdraw(call, waba_id, phone_number_id, url)
         raise
 

@@ -89,6 +89,7 @@ export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: bool
   const [pin, setPin] = useState("");
   const [scenario, setScenario] = useState<string>("mock-ok");
   const [confirmOff, setConfirmOff] = useState(false);
+  const [confirmMove, setConfirmMove] = useState(false);
   const [busy, setBusy] = useState(false);
   const got = useRef<{ code?: string; waba?: string; phone?: string }>({});
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -167,9 +168,9 @@ export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: bool
     });
   };
 
-  const retry = async (withPin?: string) => {
-    setBusy(true); setErr(null);
-    try { await post("/whatsapp/connect/retry", withPin ? { pin: withPin } : {}); setPin(""); st.reload(); onDone(); }
+  const retry = async (withPin?: string, move = false) => {
+    setBusy(true); setErr(null); setConfirmMove(false);
+    try { await post("/whatsapp/connect/retry", { ...(withPin ? { pin: withPin } : {}), move }); setPin(""); st.reload(); onDone(); }
     catch (e) { setErr(e instanceof Error ? e.message : t("Could not retry")); }
     setBusy(false);
   };
@@ -224,6 +225,8 @@ export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: bool
               <div className="state__title">{t("Almost connected")}</div>
               <div>{s.needs_pin
                 ? t("This number already has a two-step verification PIN. Enter it to finish.")
+                : s.error === "webhook_elsewhere" ? t("This WhatsApp number is connected to another Avishkar site. Patients' messages go there, and nothing is sent from here.")
+                : s.error === "webhook_retry" ? t("Meta is not answering right now. We try again every few minutes, and nothing you approved is lost.")
                 : s.error === "account_restricted" ? t("Meta has limited this WhatsApp account. Check it in WhatsApp Manager, then try again.")
                 : s.failed_step === "check" ? t("We could not check this WhatsApp account with Meta. Try again in a minute.")
                 : s.failed_step === "subscribe" ? t("Meta did not confirm the connection. Nothing is connected yet.")
@@ -236,9 +239,19 @@ export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: bool
                     </label>
                   )}
                   <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
-                    <button className="conn__btn conn__btn--primary" disabled={busy || (!!s.needs_pin && pin.length !== 6)} onClick={() => retry(s.needs_pin ? pin : undefined)}>{busy ? t("Trying…") : t("Try again")}</button>
+                    <button className="conn__btn conn__btn--primary" disabled={busy || (!!s.needs_pin && pin.length !== 6)} onClick={() => s.error === "webhook_elsewhere" ? setConfirmMove(true) : retry(s.needs_pin ? pin : undefined)}>{busy ? t("Trying…") : t("Try again")}</button>
                     <button className="conn__btn" disabled={busy} onClick={() => setConfirmOff(true)}>{t("Disconnect")}</button>
                   </div>
+                  {confirmMove && s.error === "webhook_elsewhere" && (
+                    <div style={{ marginTop: 12 }} role="alertdialog" aria-label={t("Move the number to this site?")}>
+                      <div className="state__title">{t("Move the number to this site?")}</div>
+                      <div>{t("The other site will stop receiving this number's messages and stop sending from it. Only do this if your clinic works here now.")}</div>
+                      <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+                        <button className="conn__btn" disabled={busy} onClick={() => setConfirmMove(false)}>{t("Cancel")}</button>
+                        <button className="conn__btn conn__btn--primary" disabled={busy} onClick={() => retry(undefined, true)}>{t("Yes, move it here")}</button>
+                      </div>
+                    </div>
+                  )}
                   {confirmOff && <div style={{ marginTop: 12 }}><button className="conn__btn conn__btn--primary" disabled={busy} onClick={disconnect}>{t("Yes, disconnect")}</button></div>}
                 </>
               )}

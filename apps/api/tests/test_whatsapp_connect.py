@@ -580,7 +580,7 @@ def test_disconnect_works_even_when_meta_cannot_be_reached(db, owner):
     _connect(owner)
 
     class Down(MockClient):
-        def unsubscribe(self, token, waba_id, phone_number_id):
+        def unsubscribe(self, token, waba_id, phone_number_id, elsewhere=False):
             raise MetaError("failed")
 
     meta.set_client(Down())

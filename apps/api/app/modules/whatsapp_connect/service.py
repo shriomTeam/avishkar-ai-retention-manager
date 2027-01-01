@@ -29,6 +29,7 @@ NOT_AVAILABLE = "WhatsApp is not available yet"
 IN_USE = "This WhatsApp number or account is already in use and cannot be connected here"
 ALREADY = "WhatsApp is already connected. Disconnect it first"
 NOT_CONNECTED = "WhatsApp is not connected"
+ELSEWHERE = "This number sends to another site. Confirm that you want to move it here"
 RECONNECT = "Sign in with Meta again to reconnect"
 CODE_ERRORS = {
     "expired_code": "The sign-in window expired. Start again",
@@ -220,8 +221,8 @@ def connect(
             a.coexistence = coexistence
             a.token_enc = encrypt_secret(token)
             a.token_verified_at, a.token_expires_at = now, expires_at
-            a.webhook_subscribed_at = None  # subscribing again is harmless, and proves the new token works
-            if not same_number:
+            if not same_number:  # nothing done for an earlier number counts for this one
+                a.webhook_subscribed_at = a.connected_at = None
                 a.registered_at = None
                 a.pin_enc = None
             if coexistence:
@@ -242,10 +243,10 @@ def _run_steps(db: Session, a: WhatsAppAccount, email: str) -> WhatsAppAccount:
     api = meta.client()
     token = decrypt_secret(a.token_enc or "")
     now = _now()
-    step = "token"
+    step, confirmed = "token", a.webhook_subscribed_at
     try:
         step = "subscribe"  # asked every time: Meta may have dropped the subscription since
-        confirmed, a.webhook_subscribed_at = a.webhook_subscribed_at, None
+        a.webhook_subscribed_at = None
         api.subscribe(token, a.waba_id, a.phone_number_id)
         a.webhook_subscribed_at = confirmed or now
         if (
@@ -267,6 +268,11 @@ def _run_steps(db: Session, a: WhatsAppAccount, email: str) -> WhatsAppAccount:
             a.status, a.last_error = "needs_attention", "pin_required"
         else:
             a.status, a.last_error = "needs_attention", f"{step}_failed"
+        a.checked_at = None  # the regular check looks at it next
+        if step == "subscribe" and e.temporary and a.connected_at:
+            a.last_error = "webhook_retry"  # queued messages wait, they are not blocked
+            if getattr(e, "arrives", True):
+                a.webhook_subscribed_at = confirmed
         db.flush()
         return a
     a.status, a.failed_step, a.last_error, a.connected_at = "connected", None, None, now
@@ -277,7 +283,10 @@ def _run_steps(db: Session, a: WhatsAppAccount, email: str) -> WhatsAppAccount:
     return a
 
 
-def retry(db: Session, tenant_id: uuid.UUID, email: str, pin: str | None = None) -> WhatsAppAccount:
+def retry(
+    db: Session, tenant_id: uuid.UUID, email: str, pin: str | None = None, move: bool = False
+) -> WhatsAppAccount:
+    """`move`: the owner agreed to take the number over from the other site."""
     a = live(db, tenant_id, lock=True)
     if a is None:
         raise ConnectError(NOT_CONNECTED, 404)
@@ -287,10 +296,17 @@ def retry(db: Session, tenant_id: uuid.UUID, email: str, pin: str | None = None)
         raise ConnectError(RECONNECT, 409)
     if not available():
         raise ConnectError(NOT_AVAILABLE, 503)
+    elsewhere = a.last_error == "webhook_elsewhere"
+    if elsewhere and not move:
+        raise ConnectError(ELSEWHERE, 409)
     if pin:  # the owner knows the number's existing PIN
         a.pin_enc = encrypt_secret(pin)
         a.registered_at = None
-    return _run_steps(db, a, email)
+    a = _run_steps(db, a, email)
+    if elsewhere and a.status == "needs_attention" and a.failed_step == "subscribe":
+        a.last_error = "webhook_elsewhere"  # it did not move: ask again next time
+        db.flush()
+    return a
 
 
 def disconnect(db: Session, tenant_id: uuid.UUID, email: str) -> None:
@@ -299,7 +315,9 @@ def disconnect(db: Session, tenant_id: uuid.UUID, email: str) -> None:
         raise ConnectError(NOT_CONNECTED, 404)
     if a.token_enc and available():
         try:
-            meta.client().unsubscribe(decrypt_secret(a.token_enc), a.waba_id, a.phone_number_id)
+            meta.client().unsubscribe(
+                decrypt_secret(a.token_enc), a.waba_id, a.phone_number_id, elsewhere=a.last_error == "webhook_elsewhere"
+            )
         except (MetaError, InvalidToken):
             pass  # the token may be revoked already. Our side is cleaned up either way
     a.token_enc = None  # the PIN stays (encrypted): the number keeps it at Meta, and a reconnect needs it

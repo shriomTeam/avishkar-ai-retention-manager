@@ -231,6 +231,9 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
                          status="queued", patient_id=patient.id, action_id=action.id)
             templates.write_action(db, action.id, now)
             return "picked_again"
+    if reason == "whatsapp_not_connected" and whatsapp_send.passing_fault(db, tenant):
+        actions.reschedule_send(db, action, now + whatsapp_send.RETRY_SOON)  # it stays approved, and is checked again
+        return "held"
     if reason:
         actions.mark_blocked(db, action, reason)
         return f"blocked:{reason}"

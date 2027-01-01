@@ -15,6 +15,7 @@ from sqlalchemy import select
 from app.core.config import get_settings
 from app.core.errors import ProviderError
 from app.modules import outreach, patients, templates
+from app.modules.actions.models import Outbox
 from app.modules.outreach import Message
 from app.modules.whatsapp_connect import WhatsAppAccount, routing
 from app.modules.whatsapp_connect import meta as connect_meta
@@ -306,7 +307,7 @@ def _due_soon(row):
 def test_a_passing_fault_while_restoring_is_retried_within_minutes(db, on_meta, graph, error):  # noqa: F811
     graph.override, graph.errors = None, {("POST", f"{WABA}/subscribed_apps"): error}
     row = _check(db)
-    assert (row.status, row.last_error) == ("needs_attention", "webhook_failed") and _due_soon(row)
+    assert (row.status, row.last_error) == ("needs_attention", "webhook_retry") and _due_soon(row)
     assert not graph.subscribed, "without the override the other site would get the messages"
     graph.errors = {}
     row.checked_at -= service.RETRY_SOON
@@ -374,6 +375,138 @@ def test_a_refused_change_leaves_a_working_connection_alone(client, db, on_meta,
     assert _connect(client, on_meta, pin="482913").status_code == 409
     assert graph.subscribed and graph.override == HOOK
     assert _row(db).status == "connected" and _row(db).webhook_subscribed_at is not None
+
+
+# ---------- the address in use, and what waits during a fault ----------
+
+PASSING = (400, 131000)  # Meta: try again
+
+
+@pytest.mark.parametrize("call", [("GET", f"{WABA}/subscribed_apps"), ("POST", f"{WABA}/subscribed_apps"), ("GET", SENDER_ID)])
+def test_a_fault_keeps_a_clinic_connected_when_the_apps_own_url_is_ours(db, on_meta, graph, call):  # noqa: F811
+    graph.override, graph.app_url, graph.errors = None, HOOK, {call: PASSING}  # the US site, without an override
+    row = _check(db)
+    assert row.status == "connected" and row.webhook_subscribed_at is not None and graph.subscribed and _due_soon(row)
+
+
+def test_a_queued_message_waits_out_a_fault(db, on_meta, wording, make_patient, graph):  # noqa: F811
+    a = _drafted(db, make_patient(phone=PHONE))
+    _approved(db, on_meta, a)
+    graph.override, graph.errors = None, {("POST", f"{WABA}/subscribed_apps"): PASSING}
+    _check(db)
+    sent = len(graph.sent())
+    assert outreach.send_action(db, a.id, NOON) == "held"
+    queued = db.scalar(select(Outbox).where(Outbox.action_id == a.id))
+    assert a.status == "approved" and queued.status == "pending" and queued.run_at == NOON + service.RETRY_SOON
+    assert len(graph.sent()) == sent and _message(db, a) is None
+    graph.errors = {}
+    _check(db)
+    assert outreach.send_action(db, a.id, NOON + service.RETRY_SOON) == "sent"
+
+
+def test_a_queued_message_is_blocked_by_a_lasting_failure(db, on_meta, wording, make_patient, graph):  # noqa: F811
+    a = _drafted(db, make_patient(phone=PHONE))
+    _approved(db, on_meta, a)
+    graph.override, graph.override_fails = None, True
+    _check(db)
+    assert outreach.send_action(db, a.id, NOON) == "blocked:whatsapp_not_connected"
+
+
+# ---------- saving the keys again during a fault ----------
+
+
+@pytest.mark.parametrize("call", [("GET", SENDER_ID), ("GET", f"{WABA}/subscribed_apps"), ("POST", f"{SENDER_ID}/register")])
+def test_a_fault_while_saving_again_changes_nothing(client, db, on_meta, graph, call):  # noqa: F811
+    before = (_row(db).token_enc, _row(db).webhook_subscribed_at)
+    graph.errors = {call: PASSING}
+    assert _connect(client, on_meta, pin="482913").status_code == 409
+    row = _row(db)
+    assert (row.status, row.token_enc, row.webhook_subscribed_at) == ("connected", *before)
+    assert graph.subscribed and graph.override == HOOK
+
+
+def test_a_fault_that_loses_the_route_while_saving_again_is_shown(client, db, on_meta, graph):  # noqa: F811
+    graph.override, graph.errors = None, {("POST", f"{WABA}/subscribed_apps"): PASSING}
+    assert _connect(client, on_meta).status_code == 409
+    row = _row(db)
+    assert (row.status, row.last_error, row.webhook_subscribed_at) == ("needs_attention", "webhook_retry", None)
+
+
+# ---------- recovering a failed step ----------
+
+
+def _failed(db, error, **over):
+    row = _row(db)
+    row.status, row.failed_step, row.last_error = "needs_attention", error.split("_")[0], error
+    for key, value in over.items():
+        setattr(row, key, value)
+    db.commit()
+
+
+@pytest.mark.parametrize("error", ["subscribe_failed", "check_failed"])
+def test_the_check_recovers_a_number_that_was_connected_before(db, on_meta, graph, error):  # noqa: F811
+    _failed(db, error, webhook_subscribed_at=None)
+    row = _check(db)
+    assert (row.status, row.last_error, row.failed_step) == ("connected", None, None)
+    assert row.webhook_subscribed_at is not None
+
+
+@pytest.mark.parametrize("missing", ["connected_at", "registered_at"])
+def test_the_check_never_finishes_a_first_connection(db, on_meta, graph, missing):  # noqa: F811
+    _failed(db, "subscribe_failed", **{missing: None})
+    assert _check(db).status == "needs_attention"
+
+
+def test_a_fault_while_signing_in_again_is_retried_and_keeps_messages(client, db, graph, meta_mode):  # noqa: F811
+    _sign_in(client)
+    row = _row(db)
+    row.token_expires_at = datetime.now(timezone.utc) + timedelta(days=1)  # signing in again is offered
+    db.commit()
+    graph.errors = {("GET", f"{WABA}/subscribed_apps"): PASSING}
+    assert _sign_in(client).json()["state"] == "needs_attention"
+    db.refresh(row)
+    assert row.last_error == "webhook_retry" and row.webhook_subscribed_at is not None and row.checked_at is None
+    graph.errors = {}
+    service.check_connections(db)
+    db.refresh(row)
+    assert row.status == "connected"
+
+
+# ---------- disconnecting when Meta cannot be asked ----------
+
+
+def test_disconnect_unsubscribes_although_the_address_cannot_be_read(client, graph, meta_mode):  # noqa: F811
+    _sign_in(client)
+    graph.errors = {("GET", SENDER_ID): PASSING}
+    assert client.post("/api/whatsapp/connect/disconnect").status_code == 200
+    assert not graph.subscribed
+
+
+def test_disconnect_leaves_an_account_known_to_be_elsewhere(client, db, graph, meta_mode):  # noqa: F811
+    _sign_in(client)
+    graph.override = APP_URL
+    _check(db)
+    graph.errors = {("GET", SENDER_ID): PASSING}
+    assert client.post("/api/whatsapp/connect/disconnect").status_code == 200
+    assert graph.subscribed and graph.override == APP_URL
+
+
+# ---------- taking a number back from the other site ----------
+
+
+def test_try_again_asks_before_it_moves_the_number(client, db, graph, meta_mode):  # noqa: F811
+    _sign_in(client)
+    graph.override = APP_URL
+    _check(db)
+    assert client.get("/api/whatsapp/connect").json()["error"] == "webhook_elsewhere"
+    r = client.post("/api/whatsapp/connect/retry", json={})
+    assert r.status_code == 409 and "Confirm" in r.json()["detail"] and graph.override == APP_URL
+    graph.override_fails = True  # a move that fails is asked about again
+    assert client.post("/api/whatsapp/connect/retry", json={"move": True}).json()["error"] == "webhook_elsewhere"
+    assert graph.override == APP_URL and graph.subscribed
+    graph.override_fails = False
+    assert client.post("/api/whatsapp/connect/retry", json={"move": True}).json()["state"] == "connected"
+    assert graph.override == HOOK
 
 
 # ---------- marketing switched off inside WhatsApp (Meta 131050) ----------

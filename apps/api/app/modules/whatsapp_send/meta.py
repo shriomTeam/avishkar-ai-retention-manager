@@ -30,8 +30,7 @@ log = logging.getLogger(__name__)
 SCOPES = ("whatsapp_business_messaging", "whatsapp_business_management")
 # What the app must be subscribed to in Meta (the admin page shows this list).
 WEBHOOK_FIELDS = ("messages", "smb_message_echoes", "message_template_status_update", "account_update")
-# Worth another try: too many calls, or Meta is down. Everything else fails the same way again.
-TEMPORARY = {1, 2, 4, 80007, 130429, 131000, 131016, 131056, 131057, 131064, 133004, 133015, 2494100}
+TEMPORARY = routing.TEMPORARY  # worth another try. Everything else fails the same way again.
 TOKEN_REFUSED = (0, 190)  # the access token ended, was taken back, or is not valid
 WORDS = {  # what an admin can do about it
     0: "The access token does not work any more. Enter a new one.",

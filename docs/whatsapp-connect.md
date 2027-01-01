@@ -50,8 +50,16 @@ Each region has its own site and database, but a Meta app has one callback URL (
   our app is still subscribed (`GET /{waba}/subscribed_apps`): an address can be there without a subscription. Both are
   asked when connecting, on a retry and in the regular check. When messages would not come here, our subscription is
   removed, the row is not "connected" and nothing is sent. This holds for Connect WhatsApp and `/admin/whatsapp`.
-- A passing fault at Meta (rate limit, outage, no answer) is looked at again within minutes, not after 6 hours. While
-  the override cannot be put back, our app stays unsubscribed, so messages never go to the other site meanwhile.
+- What counts is the address in use: the override, else the app's own callback URL. During a passing fault at Meta
+  (rate limit, outage, no answer) a clinic whose messages already arrive here stays connected, and saving its keys again
+  changes nothing.
+- A passing fault is looked at again within minutes, not after 6 hours. While the override cannot be put back, our app
+  stays unsubscribed, so messages never go to the other site meanwhile. Approved messages are not blocked: they stay
+  queued, are checked again every few minutes, and go out once the connection is back. There is no time limit.
+- The regular check also recovers a number that was connected before and then failed at the webhook step or the health
+  check. A first connection is finished only with **Try again**.
+- Disconnecting unsubscribes our app even when the address cannot be read, unless the account was last seen sending to
+  the other site.
 - A refused `/admin/whatsapp` connection (the number cannot send, the PIN fails) unsubscribes our app again, unless
   this clinic's messages from that account already arrived here: a working connection is left as it is.
 - `messages` and `smb_message_echoes` follow the override, so patient data stays in its region.
@@ -66,7 +74,7 @@ Each region has its own site and database, but a Meta app has one callback URL (
 - `user_preferences` cannot be overridden and holds the patient's number, so the app must **not** subscribe to it. A
   marketing opt-out made inside WhatsApp is learned from error `131050` (see below).
 - One WhatsApp account belongs to one site. If it is connected on both, the later one takes the override; the other
-  shows it and stops sending. It does not take it back by itself.
+  shows it and stops sending. It does not take it back by itself, and **Try again** asks the owner to confirm first.
 
 ## Settings
 

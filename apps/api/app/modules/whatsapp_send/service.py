@@ -207,10 +207,15 @@ def connect_meta(db: Session, tenant: tenancy.Tenant, *, account_ref: str, sende
         found = meta.check_account(app_id, app_secret, token, waba_id, phone_id, url=webhook_url(), verify_token=verify,
                                    pin=pin, keep=working)
     except meta.WebhookError as exc:
+        temporary = getattr(exc.__cause__, "temporary", False)
+        if temporary and working and getattr(exc.__cause__, "arrives", True):
+            raise SetupError("Meta is not answering right now. Nothing was changed, and messages still arrive here. "
+                             "Try again in a few minutes") from exc
         if a is not None and a.waba_id == waba_id:  # saved before, and not confirmed now: it is not connected
             a.webhook_subscribed_at = None
-            a.status, a.failed_step, a.last_error = "needs_attention", "subscribe", "webhook_failed"
-            if getattr(exc.__cause__, "temporary", False):
+            a.status, a.failed_step = "needs_attention", "subscribe"
+            a.last_error = "webhook_retry" if temporary and a.connected_at else "webhook_failed"
+            if temporary:
                 a.checked_at = _soon()
             db.commit()  # stays, although the request answers with an error
         raise
@@ -319,6 +324,7 @@ WORDS = {
     "account_restricted": "Meta restricted this WhatsApp account. Check it in WhatsApp Manager",
     "webhook_failed": "Meta did not confirm that messages come to this site. Save the keys again",
     "webhook_elsewhere": "Meta sends this account's messages to another site. Save the keys again to move them here",
+    "webhook_retry": "Meta is not answering. We try again every few minutes, and queued WhatsApp messages wait",
 }
 
 
@@ -333,6 +339,12 @@ def not_routed(db: Session, tenant: tenancy.Tenant) -> bool:
     nothing is sent."""
     provider, a = choice(db, tenant.id)
     return provider == "meta" and not _is_mock(a) and a.webhook_subscribed_at is None
+
+
+def passing_fault(db: Session, tenant: tenancy.Tenant) -> bool:
+    """not_routed only because Meta does not answer for now: a queued message waits."""
+    provider, a = choice(db, tenant.id)
+    return provider == "meta" and a.last_error == "webhook_retry"
 
 
 def problem(db: Session, tenant: tenancy.Tenant) -> str | None:
@@ -352,7 +364,8 @@ def problem(db: Session, tenant: tenancy.Tenant) -> str | None:
 CHECK_EVERY = timedelta(hours=6)
 RETRY_SOON = timedelta(minutes=4)  # after a passing fault at Meta. The scheduler calls every 5 minutes
 # What this check may set, and may also take back once Meta is fine again
-_PASSING = ("account_restricted", "webhook_failed", "webhook_elsewhere")
+_PASSING = ("account_restricted", "webhook_failed", "webhook_elsewhere", "webhook_retry", "subscribe_failed",
+            "check_failed")
 NO_PERMISSION = (10, 200)  # the clinic took our app's access away
 UNCLEAR = 100  # "invalid parameter", and perhaps also: the account is out of this token's reach
 
@@ -417,7 +430,8 @@ def _check(a: WhatsAppAccount, call: routing.Call, verify: str, app_id: str) -> 
     webhook back; any other error is raised."""
     url = webhook_url()
     may_change = a.status == "connected" or a.last_error in _PASSING
-    override = routing.read(call, a.phone_number_id)[0]
+    override, app_url = routing.read(call, a.phone_number_id)
+    in_use = override or app_url  # where Meta sends this number's messages now
     trouble, error = None, None
     if override and override != url:
         trouble = "webhook_elsewhere"  # another of our sites claimed it: do not take it back by ourselves
@@ -427,12 +441,12 @@ def _check(a: WhatsAppAccount, call: routing.Call, verify: str, app_id: str) -> 
         except routing.WebhookNotOurs:
             trouble = "webhook_failed"
         except meta.GraphError as exc:
-            if override == url and exc.temporary:
-                raise  # the address is still ours: nothing is known to be wrong
-            trouble, error = "webhook_failed", exc
+            if exc.temporary and getattr(exc, "arrives", in_use == url):
+                raise  # messages still arrive here: nothing is known to be wrong
+            trouble, error = "webhook_retry" if exc.temporary else "webhook_failed", exc
     if trouble:
         a.webhook_subscribed_at = None
-        if may_change:
+        if may_change or trouble == "webhook_elsewhere":  # always noted: taking the number back needs a yes
             a.status, a.failed_step, a.last_error = "needs_attention", "subscribe", trouble
         return error
     a.webhook_subscribed_at = a.webhook_subscribed_at or _now()
@@ -441,7 +455,8 @@ def _check(a: WhatsAppAccount, call: routing.Call, verify: str, app_id: str) -> 
     health = (info.get("health_status") or {}).get("can_send_message")
     if health == "BLOCKED" and may_change:
         a.status, a.failed_step, a.last_error = "needs_attention", "check", "account_restricted"
-    # Back to "connected" only for a clinic that was connected before: the first connection has more steps.
-    elif health in ("AVAILABLE", "LIMITED") and a.last_error in _PASSING and a.connected_at is not None:
+    # Back to "connected" only for a number that was connected before: the first connection has more steps.
+    elif (health in ("AVAILABLE", "LIMITED") and a.last_error in _PASSING and a.connected_at is not None
+          and (a.registered_at is not None or a.coexistence)):
         a.status, a.failed_step, a.last_error = "connected", None, None
     return None

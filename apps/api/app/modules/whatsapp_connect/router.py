@@ -32,6 +32,7 @@ class ConnectBody(BaseModel):
 
 class RetryBody(BaseModel):
     pin: str | None = Field(default=None, pattern=r"^\d{6}$")
+    move: bool = False  # take the number over from the other site
 
 
 def _run(fn):
@@ -79,7 +80,7 @@ def connect(
 
 @router.post("/retry")
 def retry(body: RetryBody, p: Principal = Depends(require(perm.TEAM_MANAGE)), db: Session = Depends(get_db)):
-    a = _run(lambda: service.retry(db, p.tenant_id, p.email, body.pin))
+    a = _run(lambda: service.retry(db, p.tenant_id, p.email, body.pin, body.move))
     return service.view(_send_from_it(db, p, a, retried=True))
 
 
