@@ -8,7 +8,7 @@ from app.core.message_rules import HIDDEN, medicine_named, plain
 from app.modules.ai_agent import Slot
 
 SLOTS = (*get_args(Slot), "service_name")  # the last one only in messages written by hand: the AI is not offered it
-LIMITS = {"sms": 260, "email": 1500, "whatsapp": 600}  # characters, slots included; the system adds the opt-out line to a text
+LIMITS = {"sms": 260, "email": 1500, "whatsapp": 600, "call": 900}  # characters, slots included; the system adds the opt-out line to a text
 SUBJECT_LIMIT = 80
 NEAR_DUPLICATE = 0.92
 
@@ -75,8 +75,10 @@ def problems(*, subject: str | None, body: str, channel: str, language: str, oth
             out.append("A WhatsApp message may not start with a detail")
         if re.search(r"\n\s*\n|\t", body):
             out.append("A WhatsApp message may not hold empty lines")
+    if channel == "call" and {"booking_link", "review_link"} & set(slots_in(body)):
+        out.append("A call script cannot hold a link")
     if channel != "email" and subject:
-        out.append("A text message has no subject")
+        out.append("A call script has no subject" if channel == "call" else "A text message has no subject")
     if len(subject) > SUBJECT_LIMIT or "\n" in subject:
         out.append(f"The subject must be one line of at most {SUBJECT_LIMIT} characters")
     words = re.findall(r"[a-zà-ÿ]+", bare.lower())

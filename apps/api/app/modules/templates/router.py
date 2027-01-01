@@ -107,8 +107,8 @@ def _log(db: Session, p: Scope, what: str) -> None:
 
 def _where(db: Session, t: MessageTemplate) -> str:
     """Which message, for the audit log."""
-    kind = {"email": "an email", "whatsapp": "a WhatsApp"}.get(t.channel, "a text")
-    return (f"{kind} message ({t.purpose}, "
+    kind = {"email": "an email message", "whatsapp": "a WhatsApp message", "call": "a call script"}.get(t.channel, "a text message")
+    return (f"{kind} ({t.purpose}, "
             f"{service.readable(db, t.tenant_id, t.segment_key)}, version {t.version})")
 
 

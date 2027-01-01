@@ -1,4 +1,5 @@
-"""Text written by our own code for one patient: the call script and summary staff read, and the brand voice preview.
+"""Text written by our own code for one patient: the summary staff read, the standard call script for a clinic without an
+approved one, and the brand voice preview.
 
 No AI, and never sent to a patient: texts and emails come from approved templates only (see service.py).
 """

@@ -37,7 +37,9 @@ PURPOSES = {
     "outreach": "reactivation", "reactivation": "reactivation", "recall": "reminder", "package_expiry": "package",
     "review_request": "review", "nurture_thanks": "thanks", "nurture_reminder": "reminder", "nurture_followup": "followup",
 }
-CHANNELS = ("sms", "email", "whatsapp")
+# Call scripts come from the same pool. The nurture step "Call" is for a client who is due and has not booked.
+CALL_PURPOSES = {**PURPOSES, "nurture_call": "followup"}
+CHANNELS = ("sms", "email", "whatsapp")  # what is sent. A call script is read out by staff
 # What we ask Meta to approve a WhatsApp message as. Utility is only for something about a visit the patient had, without an
 # invitation to come back or to buy. Meta has the last word and can change it later; MessageTemplate.wa_category follows it.
 # https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/template-categorization/
@@ -148,6 +150,8 @@ def _finish(tpl: MessageTemplate, c: "_Context", voice: "brand.BrandVoice") -> d
            "made": {"segment_key": tpl.segment_key, "source": tpl.source if tpl.source == "ai" or not tpl.job_id else "ai_changed", "approved_by": approved_by(tpl),
                     "names": {f[k]: c.visit.names.get(f[k], "") for k in ("service", "group", "staff") if k in f},
                     "details": {s: values.get(s) or "" for s in slots}}}
+    if tpl.channel == "call":
+        out["script"] = out.pop("body")
     if tpl.channel == "whatsapp":
         out["values"] = [values.get(s) or "" for s in whatsapp_send.slots_in_order(body)]  # what fills Meta's {{1}}, {{2}} ...
     if tpl.channel == "email":
@@ -179,7 +183,7 @@ def _sent_families(db: Session, patient_id: uuid.UUID, now: datetime) -> dict[uu
 def _purpose(action, tenant: Tenant, now: datetime) -> str | None:
     """What the message is for. A reminder says the visit is coming up, so a client who is already due gets the
     follow-up wording. That happens on the first run after an import, or when a card waits for days."""
-    purpose, due_on = PURPOSES.get(action.kind), (action.meta or {}).get("due_on")
+    purpose, due_on = CALL_PURPOSES.get(action.kind), (action.meta or {}).get("due_on")
     if purpose == "reminder" and due_on:
         today = now.astimezone(ZoneInfo(tenant.timezone or "UTC")).date()
         if date.fromisoformat(due_on) <= today:
@@ -207,7 +211,7 @@ def select_template(db: Session, c: _Context, channel: str, exclude: Collection[
         gw = whatsapp_send.gateway(db, c.tenant)
         pool = [t for t in pool if whatsapp_send.usable(gw, t.wa_account)]
     pool = [t for t in pool if t.id not in exclude and segments.fits(c.visit.traits, t.level, t.segment_key) and all(c.values.get(s) for s in t.required_slots)
-            and (c.purpose in REPEATABLE or t.family_id not in c.recent)]
+            and (c.purpose in REPEATABLE or channel == "call" or t.family_id not in c.recent)]
     if not pool:
         return None
     used = dict(db.execute(select(actions.Action.template_id, func.count()).where(
@@ -220,6 +224,22 @@ def select_template(db: Session, c: _Context, channel: str, exclude: Collection[
                               hashlib.sha256(f"{c.patient.id}{t.id}".encode()).hexdigest()))
 
 
+def _call(db: Session, action, tenant: Tenant, patient, c: _Context | None, voice: "brand.BrandVoice",
+          exclude: Collection[uuid.UUID] = ()) -> tuple[str, dict]:
+    """(short line for staff, call draft). The script is an approved one from the pool. Without one it is the standard script
+    of our own code, so staff can always call."""
+    local = local_draft({
+        "clinic_name": tenant.name, "booking_url": tenant_setting(tenant, "booking_url") or None,
+        "review_url": tenant_setting(tenant, "review_url") or None, "patient_first_name": patient.first_name,
+        "kind": action.kind, "main_treatment": patient.main_treatment, "context": action.context,
+        "language": tenant_lang(tenant), "nurture": action.meta or None}, voice)
+    tpl = (select_template(db, c, "call", exclude) or (select_template(db, c, "call") if exclude else None)) if c else None
+    draft = _finish(tpl, c, voice) if tpl else {"script": local.call_script, "made": {"standard": True}}
+    if action.channel == "call" and (action.meta or {}).get("instructions"):  # the clinic's own note for the front desk
+        draft["script"] += f"\n\n{action.meta['instructions']}"
+    return local.action_text[:120], {**draft, "summary": " ".join(local.call_summary.split())[:400], "script": draft["script"][:2000]}
+
+
 def _write(db: Session, action, exclude: Collection[uuid.UUID] = (), now: datetime | None = None,
            keep: dict | None = None) -> str:
     """Fill the card: a text and an email from the pool, and a call script. "ok", or "no_template". `keep`: messages
@@ -230,28 +250,20 @@ def _write(db: Session, action, exclude: Collection[uuid.UUID] = (), now: dateti
     voice = brand.get_voice(db, tenant.id)
     c = _context(db, action, tenant, patient, now)
     drafts: dict = dict(keep or {})
-    for ch in _channels(tenant) if c else ():
+    for ch in _channels(tenant) if c and action.kind in PURPOSES else ():
         if ch in drafts:
             continue
         tpl = select_template(db, c, ch, exclude) or (select_template(db, c, ch) if exclude else None)
         if tpl:
             drafts[ch] = _finish(tpl, c, voice)
-    call = local_draft({
-        "clinic_name": tenant.name, "booking_url": tenant_setting(tenant, "booking_url") or None,
-        "review_url": tenant_setting(tenant, "review_url") or None, "patient_first_name": patient.first_name,
-        "kind": action.kind, "main_treatment": patient.main_treatment, "context": action.context,
-        "language": tenant_lang(tenant), "nurture": action.meta or None}, voice)
-    script = call.call_script
-    if action.channel == "call" and (action.meta or {}).get("instructions"):  # the clinic's own note for the front desk
-        script += f"\n\n{action.meta['instructions']}"
-    drafts["call"] = {"summary": " ".join(call.call_summary.split())[:400], "script": script[:2000]}
+    action_text, drafts["call"] = _call(db, action, tenant, patient, c, voice, exclude)
 
     channel = action.channel
     if channel in CHANNELS and channel not in drafts:  # no template for this one: the other message, if allowed
         ok = {o["key"] for o in actions.channel_options(patient, tenant) if o["available"]}
         channel = next((ch for ch in CHANNELS if ch in drafts and ch in ok), channel)
     main = drafts["call"] if channel not in CHANNELS else drafts.get(channel) or {}
-    actions.apply_draft(db, action, action_text=call.action_text[:120], body=main.get("body") or main.get("summary"),
+    actions.apply_draft(db, action, action_text=action_text, body=main.get("body") or main.get("summary"),
                         subject=main.get("subject"), call_script=main.get("script"), sentiment=None, channel=channel,
                         model=actions.TEMPLATE_POOL, fallback=False, drafts=drafts)
     missing = channel in CHANNELS and channel not in drafts
@@ -367,6 +379,22 @@ def _reopen_less_specific(db: Session, new: MessageTemplate) -> list[uuid.UUID]:
     return _reopen(db, hits)
 
 
+def _renew_calls(db: Session, tenant_id: uuid.UUID, purpose: str) -> None:
+    """A call script came into use or went out of use: choose again for the cards that wait. Only the script changes, so the
+    message on the card, also one staff edited, stays as it is."""
+    a, now, tenant, voice = actions.Action, _now(), get_tenant(db, tenant_id), brand.get_voice(db, tenant_id)
+    kinds = [k for k, p in CALL_PURPOSES.items() if p == purpose or (purpose == "followup" and p == "reminder")]
+    for card in db.scalars(select(a).where(
+            a.tenant_id == tenant_id, a.status == "awaiting_approval", a.source.in_(actions.TEMPLATE_SOURCES), a.kind.in_(kinds),
+            a.drafts["call"].is_not(None)).order_by(a.priority.desc(), a.id).limit(REOPEN_LIMIT).with_for_update(skip_locked=True)).all():
+        patient = patients.get_patient(db, tenant_id, card.patient_id)
+        _, draft = _call(db, card, tenant, patient, _context(db, card, tenant, patient, now), voice)
+        card.drafts = {**card.drafts, "call": draft}
+        if card.channel == "call":
+            actions.use_draft(card, "call")
+    db.flush()
+
+
 def _reopen_using(db: Session, template_id: uuid.UUID) -> list[uuid.UUID]:
     """Unsent, unedited cards that hold this template on any channel. An edited card keeps the text staff wrote."""
     ref = str(template_id)
@@ -469,6 +497,13 @@ def approve(db: Session, tenant_id: uuid.UUID, template_id: uuid.UUID, by: str) 
 def _put_in_use(db: Session, t: MessageTemplate) -> list[uuid.UUID]:
     """The older versions of this message make way for it. Returns cards to write again."""
     again: list[uuid.UUID] = []
+    if t.channel == "call":
+        for old in db.scalars(select(MessageTemplate).where(MessageTemplate.family_id == t.family_id, MessageTemplate.id != t.id,
+                                                            MessageTemplate.status == "approved").with_for_update()).all():
+            old.status, old.retired_at = "retired", _now()
+        db.flush()
+        _renew_calls(db, t.tenant_id, t.purpose)
+        return again
     for old in db.scalars(select(MessageTemplate).where(MessageTemplate.family_id == t.family_id, MessageTemplate.id != t.id,
                                                         MessageTemplate.status == "approved").with_for_update()).all():
         again += _retire(db, old)
@@ -665,6 +700,9 @@ def edit(db: Session, tenant_id: uuid.UUID, template_id: uuid.UUID, *, subject: 
 def _retire(db: Session, t: MessageTemplate) -> list[uuid.UUID]:
     t.status, t.retired_at = "retired", _now()
     db.flush()
+    if t.channel == "call":
+        _renew_calls(db, t.tenant_id, t.purpose)
+        return []
     return _reopen_using(db, t.id)
 
 
@@ -708,7 +746,9 @@ def build_spec(*, purpose: str, channel: str, language: str, level: int, key: st
         slots.append("injector_name")
     if purpose == "reactivation" and f.get("lapse_window"):
         slots.append("time_since_visit")
-    if purpose == "review":
+    if channel == "call":
+        pass  # nobody reads a link out on the phone
+    elif purpose == "review":
         slots.append("review_link")
     elif booking_link:  # clinics without a booking link cannot use these templates
         slots.append("booking_link")
@@ -716,7 +756,7 @@ def build_spec(*, purpose: str, channel: str, language: str, level: int, key: st
         purpose=purpose, channel=channel, language=language, category=f.get("category"), sensitive=sensitive,
         treatment=None if sensitive else f.get("treatment"), lapse_window=f.get("lapse_window"), visit_tier=f.get("visit_tier"),
         injector_on_record=bool(f.get("injector_on_record") or f.get("staff")), missed_last_visit=bool(f.get("missed")), slots=tuple(slots),
-        max_characters={"sms": 220, "whatsapp": 500}.get(channel, 900), count=count)
+        max_characters={"sms": 220, "whatsapp": 500, "call": 600}.get(channel, 900), count=count)
 
 
 def prepare_job(db: Session, tenant_id: uuid.UUID, *, purpose: str, channel: str, language: str, level: int, key: str, by: str,

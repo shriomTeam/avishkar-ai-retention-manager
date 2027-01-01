@@ -40,7 +40,7 @@ export default function CriteriaPage() {
   const full = live.length >= c.max_versions;
   const review = (m: Message) => m.status === "in_review", asked = (m: Message) => m.status === "approved" && !inUse(m);
   const done = c.messages.some(review) ? 2 : c.messages.some(inUse) ? 4 : c.messages.some(asked) ? 3 : 1;
-  const channels: Channel[] = ["sms", "email", "whatsapp"];
+  const channels: Channel[] = ["sms", "email", "whatsapp", "call"];
   const desc = conditions(t, c.segment_key, c.names);
 
   const rename = async () => {
@@ -81,6 +81,8 @@ export default function CriteriaPage() {
       {channel === "whatsapp" && <p className="tpl__waiting">{t("A WhatsApp message is approved twice: by you, then by WhatsApp. It is used only after both, and the clinic cannot change its words.")}
         {!c.whatsapp && <> <strong>{t("This clinic has no WhatsApp number yet. You can write and approve messages now. We send them to WhatsApp for approval once a number is connected.")}</strong></>}</p>}
 
+      {channel === "call" && <p className="tpl__waiting">{t("The clinic's staff read this out when they call a patient. It is never sent. Until you approve one, they see our standard call script.")}</p>}
+
       <div className="make">
           <div className="make__way">
             <div className="make__title"><i className="ti ti-pencil" aria-hidden="true" /> {t("Write it yourself")}</div>
@@ -96,8 +98,8 @@ export default function CriteriaPage() {
       </div>
       {full && <p className="tpl__waiting">{t("There are {n} versions here, which is the most. Stop using one to add another.", { n: c.max_versions })}</p>}
 
-      {live.length === 0 ? <Empty title={channel === "sms" ? t("No text yet") : channel === "email" ? t("No email yet") : t("No WhatsApp message yet")}
-        text={c.fallback ? t("Until you approve one, these patients have no message.") : t("Until you approve one, these patients get the message of wider criteria.")} /> : (
+      {live.length === 0 ? <Empty title={channel === "sms" ? t("No text yet") : channel === "email" ? t("No email yet") : channel === "whatsapp" ? t("No WhatsApp message yet") : t("No call script yet")}
+        text={c.fallback ? channel === "call" ? t("Until you approve one, staff see our standard call script.") : t("Until you approve one, these patients have no message.") : t("Until you approve one, these patients get the message of wider criteria.")} /> : (
         <>
           <div className="tpl__bar">
             <span className="crit__hint">{live.filter(inUse).length > 1 ? t("With several approved versions, patients are split evenly between them.") : ""}</span>
@@ -239,8 +241,8 @@ function DraftModal({ id, channel, language, left, about, rules, noLink, onClose
         {at === "form" ? <>
           <label className="field">{t("How many versions")}<select className="input" value={count} onChange={(e) => setCount(Number(e.target.value))}>
             {[1, 2, 3].filter((n) => n <= left).map((n) => <option key={n} value={n}>{n}</option>)}</select></label>
-          <label className="upload__consent"><input type="checkbox" checked={link} disabled={noLink} onChange={(e) => setLink(e.target.checked)} />
-            <span>{noLink ? t("The clinic has not added a booking link in its Settings.") : t("Leave a place for the booking link")}</span></label>
+          {channel !== "call" && <label className="upload__consent"><input type="checkbox" checked={link} disabled={noLink} onChange={(e) => setLink(e.target.checked)} />
+            <span>{noLink ? t("The clinic has not added a booking link in its Settings.") : t("Leave a place for the booking link")}</span></label>}
         </> : (
           <ol className="live" aria-live="polite">
             <LiveStep stage={job ? "done" : error ? "failed" : "now"} title={t("Read your criteria")}><div className="live__text">{about}</div></LiveStep>

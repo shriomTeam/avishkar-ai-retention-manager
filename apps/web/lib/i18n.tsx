@@ -122,8 +122,9 @@ export const useLang = () => useContext(Ctx);
 
 export function LangToggle({ className }: { className?: string }) {
   const { lang, setLang } = useContext(Ctx);
+  // translate="no": on a French page a browser translates the label "EN" (French for "in") and shows "IN".
   return (
-    <div className={`langtoggle${className ? " " + className : ""}`} role="group" aria-label={lang === "fr" ? "Langue" : "Language"}>
+    <div className={`langtoggle notranslate${className ? " " + className : ""}`} translate="no" role="group" aria-label={lang === "fr" ? "Langue" : "Language"}>
       {(["en", "fr"] as const).map((l) => (
         <button key={l} type="button" className={l === lang ? "langtoggle__on" : undefined} aria-pressed={l === lang}
           lang={l} onClick={() => setLang(l)} title={l === "en" ? "English" : "Français"}>{l.toUpperCase()}</button>
