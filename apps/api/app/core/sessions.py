@@ -25,18 +25,22 @@ class LoginSession(Base):
     user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("retention.users.id", ondelete="CASCADE"), index=True)
     admin_email: Mapped[str | None] = mapped_column(String(320), index=True)
+    # Set only on a support session: the clinic a platform admin opened. Their /admin session leaves it empty.
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("retention.tenants.id", ondelete="CASCADE"))
     created_at: Mapped[datetime] = created_col()
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
-def start(db: Session, *, hours: int, user_id: uuid.UUID | None = None, admin_email: str | None = None) -> LoginSession:
+def start(db: Session, *, hours: int, user_id: uuid.UUID | None = None, admin_email: str | None = None,
+          tenant_id: uuid.UUID | None = None) -> LoginSession:
     now = now_utc()
     mine = LoginSession.user_id == user_id if user_id else LoginSession.admin_email == admin_email
     # Tidy up this person's dead sessions while we are here.
     db.execute(delete(LoginSession).where(mine, or_(LoginSession.expires_at < now, LoginSession.revoked_at.is_not(None))))
-    s = LoginSession(user_id=user_id, admin_email=admin_email, created_at=now, last_seen_at=now,
+    s = LoginSession(user_id=user_id, admin_email=admin_email, tenant_id=tenant_id, created_at=now, last_seen_at=now,
                      expires_at=now + timedelta(hours=hours))
     db.add(s)
     db.flush()

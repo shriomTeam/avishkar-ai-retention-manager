@@ -458,7 +458,7 @@ def opt_out_patient(patient_id: uuid.UUID, body: OptOutBody, p: Principal = Depe
         mark = patients.mark_sms_opted_out if body.channel == "sms" else patients.mark_email_opted_out
         mark(db, patient.id, source="staff")
     audit.record(db, p.tenant_id, "unsubscribed", f"{p.email} recorded that {patient.full_name} wants no more {body.channel}",
-                 actor_type="user", actor_id=str(p.user_id), patient_id=patient.id)
+                 actor_type=p.actor_type, actor_id=p.actor_id, patient_id=patient.id)
     return {"ok": True}
 
 
@@ -478,5 +478,5 @@ def whatsapp_opt_in(patient_id: uuid.UUID, body: WhatsAppOptInBody, p: Principal
     if not patients.record_whatsapp_consent(db, patient, f"staff_{body.how}"):
         raise HTTPException(409, "This patient stopped WhatsApp messages. Only they can turn them on again, by sending START there")
     audit.record(db, p.tenant_id, "whatsapp_opt_in", f"{p.email} recorded that the patient agreed to WhatsApp messages",
-                 actor_type="user", actor_id=str(p.user_id), patient_id=patient.id, meta={"how": body.how})
+                 actor_type=p.actor_type, actor_id=p.actor_id, patient_id=patient.id, meta={"how": body.how})
     return {"ok": True}

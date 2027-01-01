@@ -48,3 +48,24 @@ def export_pdf(group: str | None = None, days: int = Query(30, ge=1, le=365),
     title = f"Audit report - {get_tenant(db, p.tenant_id).name} - last {days} days"
     return Response(service.to_pdf(events, title, _names(db, p.tenant_id, events)), media_type="application/pdf",
                     headers={"Content-Disposition": 'attachment; filename="audit-report.pdf"'})
+
+
+@router.get("/access")
+def access(who: str | None = None, patients_only: bool = False, days: int = Query(7, ge=1, le=365),
+           p: Principal = Depends(require(perm.AUDIT_VIEW)), db: Session = Depends(get_db)):
+    """Who looked at a patient's record, this clinic's own staff and Avishkar alike.
+
+    The Audit log above says what happened. This says who saw it, which an audit log of changes cannot.
+    Rows hold patient ids; the name is looked up here, the same way the Audit log does it.
+    """
+    rows = service.access_log(db, tenant_id=p.tenant_id, email=who, patients_only=patients_only, days=days)
+    names = _names(db, p.tenant_id, rows)
+    return {
+        "entries": [{
+            "id": str(r.id), "at": r.at.isoformat(), "who": r.email, "is_avishkar": r.actor_kind == "platform",
+            "kind": r.kind, "method": r.method, "path": r.path,
+            "patient": names.get(r.patient_id) if r.patient_id else None,
+            "patient_id": str(r.patient_id) if r.patient_id else None,
+        } for r in rows],
+        "people": service.access_log_people(db, p.tenant_id, days),
+    }

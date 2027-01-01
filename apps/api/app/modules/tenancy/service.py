@@ -45,7 +45,7 @@ def lock_users(db: Session, tenant_id: uuid.UUID) -> list[User]:
 
 
 BUILT_IN_ROLES = ("owner", "staff")
-RESERVED_ROLE_NAMES = ("owner", "account owner", "staff", "front desk", "support")
+RESERVED_ROLE_NAMES = ("owner", "account owner", "staff", "front desk", "support", "platform")
 MAX_ROLES = 20
 
 

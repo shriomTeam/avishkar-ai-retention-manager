@@ -105,6 +105,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
         </aside>
         <main className="main">
           <div className="langbar"><LangToggle /></div>
+          {me.user.platform && (
+            <div className="demo-banner" role="status">
+              <strong>You are in this clinic as Avishkar support.</strong>{" "}
+              You are not part of this team, and everything you do here is written to the clinic&apos;s activity log.
+            </div>
+          )}
           {me.tenant.demo?.enabled && (
             <div className="demo-banner" role="status">
               <strong>{t("Demo mode is on.")}</strong>{" "}

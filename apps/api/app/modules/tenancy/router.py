@@ -20,6 +20,7 @@ from app.core.security import (
     create_session_token,
     current_principal,
     end_session,
+    read_session,
     require,
 )
 from app.modules import audit, reports
@@ -109,10 +110,16 @@ def login_dev(body: DevLogin, response: Response, db: Session = Depends(get_db))
 
 @router.post("/auth/logout")
 def logout(request: Request, response: Response, db: Session = Depends(get_db)):
-    user_id = end_session(db, request.cookies.get(COOKIE_NAME))
+    token = request.cookies.get(COOKIE_NAME)
+    s = read_session(db, token)  # read before revoking: a support session names the clinic it was opened for
+    support = (s.tenant_id, s.admin_email) if s is not None and s.user_id is None and s.tenant_id else None
+    user_id = end_session(db, token)
     user = service.get_user(db, user_id) if user_id else None
     if user:
         audit.record(db, user.tenant_id, "logout", f"{user.email} signed out", actor_type="user", actor_id=str(user.id))
+    elif support:
+        audit.record(db, support[0], "platform_access_ended", f"Avishkar support left the clinic ({support[1]})",
+                     actor_type="user", actor_id=f"platform admin {support[1]}")
     response.delete_cookie(COOKIE_NAME, path="/")
     return {"ok": True}
 
@@ -142,9 +149,10 @@ def version():
 @router.get("/me")
 def me(p: Principal = Depends(current_principal), db: Session = Depends(get_db)):
     t = service.get_tenant(db, p.tenant_id)
-    u = service.get_user_by_email(db, p.email)
+    u = None if p.platform else service.get_user_by_email(db, p.email)
     return {
-        "user": {"id": str(p.user_id), "email": p.email, "name": u.name if u else "", "role": p.role,
+        "user": {"id": str(p.user_id) if p.user_id else None, "email": p.email, "name": u.name if u else "",
+                 "role": p.role, "platform": p.platform,  # the app shows a banner while an Avishkar person is in
                  "role_name": service.get_role(db, p.tenant_id, u.custom_role_id).name if u and u.custom_role_id else None,
                  "permissions": sorted(p.permissions)},
         "tenant": {"id": str(t.id), "name": t.name, "location": t.location, "timezone": t.timezone,
@@ -177,7 +185,8 @@ def add_team_member(body: NewUser, p: Principal = Depends(require(perm.TEAM_MANA
         u = service.add_user(db, p.tenant_id, body.email, body.name, body.role, body.role_id)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
-    audit.record(db, p.tenant_id, "team_add", f"{p.email} added {u.email} as {_role_label(db, p.tenant_id, u)}", actor_type="user", actor_id=str(p.user_id))
+    audit.record(db, p.tenant_id, "team_add", f"{p.email} added {u.email} as {_role_label(db, p.tenant_id, u)}",
+                 actor_type=p.actor_type, actor_id=p.actor_id)
     return {"id": str(u.id)}
 
 
