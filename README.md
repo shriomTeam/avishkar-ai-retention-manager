@@ -191,7 +191,8 @@ One email belongs to one clinic. Removing an email from `PLATFORM_ADMIN_EMAILS` 
 
 ## Message templates (admin, one set per clinic)
 
-Every text and email a clinic sends comes from templates approved for that clinic, or is typed by its own staff. A platform
+Every text and email a clinic sends comes from templates approved for that clinic, or is typed by its own staff. The call
+scripts staff read out come from the same pool. A platform
 admin manages them: open `/admin` and follow the link in the clinic's row (`/admin/clinics/{id}/templates`). Each clinic has
 its own criteria, messages and AI requests (`tenant_id` on every table); nothing is shared between clinics, and the clinic
 app has no page for them. Every change is in the clinic's audit log. Messages are in the clinic's language.
@@ -207,7 +208,7 @@ app has no page for them. Every change is in the clinic's audit log. Messages ar
   clinic's own booking or review link. It cannot find a
   misspelled name or health details, which is why sharing is a choice. A text marked as personal is never stored there, also
   when the card is approved again after a failed send. Feedback never goes to the AI.
-- **No patient data goes to an AI.** `ai_agent.draft_templates` takes one closed type (`TemplateSpec`: purpose, channel,
+- **No patient data goes to an AI, ever** (also a rule in `CLAUDE.md`). `ai_agent.draft_templates` takes one closed type (`TemplateSpec`: purpose, channel,
   language, category or treatment, time since the visit, number of visits, missed the last appointment, slots). There is no free text in it, an
   unknown field raises, and each request is stored and shown on the page. `tests/test_no_patient_data_to_ai.py` runs the
   app with a fake AI and fails if a name, phone, email, note or clinic name reaches it.
@@ -235,6 +236,9 @@ app has no page for them. Every change is in the clinic's audit log. Messages ar
 - **Slots** (`{first_name}`, `{treatment_name}`...) are filled by our own code. Injectables, medical and unknown treatments are
   never named: they read "treatment". `{service_name}` is the clinic's own name for a service, for messages written by hand.
 - **No template fits:** the card says so. Staff write their own text or call.
+- **Call scripts** (channel `call`) are written, drafted and approved like a message, but hold no link and are never sent. A card
+  without an approved script shows the standard one from our own code (`local_text.py`) and says so. A new or stopped script
+  changes only the script on the cards that wait (`service._renew_calls`), never the message on them.
 - **Before sending**, the worker checks again: consent, a new booking, "do not contact", an approved template, no empty
   slot, no medicine name.
 

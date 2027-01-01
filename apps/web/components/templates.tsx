@@ -11,7 +11,7 @@ import { Modal } from "@/components/ui";
 /* Shared by the admin pages for one clinic's messages (/admin/clinics/…/templates) and "How this message was made" on the
    clinic's cards. */
 
-export type Channel = "sms" | "email" | "whatsapp";
+export type Channel = "sms" | "email" | "whatsapp" | "call"; // call: a script the clinic's staff read out
 export type Language = "fr" | "en";
 export type Message = {
   id: string; version: number; purpose: string; channel: Channel; language: Language; segment_key: string; required_slots: string[];
@@ -65,7 +65,7 @@ export const DETAIL: Record<string, string> = {
   first_name: T("First name"), clinic_name: T("Clinic"), treatment_name: T("Treatment"), service_name: T("Service name"), time_since_visit: T("Time since the last visit"),
   injector_name: T("Practitioner"), booking_link: T("Booking link"), review_link: T("Review link"),
 };
-export const CHANNEL: Record<Channel, string> = { sms: T("Text"), email: T("Email"), whatsapp: T("WhatsApp") };
+export const CHANNEL: Record<Channel, string> = { sms: T("Text"), email: T("Email"), whatsapp: T("WhatsApp"), call: T("Call script") };
 /** We may send it: approved here, and for WhatsApp also there. */
 export const inUse = (m: Message) => m.status === "approved" && (m.channel !== "whatsapp" || m.wa_status === "approved");
 export const LANG: Record<Language, string> = { en: T("English"), fr: T("French") };
@@ -180,7 +180,7 @@ export function MessageCard({ m, values, where, missing, noNumber, onChanged }: 
         {m.source === "ai" ? t("Drafted by AI") : m.source === "starter" ? t("Starter message") : t("Written by hand")} · {m.created_by} · {ago(m.created_at)}{m.version > 1 && ` · ${t("version {n}", { n: m.version })}`}
       </div>
       {m.reviewed_by && m.status !== "in_review" && <div className="note__context">{m.status === "rejected" ? t("Rejected by {who}", { who: m.reviewed_by })
-        : `${m.approved_by === "clinic" ? t("Approved by the clinic ({who})", { who: m.reviewed_by }) : t("Approved by {who}", { who: m.reviewed_by })} · ${tn(m.sent, "sent {n} time", "sent {n} times")}`}</div>}
+        : `${m.approved_by === "clinic" ? t("Approved by the clinic ({who})", { who: m.reviewed_by }) : t("Approved by {who}", { who: m.reviewed_by })} · ${m.channel === "call" ? tn(m.sent, "{n} call made with it", "{n} calls made with it") : tn(m.sent, "sent {n} time", "sent {n} times")}`}</div>}
       {m.channel === "whatsapp" && m.status === "approved" && (
         <div className="note__context"><span className={`crit__pill${m.wa_status === "approved" ? " crit__pill--ok" : " crit__pill--wait"}`}>{t(!m.wa_status && noNumber ? WAITS : WA[m.wa_status ?? "error"])}</span>
           {m.wa_category && <> {m.wa_category === "utility" ? t("Category at WhatsApp: utility") : t("Category at WhatsApp: marketing")}</>}
@@ -305,13 +305,14 @@ export function WriteModal({ title, note, channel, language, subject: s0 = "", b
   return (
     <Modal title={title} sub={`${t(CHANNEL[channel])} · ${t(LANG[language])}. ${note}`} onClose={onClose}>
       {channel === "email" && <label className="field">{t("Subject")}<input className="input" maxLength={200} value={subject} onChange={(e) => setSubject(e.target.value)} /></label>}
-      <label className="field">{t("Message")}
+      <label className="field">{channel === "call" ? t("Call script") : t("Message")}
         <textarea ref={area} className="input tpl__text" rows={channel === "email" ? 8 : 5} maxLength={2000} value={body} onChange={(e) => setBody(e.target.value)} /></label>
       <div className="slots" role="group" aria-label={t("Put in a patient detail")}>
-        {Object.entries(DETAIL).map(([key, name]) => <button key={key} type="button" className="slot slot--btn" disabled={missing.includes(key)}
+        {Object.entries(DETAIL).filter(([key]) => channel !== "call" || !key.endsWith("_link")).map(([key, name]) => <button key={key} type="button" className="slot slot--btn" disabled={missing.includes(key)}
           title={missing.includes(key) ? t("The clinic has not added this link in its Settings") : undefined} onClick={() => insert(key)}>+ {t(name)}</button>)}
       </div>
-      <p className="table__sub">{t("Our system fills these in for each patient and adds the opt-out line. No prices, promises or medicine names.")}
+      <p className="table__sub">{channel === "call" ? t("Our system fills these in for each patient, and the clinic's staff read the script out on the phone. No links, prices, promises or medicine names.")
+        : t("Our system fills these in for each patient and adds the opt-out line. No prices, promises or medicine names.")}
         {channel === "whatsapp" && ` ${t("WhatsApp also checks the wording. It refuses a message that starts with a detail, has two details side by side or has empty lines.")}`}</p>
       {body.trim() && values && <div className="tpl__example"><div className="table__sub">{t("Example, with a made-up patient")}</div><div className="tpl__body"><Filled text={body} values={values} /></div></div>}
       {error && <div className="form-error" role="alert">{error}</div>}

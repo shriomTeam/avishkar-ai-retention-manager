@@ -375,7 +375,7 @@ function Note({ card: c, view, checked, onCheck, run, refresh }: {
                         {showScript ? t("Hide call script") : t("Show call script")}</button>
                     )}
                     {(showScript || messages.length === 0) && pv.script &&
-                      <div className="note__script" style={{ marginTop: 8 }}><span className="note__preview-label">{t("Script:")}</span> {mt(pv.script)}</div>}</>
+                      <div className="note__script" style={{ marginTop: 8 }}><span className="note__preview-label">{t("Script:")}</span> {mt(pv.script)}<HowMade made={pv.made} call /></div>}</>
                 : pv.text ? <><Clamp>&ldquo;{mt(pv.text)}&rdquo;</Clamp><HowMade made={pv.made} /></> : <span className="note__none">{nothingYet}</span>}
             </div>
           ))}

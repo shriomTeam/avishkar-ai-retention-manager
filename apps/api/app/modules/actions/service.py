@@ -490,7 +490,7 @@ def apply_draft(db: Session, action: Action, *, action_text: str, body: str | No
     action.sentiment, action.ai_model, action.ai_fallback = sentiment, model, fallback
     if channel in SWITCHABLE:
         action.channel = channel
-    _set_template(action, (drafts or {}).get(action.channel) if action.channel in MESSAGE_CHANNELS else None)
+    _set_template(action, (drafts or {}).get(action.channel))
     action.status = "awaiting_approval"
     from_pool = model == TEMPLATE_POOL
     what = "Draft ready for review" if not from_pool else "Message ready for review" if body else "No approved message fits yet"
