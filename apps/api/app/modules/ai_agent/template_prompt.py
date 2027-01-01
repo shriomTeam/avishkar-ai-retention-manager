@@ -10,7 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Purpose = Literal["reactivation", "thanks", "reminder", "followup", "review", "package"]
-Channel = Literal["sms", "email", "whatsapp"]
+Channel = Literal["sms", "email", "whatsapp", "call"]
 Language = Literal["en", "fr"]
 Category = Literal["injectables", "skin", "body", "laser", "hair", "beauty", "wellness", "medical", "other"]
 Treatment = Literal[
@@ -69,6 +69,9 @@ Rules:
 - Never name a medicine or a brand, never make a medical claim, a promise of results or a guarantee.
 - No offer, discount, free item or urgency. No emojis. No digits.
 - Do not add an opt-out line or, in an email, a sign-off. The system adds them.
+- For channel "call" write the words a staff member says on the phone, in two to four short spoken sentences: the greeting, then
+  "this is {clinic_name}" ("ici {clinic_name}" in French), why they call, and one question at the end. The subject is empty.
+  Never ask the person to reply or to click, and add no stage directions.
 - Stay under "max_characters". For channels "sms" and "whatsapp" the subject is empty and the body is one paragraph.
   For "email" write 2 or 3 short paragraphs. Never put two slots next to each other without words between them.
 - Write in the language of "language" (fr: polite "vous").

@@ -84,4 +84,29 @@ STARTERS = [
     _t("package", "fr", "email", "Bonjour {first_name},\n\nIl vous reste des séances sur votre forfait chez {clinic_name} et il serait "
        "dommage de les perdre.\n\nRépondez à cet e-mail en nous indiquant le jour qui vous convient et nous vous trouverons un créneau "
        "avant son expiration.", "Il vous reste des séances"),
+    # ---- call scripts: staff read them out ----
+    _t("reactivation", "en", "call", "Hi {first_name}, this is {clinic_name}. We noticed it has been a while since your last visit and "
+       "wanted to check in. Would you like us to find a time for you to come in?"),
+    _t("reactivation", "fr", "call", "Bonjour {first_name}, ici {clinic_name}. Nous avons remarqué que votre dernière visite remonte à un "
+       "moment et voulions prendre de vos nouvelles. Souhaitez-vous que nous vous trouvions un créneau ?"),
+    _t("thanks", "en", "call", "Hi {first_name}, this is {clinic_name}. Thank you for your visit. We wanted to ask how you feel after your "
+       "{treatment_name}. Do you have any question for the team?"),
+    _t("thanks", "fr", "call", "Bonjour {first_name}, ici {clinic_name}. Merci pour votre visite. Nous voulions savoir comment vous vous "
+       "sentez après votre {treatment_name}. Avez-vous une question pour l'équipe ?"),
+    _t("reminder", "en", "call", "Hi {first_name}, this is {clinic_name}. It will soon be time for your next {treatment_name}. Would you like "
+       "us to book a time for you now?"),
+    _t("reminder", "fr", "call", "Bonjour {first_name}, ici {clinic_name}. Il sera bientôt temps de prévoir votre prochain rendez-vous. "
+       "Souhaitez-vous que nous vous réservions un créneau dès maintenant ?"),
+    _t("followup", "en", "call", "Hi {first_name}, this is {clinic_name}. Now is a good time for your next {treatment_name}, and we have not "
+       "seen a booking from you yet. Which day would work for you?"),
+    _t("followup", "fr", "call", "Bonjour {first_name}, ici {clinic_name}. C'est le bon moment pour votre prochain rendez-vous et nous n'avons "
+       "pas encore vu de réservation de votre part. Quel jour vous conviendrait ?"),
+    _t("review", "en", "call", "Hi {first_name}, this is {clinic_name}. Thank you for visiting us. If you have a minute, we would value your "
+       "honest review. May we send you the link?"),
+    _t("review", "fr", "call", "Bonjour {first_name}, ici {clinic_name}. Merci de votre visite. Si vous avez une minute, nous aimerions avoir "
+       "votre avis sincère. Pouvons-nous vous envoyer le lien ?"),
+    _t("package", "en", "call", "Hi {first_name}, this is {clinic_name}. You still have sessions left on your package, and we would not want "
+       "you to lose them. Shall we find a time for you before it expires?"),
+    _t("package", "fr", "call", "Bonjour {first_name}, ici {clinic_name}. Il vous reste des séances sur votre forfait et il serait dommage de "
+       "les perdre. Voulez-vous que nous vous trouvions un créneau avant son expiration ?"),
 ]

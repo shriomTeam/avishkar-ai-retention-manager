@@ -72,7 +72,7 @@ export default function TemplatesPage() {
           {d.criteria.length === 0 && (
             <div className="card tpl__start">
               <h2 className="h3">{t("Start here")}</h2>
-              <p>{t("Patient cards have no message until you approve one. The starter messages are ready-made texts and emails for any patient. Read them, change what you like, and approve them.")}</p>
+              <p>{t("Patient cards have no message until you approve one. The starter messages are ready-made texts, emails and call scripts for any patient. Read them, change what you like, and approve them.")}</p>
               <div className="tpl__tools">
                 <button className="conn__btn conn__btn--primary tpl__primary" disabled={adding} onClick={starters}>{adding ? t("Adding…") : t("Add starter messages")}</button>
                 <button className="conn__btn" onClick={() => setBuilding(NEW)}>{t("Create my own criteria")}</button>

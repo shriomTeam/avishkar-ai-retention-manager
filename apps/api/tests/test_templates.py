@@ -125,9 +125,9 @@ def test_every_starter_passes_the_checks_and_covers_every_purpose():
     for s in STARTERS:
         assert checks.problems(subject=s["subject"], body=s["body"], channel=s["channel"], language=s["language"]) == [], s["body"]
     have = {(s["purpose"], s["language"], s["channel"]) for s in STARTERS}
-    assert have == {(p, lang, ch) for p in set(pool.PURPOSES.values()) for lang in ("en", "fr") for ch in ("sms", "email")}
+    assert have == {(p, lang, ch) for p in set(pool.PURPOSES.values()) for lang in ("en", "fr") for ch in ("sms", "email", "call")}
     for p, lang, ch in have:  # at least one that any clinic can use, with no booking link and no visit date on record
-        need = {"first_name", "clinic_name", "treatment_name"} | ({"review_link"} if p == "review" else set())
+        need = {"first_name", "clinic_name", "treatment_name"} | ({"review_link"} if p == "review" and ch != "call" else set())
         assert any(set(checks.slots_in(s["subject"], s["body"])) <= need for s in STARTERS if (s["purpose"], s["language"], s["channel"]) == (p, lang, ch))
 
 

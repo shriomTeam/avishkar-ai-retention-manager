@@ -23,7 +23,7 @@ class MessageTemplate(Base):
     version: Mapped[int] = mapped_column(Integer, default=1)
     tenant_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("retention.tenants.id"))
     purpose: Mapped[str] = mapped_column(String(16))
-    channel: Mapped[str] = mapped_column(String(8))  # sms | email | whatsapp
+    channel: Mapped[str] = mapped_column(String(8))  # sms | email | whatsapp | call (a script staff read out)
     language: Mapped[str] = mapped_column(String(4))
     level: Mapped[int] = mapped_column(SmallInteger)  # 1 most specific ... 5 universal
     segment_key: Mapped[str] = mapped_column(String(160))

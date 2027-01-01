@@ -3,15 +3,16 @@
 import { useT } from "@/lib/i18n";
 import { conditions, DETAIL } from "@/components/templates";
 
-export type Made = { edited?: boolean; segment_key?: string; source?: string; approved_by?: string; details?: Record<string, string>; names?: Record<string, string> };
+export type Made = { edited?: boolean; standard?: boolean; segment_key?: string; source?: string; approved_by?: string; details?: Record<string, string>; names?: Record<string, string> };
 
-export function HowMade({ made }: { made?: Made | null }) {
+export function HowMade({ made, call = false }: { made?: Made | null; call?: boolean }) {
   const { t } = useT();
   if (!made) return null;
   return (
     <details className="made">
-      <summary>{t("How this message was made")}</summary>
-      {made.edited ? <ol><li>{t("Your team wrote or changed this text.")}</li><li>{t("No patient data was sent to an AI to make this message.")}</li></ol> : (
+      <summary>{call ? t("How this script was made") : t("How this message was made")}</summary>
+      {made.standard ? <ol><li>{t("This is our standard call script. It is used until a call script is approved for your clinic.")}</li><li>{t("Our system put in the patient's details from your records. No patient data was sent to an AI.")}</li></ol>
+        : made.edited ? <ol><li>{t("Your team wrote or changed this text.")}</li><li>{t("No patient data was sent to an AI to make this message.")}</li></ol> : (
         <ol>
           <li>{t("This patient fits the message for:")} <strong>{conditions(t, made.segment_key ?? "universal", made.names) || t("Any patient")}</strong></li>
           <li>{made.source === "ai" ? t("The AI drafted the wording for that group in general. It knew nothing about this patient.")

@@ -101,6 +101,8 @@ const EXACT: Record<string, string> = {
   "Holds its own opt-out line: the system adds it": "Contient sa propre mention de désinscription : le système l'ajoute",
   "The email has no subject": "L'e-mail n'a pas d'objet",
   "A text message has no subject": "Un SMS n'a pas d'objet",
+  "A call script has no subject": "Un script d'appel n'a pas d'objet",
+  "A call script cannot hold a link": "Un script d'appel ne peut pas contenir de lien",
   "Does not look like French": "Ne semble pas être en français",
   "Does not look like English": "Ne semble pas être en anglais",
   "Almost the same as another message for these patients": "Presque identique à un autre message pour ces patients",

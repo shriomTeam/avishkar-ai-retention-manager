@@ -121,7 +121,8 @@ def _previews(a: Action) -> list[dict]:
             out.append({"channel": ch, "label": "Email", "subject": d.get("subject"), "text": d.get("body") or "",
                         "made": service.how_made(a, ch)})
         else:
-            out.append({"channel": ch, "label": "Call", "text": d.get("summary") or a.context, "script": d.get("script")})
+            out.append({"channel": ch, "label": "Call", "text": d.get("summary") or a.context, "script": d.get("script"),
+                        "made": service.how_made(a, ch)})
     return out
 
 
