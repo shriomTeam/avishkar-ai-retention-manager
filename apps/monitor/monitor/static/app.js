@@ -10,7 +10,9 @@
   const EVENTS = {
     send_failed: "Send failed", send_retry: "Send retried", delivery_failed: "Delivery failed", ai_failed: "AI call failed",
     sync_failed: "Sync failed", webhook_event_failed: "Webhook not processed", webhook_rejected: "Webhook rejected",
-    dispatch_failed: "Queue hand-off failed", job_start_failed: "Job did not start", job_finished: "Job finished",
+    dispatch_failed: "Queue hand-off failed", job_start_failed: "Job did not start", job_finished: "Job finished", send_unconfirmed: "Send not confirmed",
+    whatsapp_disconnected: "WhatsApp disconnected", whatsapp_reconnected: "WhatsApp reconnected",
+    whatsapp_template_failed: "WhatsApp template failed", whatsapp_template_stopped: "WhatsApp template stopped",
     unhandled_error: "Unexpected error", http_5xx: "Server error", container_error: "Service crashed",
   };
   const state = { me: null, range: "24h", clinic: "", tab: "rules", logs: { service: "", name: "", severity: "" }, open: 0 };
@@ -156,8 +158,8 @@
   }
 
   function dashboardPage(d) {
-    const sms = d.messages.channels.sms, email = d.messages.channels.email;
-    const total = (k) => sms[k] + email[k];
+    const { sms, email, whatsapp } = d.messages.channels;
+    const total = (k) => sms[k] + email[k] + whatsapp[k];
     const work = d.work;
     const label = RANGES.find((r) => r[0] === d.range)[1];
     return [
@@ -184,7 +186,7 @@
           barChart(d.series, d.bucket)),
         h("div", { class: "card" }, h("div", { class: "card__head" }, h("span", { class: "card__name" }, "By channel")),
           table([["Channel"], ["Waiting", "num"], ["Sent", "num"], ["Delivered", "num"], ["Failed", "num"]],
-            [["SMS", sms], ["Email", email]].map(([name, c]) => [h("strong", {}, name), num(c.queued), num(c.sent + c.delivered), num(c.delivered),
+            [["SMS", sms], ["Email", email], ["WhatsApp", whatsapp]].map(([name, c]) => [h("strong", {}, name), num(c.queued), num(c.sent + c.delivered), num(c.delivered),
               h("span", { class: c.failed ? "bad-num" : "" }, num(c.failed))]), ["", ""]))),
 
       h("h2", { class: "h2" }, "Work in progress"),

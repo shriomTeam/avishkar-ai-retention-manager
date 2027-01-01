@@ -15,6 +15,16 @@ def _scope(tenant_id: str | None, column: str = "tenant_id") -> str:
     return f" and {column} = cast(:tenant as uuid)" if tenant_id else ""
 
 
+def whatsapp_broken(db: Session, now: datetime) -> dict[str, tuple[str, str | None]]:
+    """{clinic id: (state, error code)} for WhatsApp numbers that cannot send. A number a person disconnected is not a problem."""
+    rows = db.execute(text("""
+        select tenant_id, case when status = 'connected' then 'needs_reconnect' else status end state, last_error
+        from retention.whatsapp_accounts
+        where status in ('needs_attention', 'needs_reconnect')
+           or (status = 'connected' and token_expires_at <= :now)"""), {"now": now})
+    return {str(r.tenant_id): (r.state, r.last_error) for r in rows}
+
+
 def failed_messages(db: Session, channel: str, since: datetime) -> dict[str, int]:
     rows = db.execute(text("""
         select tenant_id, count(*) n from retention.messages
@@ -28,7 +38,7 @@ STUCK = {
     "late_sends": """
         select a.tenant_id, count(distinct a.id) n from retention.actions a
         left join retention.outbox o on o.action_id = a.id and o.kind = 'send'
-        where a.status = 'approved' and a.channel in ('sms', 'email') and coalesce(o.run_at, a.approved_at) < :before
+        where a.status = 'approved' and a.channel in ('sms', 'email', 'whatsapp') and coalesce(o.run_at, a.approved_at) < :before
         group by a.tenant_id""",
     "ai_stuck": """
         select tenant_id, count(*) n from retention.actions
@@ -47,7 +57,7 @@ def stuck(db: Session, kind: str, now: datetime, minutes: int) -> dict[str, int]
 def message_totals(db: Session, since: datetime, tenant_id: str | None) -> dict:
     """{channel: {queued, sent, delivered, failed}} for outgoing, and the number of replies received."""
     params = {"since": since, "tenant": tenant_id}
-    out = {c: {"queued": 0, "sent": 0, "delivered": 0, "failed": 0} for c in ("sms", "email")}
+    out = {c: {"queued": 0, "sent": 0, "delivered": 0, "failed": 0} for c in ("sms", "email", "whatsapp")}
     rows = db.execute(text(f"""
         select channel, status, count(*) n from retention.messages
         where direction = 'out' and created_at >= :since{_scope(tenant_id)} group by channel, status"""), params)

@@ -71,6 +71,7 @@ gcloud iam service-accounts add-iam-policy-binding retention-dev-push@avishkar-m
 
 | Variable | Meaning |
 |---|---|
+| `CELL` | Cell name shown in alerts and on the dashboard, for example `prod-eu`. Empty: `ENV` is shown |
 | `ALLOWED_EMAILS` | Who can open the dashboard (comma separated) |
 | `SLACK_WEBHOOK_URL` | Slack incoming webhook. Empty: no Slack |
 | `ALERT_EMAILS` | Addresses that always get alert email. More can be added on the Alerts page |

@@ -77,16 +77,18 @@ def database_failed() -> None:
     global _db_failures, _db_alerted
     _db_failures += 1
     if _db_failures >= 3 and not _db_alerted:
-        message = f"CRITICAL: Database is down\nThe monitor could not reach it {_db_failures} times in a row."
-        results = [notify.deliver(c, "CRITICAL: Database is down", message) for c in notify.channels_ready()]
+        head = notify.tagged("CRITICAL: Database is down")
+        message = f"{head}\nThe monitor could not reach it {_db_failures} times in a row.\n{get_settings().public_url}"
+        results = [notify.deliver(c, head, message) for c in notify.channels_ready()]
         _db_alerted = None in results
 
 
 def database_recovered() -> None:
     global _db_failures, _db_alerted
     if _db_alerted:
+        head = notify.tagged("RESOLVED: Database is down")
         for c in notify.channels_ready():
-            notify.deliver(c, "RESOLVED: Database is down", "RESOLVED: Database is down")
+            notify.deliver(c, head, f"{head}\n{get_settings().public_url}")
     _db_failures, _db_alerted = 0, False
 
 
