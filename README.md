@@ -189,6 +189,61 @@ You (the Avishkar team) create clinics here. Clinic staff cannot open it.
 
 One email belongs to one clinic. Removing an email from `PLATFORM_ADMIN_EMAILS` ends that admin's access on the next request.
 
+### Avishkar access to a clinic
+
+The Avishkar team can work inside a clinic without being part of it. **Avishkar access** on `/admin` holds the
+people who may do that; the clinic's row has the switch and the way in.
+
+- **The people.** Add a Google email under **Avishkar access**. They can then sign in to `/admin` without a deploy,
+  and open any clinic that is switched on. **Switch off** keeps the row but ends the access; **Remove** deletes it.
+  `PLATFORM_ADMIN_EMAILS` is still the deploy's own list, shown alongside; only an email on *that* list can change
+  who has access or flip a clinic's switch, so nobody added in the screen can widen their own reach.
+- **The way in.** **Open clinic** on the clinic's row starts a clinic session for that person and drops them in the
+  workspace, with an owner's permissions and a banner saying they are there as Avishkar support.
+- **They are never in the clinic's team.** A platform person has no row in `users`, and Settings › Team lists that
+  clinic's users, so they cannot appear there — not to the owner, and not to themselves. The clinic's own people are
+  listed as before. `tests/test_platform_access.py` holds that guarantee.
+- **The clinic's switch.** **Switch off** on a clinic's row shuts every Avishkar person out of it, whoever is on the
+  list. It starts on, because the list is what gates access and it starts empty. The clinic does not see the switch.
+- **One clinic session per browser.** A support session uses the same cookie as an ordinary clinic sign-in, so
+  opening a clinic replaces a clinic session you already had in that browser, and signing in as clinic staff
+  replaces the support one. Use a second profile or a private window to hold both at once.
+
+### Record of access (who looked, not only who changed)
+
+The audit log answers "what happened to this clinic" and records **changes**. It does not record that someone
+*opened* a patient's record — and for an access review that is the question. So reads are recorded too, in
+`retention.access_log`, for the clinic's own staff and for Avishkar alike.
+
+Two screens read the one table, because "who saw this patient" should be one query and not a join across two logs:
+
+| | Settings › **Record of access** | `/admin/access-log` |
+|---|---|---|
+| Who reads it | the clinic, with `audit.view` | admins on the deploy's own list |
+| What it shows | that clinic's rows, staff and Avishkar | Avishkar's rows, across every clinic |
+| Patient | name, looked up for display | id only |
+
+**What is recorded.** One row per request, at the permission guard in `app/core/security.py`, when the route's
+permission reaches patient data — `permissions.TOUCHES_PATIENTS`, derived from `IMPLIES` rather than listed, so
+adding to that table keeps the record honest without anyone remembering this. Settings, reports and connections
+carry no patient data and are left out, as is housekeeping the app polls by itself (`NOT_ACCESS`).
+
+**Repeated reads collapse.** A page that reloads itself is not a new act of looking, and Today polls every three
+seconds while a draft is being written. A read of the same record by the same person inside `REPEAT_WINDOW`
+(5 minutes) adds no row — the row already there says they were in it. **A change is always written**, because each
+one is its own act. So the record is not request-by-request, and is not meant to be: successive windows still show
+how long someone stayed.
+
+**Written in the same transaction as the request**, so it records what actually happened — a request that failed
+rolls its row back with the work it did not do. The trade-off: an attempt that was *refused* leaves no row.
+
+**No foreign key** to tenants or users, so the record outlives a deleted clinic and a removed member of staff, and
+keeps the clinic's name as it was.
+
+**Still open.** Nothing deletes these rows. Decide a retention period before this handles real patients: HIPAA's own
+documentation retention is six years, and the record is itself personal data under GDPR, so it needs a basis and a
+limit of its own.
+
 ## Message templates (admin, one set per clinic)
 
 Every text and email a clinic sends comes from templates approved for that clinic, or is typed by its own staff. A platform

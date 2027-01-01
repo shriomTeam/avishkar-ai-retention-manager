@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, String, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, ForeignKey, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -22,6 +22,8 @@ class Tenant(Base):
     # The clinic's WhatsApp sender. Set = WhatsApp is offered on patient cards.
     whatsapp_from_number: Mapped[str | None] = mapped_column(String(32), unique=True)
     hipaa_baa_signed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Off: no Avishkar person can open this clinic, whoever is on the platform staff list.
+    platform_access_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     settings: Mapped[dict] = mapped_column(JSONB, default=dict)  # per-tenant overrides of business defaults
     created_at: Mapped[datetime] = created_col()
 

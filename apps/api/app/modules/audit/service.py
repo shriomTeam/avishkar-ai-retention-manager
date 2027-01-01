@@ -7,7 +7,7 @@ from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from app.modules.audit.models import AuditEvent
+from app.modules.audit.models import AccessLog, AuditEvent
 
 # UI filter chips -> event types
 GROUPS = {
@@ -27,6 +27,9 @@ HISTORY_ONLY = {
 }
 
 
+PLATFORM_ACTOR = "platform admin "  # what an Avishkar person is called in a clinic's log
+
+
 def record(
     db: Session,
     tenant_id: uuid.UUID,
@@ -41,6 +44,12 @@ def record(
     meta: dict | None = None,
 ) -> AuditEvent:
     """Write one audit event in the caller's transaction. Never log phone, email or message bodies in meta."""
+    # An Avishkar person working inside the clinic is named as one, whatever the route passed. Routes record the
+    # acting person in several ways (their email, their user id), and a clinic reading its log should not have to
+    # tell an Avishkar address from its own staff. Set by security._support_principal, so jobs are untouched.
+    platform = db.info.get("platform_actor")
+    if platform and actor_type == "user" and not (actor_id or "").startswith(PLATFORM_ACTOR):
+        actor_id = f"{PLATFORM_ACTOR}{platform}"
     if patient_id:
         # " - " is what followed the name in old entries, and scrub_names removes everything before it.
         summary = summary.replace(" - ", ": ")
@@ -161,3 +170,51 @@ def to_pdf(events: list[AuditEvent], title: str, names: dict | None = None) -> b
     ]))
     doc.build([Paragraph(title, styles["Title"]), Spacer(1, 8), table])
     return buf.getvalue()
+
+
+# ---------- who looked at what ----------
+#
+# The entries above are the clinic's narrative: what happened, and only changes. These rows answer the other
+# question an access review asks — who *looked* at a patient's record. Written by app/core/security.py on the
+# request itself, so no route has to remember to call anything.
+
+LOG_PAGE = 200
+
+
+def access_log(db: Session, *, tenant_id: uuid.UUID | None = None, email: str | None = None,
+               actor_kind: str | None = None, patient_id: uuid.UUID | None = None,
+               patients_only: bool = False, days: int | None = None, limit: int = LOG_PAGE) -> list[AccessLog]:
+    """Most recent first. `patients_only` narrows it to requests that named one patient's record."""
+    q = select(AccessLog).order_by(AccessLog.at.desc()).limit(min(limit, 1000))
+    if days:
+        q = q.where(AccessLog.at >= datetime.now(timezone.utc) - timedelta(days=days))
+    if tenant_id:
+        q = q.where(AccessLog.tenant_id == tenant_id)
+    if email:
+        q = q.where(AccessLog.email == email.strip().lower())
+    if actor_kind:
+        q = q.where(AccessLog.actor_kind == actor_kind)
+    if patient_id:
+        q = q.where(AccessLog.patient_id == patient_id)
+    if patients_only:
+        q = q.where(AccessLog.patient_id.is_not(None))
+    return list(db.scalars(q))
+
+
+def access_log_people(db: Session, tenant_id: uuid.UUID, days: int | None = None) -> list[str]:
+    """Everyone who reached this clinic's patient data, for the filter on the screen."""
+    q = select(AccessLog.email).where(AccessLog.tenant_id == tenant_id).distinct()
+    if days:
+        q = q.where(AccessLog.at >= datetime.now(timezone.utc) - timedelta(days=days))
+    return sorted(db.scalars(q))
+
+
+def record_access_open(db: Session, email: str, tenant_id: uuid.UUID, clinic_name: str,
+                       session_id: uuid.UUID | None = None) -> AccessLog:
+    """The moment an Avishkar person opened a clinic, so the record reads as one story."""
+    row = AccessLog(email=email.strip().lower(), tenant_id=tenant_id, clinic_name=(clinic_name or "")[:200],
+                    actor_kind="platform", kind="change", method="OPEN", route="/admin/clinics/{id}/open",
+                    path="opened the clinic", session_id=session_id)
+    db.add(row)
+    db.flush()
+    return row

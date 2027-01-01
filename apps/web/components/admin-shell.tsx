@@ -19,6 +19,7 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
         <nav style={{ display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap" }}>
           <Link href="/admin">Clinics</Link>
           <Link href="/admin/whatsapp">WhatsApp</Link>
+          <Link href="/admin/access-log">Access log</Link>
           <button className="conn__btn" onClick={signOut}>{me.email} · Sign out</button>
         </nav>
       </div>

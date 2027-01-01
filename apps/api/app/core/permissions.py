@@ -36,6 +36,14 @@ IMPLIES = {
 }
 
 
+# A route reaches patient data when its permission is, or brings along, "see patients". Derived rather than
+# listed, so adding to IMPLIES keeps the access log honest without anyone remembering this line.
+TOUCHES_PATIENTS = frozenset(
+    {p for p in GRANTABLE if p == PATIENTS_VIEW or PATIENTS_VIEW in IMPLIES.get(p, ())}
+    | {PATIENTS_ANONYMISE, PATIENTS_EXPORT}
+)
+
+
 def expand(chosen) -> list[str]:
     """The chosen permissions and what they need, in the order of GRANTABLE. Unknown names raise ValueError."""
     want = set(chosen)
@@ -50,6 +58,11 @@ def expand(chosen) -> list[str]:
 def effective(role: str, custom: list | None) -> frozenset[str]:
     """Permissions of a user. Anything unknown gets nothing."""
     if role == "owner":
+        return OWNER
+    # An Avishkar person who opened the clinic from /admin. Never stored on a user: only a support session
+    # carries it, and every request re-checks that the person and the clinic still allow it.
+    # "support" stays empty on purpose (a clinic role of that name must grant nothing), so this one is its own.
+    if role == "platform":
         return OWNER
     if role == "staff":
         return FRONT_DESK

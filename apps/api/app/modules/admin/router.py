@@ -1,6 +1,8 @@
 """Platform admin: create clinics and their first owner. Not for clinic staff.
 
 After a clinic is in use, the admin cannot touch its users: only the clinic's owners add people (Settings > Team).
+An Avishkar person can still work inside a clinic, by opening it from here: that makes no user row, so it never
+shows in the clinic's team. See "Avishkar access" below and in the README.
 
 Separate sign-in and cookie from the clinic app. Access is a fixed list of Google emails (PLATFORM_ADMIN_EMAILS).
 """
@@ -20,13 +22,18 @@ from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.security import (
     ADMIN_COOKIE_NAME,
+    COOKIE_NAME,
     admin_emails,
+    allowed_admin_emails,
     create_admin_token,
+    create_support_token,
     current_admin,
     current_admin_session,
     end_session,
+    is_root_admin,
 )
 from app.modules import audit, connectors, patients, templates, tenancy
+from app.modules.admin import service
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 log = logging.getLogger(__name__)
@@ -85,7 +92,7 @@ def login_google(body: GoogleLogin, response: Response, db: Session = Depends(ge
     except ValueError:
         raise HTTPException(401, "Google token is not valid") from None
     email = str(claims.get("email", "")).lower()
-    if not claims.get("email_verified") or email not in admin_emails():
+    if not claims.get("email_verified") or email not in allowed_admin_emails(db):
         log.warning("platform admin sign-in rejected")
         raise HTTPException(403, "This email is not a platform admin")
     if s.mfa_required:
@@ -97,7 +104,7 @@ def login_google(body: GoogleLogin, response: Response, db: Session = Depends(ge
 @router.post("/auth/mfa")
 def login_mfa(body: MfaCode, response: Response, db: Session = Depends(get_db)):
     email = mfa.finish(body.ticket, body.code, "admin")
-    if email not in admin_emails():
+    if email not in allowed_admin_emails(db):
         raise HTTPException(403, "This email is not a platform admin")
     _sign_in(db, response, email)
     return {"ok": True}
@@ -108,7 +115,7 @@ def login_dev(body: DevLogin, response: Response, db: Session = Depends(get_db))
     """Local development only."""
     if get_settings().auth_mode != "dev":
         raise HTTPException(404)
-    if body.email.strip().lower() not in admin_emails():
+    if body.email.strip().lower() not in allowed_admin_emails(db):
         raise HTTPException(403, "This email is not a platform admin")
     _sign_in(db, response, body.email.strip().lower())
     return {"ok": True}
@@ -129,7 +136,16 @@ def activity(session: sessions.LoginSession = Depends(current_admin_session), db
 
 @router.get("/me")
 def me(admin: str = Depends(current_admin)):
-    return {"email": admin}
+    # `root` may change who has platform access; someone added in the screen may only use it.
+    return {"email": admin, "root": is_root_admin(admin)}
+
+
+def require_root_admin(admin: str = Depends(current_admin)) -> str:
+    """Platform access, and the record of how it was used, stay with the deploy's own list: nobody added in the
+    screen can widen their own reach, or quietly review the colleagues who could see them."""
+    if not is_root_admin(admin):
+        raise HTTPException(403, "Only an admin on the deploy's own list can do this")
+    return admin
 
 
 def _in_use(db: Session, tenant_id: uuid.UUID) -> bool:
@@ -146,6 +162,7 @@ def _clinic_row(db: Session, t) -> dict:
         "users": [{"id": str(u.id), "email": u.email, "name": u.name, "role": u.role} for u in users],
         "patients": patients.segment_counts(db, t.id)["total"],
         "in_use": _in_use(db, t.id),
+        "platform_access_enabled": t.platform_access_enabled,
         "messages": templates.totals(db, t),
         "connections": [{"provider": c.provider, "center": c.center_name, **connectors.sync_state(c)} for c in conns],
     }
@@ -198,3 +215,126 @@ def correct_owner_email(clinic_id: uuid.UUID, body: OwnerEmailIn, admin: str = D
         audit.record(db, t.id, "owner_email_corrected", f"Platform admin changed the owner email from {old} to {new}",
                      actor_type="user", actor_id=f"platform admin {admin}")
     return _clinic_row(db, t)
+
+
+# ---------- platform access: who the Avishkar people are, and which clinics they may open ----------
+
+
+class StaffIn(BaseModel):
+    email: EmailStr
+    name: str = Field(default="", max_length=200)
+
+
+class EnabledIn(BaseModel):
+    enabled: bool
+
+
+def _staff_out(s) -> dict:
+    return {"id": str(s.id), "email": s.email, "name": s.name, "enabled": s.enabled,
+            "created_at": s.created_at.isoformat(), "created_by": s.created_by,
+            "from_deploy": False}
+
+
+def _staff_list(db: Session) -> list[dict]:
+    """The people added here, and the deploy's own list shown alongside them so the whole picture is in one place."""
+    added = [_staff_out(s) for s in service.list_staff(db)]
+    known = {s["email"] for s in added}
+    fixed = [{"id": None, "email": e, "name": "", "enabled": True, "created_at": None, "created_by": "",
+              "from_deploy": True} for e in sorted(admin_emails()) if e not in known]
+    return fixed + added
+
+
+@router.get("/staff")
+def list_staff(admin: str = Depends(current_admin), db: Session = Depends(get_db)):
+    return {"staff": _staff_list(db), "can_edit": is_root_admin(admin)}
+
+
+@router.post("/staff", status_code=201)
+def add_staff(body: StaffIn, admin: str = Depends(require_root_admin), db: Session = Depends(get_db)):
+    try:
+        service.add_staff(db, str(body.email), body.name, admin)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+    log.info("platform staff added")  # no email in logs
+    return {"staff": _staff_list(db), "can_edit": True}
+
+
+@router.patch("/staff/{staff_id}")
+def set_staff_enabled(staff_id: uuid.UUID, body: EnabledIn, admin: str = Depends(require_root_admin),
+                      db: Session = Depends(get_db)):
+    s = service.get_staff(db, staff_id)
+    if s is None:
+        raise HTTPException(404, "Not found")
+    service.set_enabled(db, s, body.enabled)  # their next request decides it: no live session survives an "off"
+    return {"staff": _staff_list(db), "can_edit": True}
+
+
+@router.delete("/staff/{staff_id}")
+def remove_staff(staff_id: uuid.UUID, admin: str = Depends(require_root_admin), db: Session = Depends(get_db)):
+    s = service.get_staff(db, staff_id)
+    if s is None:
+        raise HTTPException(404, "Not found")
+    service.remove_staff(db, s)
+    return {"staff": _staff_list(db), "can_edit": True}
+
+
+def _clinic(db: Session, clinic_id: uuid.UUID):
+    try:
+        return tenancy.get_tenant(db, clinic_id)
+    except LookupError:
+        raise HTTPException(404, "Clinic not found") from None
+
+
+@router.post("/clinics/{clinic_id}/platform-access")
+def set_platform_access(clinic_id: uuid.UUID, body: EnabledIn, admin: str = Depends(require_root_admin),
+                        db: Session = Depends(get_db)):
+    """The clinic's switch. Off: every Avishkar person is out of it on their next request."""
+    t = _clinic(db, clinic_id)
+    if t.platform_access_enabled != body.enabled:
+        t.platform_access_enabled = body.enabled
+        db.flush()
+        word = "on" if body.enabled else "off"
+        audit.record(db, t.id, "platform_access_changed", f"Avishkar access switched {word} by {admin}",
+                     actor_type="user", actor_id=f"platform admin {admin}")
+    return _clinic_row(db, t)
+
+
+@router.post("/clinics/{clinic_id}/open")
+def open_clinic(clinic_id: uuid.UUID, response: Response, admin: str = Depends(current_admin),
+                db: Session = Depends(get_db)):
+    """Start a clinic session for an Avishkar person.
+
+    They get no user row, so they never appear in the clinic's Team screen. The clinic's audit log says they
+    were here, and every request they make re-checks the staff list and this clinic's switch.
+    """
+    t = _clinic(db, clinic_id)
+    if not t.platform_access_enabled:
+        raise HTTPException(403, "Platform access is switched off for this clinic")
+    s = get_settings()
+    response.set_cookie(COOKIE_NAME, create_support_token(db, admin, t.id), httponly=True,
+                        secure=s.cookie_secure, samesite="lax", max_age=s.admin_session_hours * 3600, path="/")
+    audit.record(db, t.id, "platform_access_opened", f"Avishkar support opened this clinic ({admin})",
+                 actor_type="user", actor_id=f"platform admin {admin}")
+    audit.record_access_open(db, admin, t.id, t.name)  # and in Avishkar's own record, which spans clinics
+    log.info("platform admin opened a clinic")
+    return {"ok": True}
+
+
+@router.get("/access-log")
+def access_log(email: str | None = None, clinic: uuid.UUID | None = None, patients_only: bool = False,
+               admin: str = Depends(require_root_admin), db: Session = Depends(get_db)):
+    """Avishkar's own record of what our people reached inside clinics, reads included.
+
+    Kept to the deploy's own list: it is the oversight surface, and it names which patient records were opened.
+    Rows hold patient ids, never names, the same way the clinic's audit log does.
+    """
+    rows = audit.access_log(db, email=email, tenant_id=clinic, patients_only=patients_only,
+                            actor_kind="platform")  # the clinic's own staff are reviewed by the clinic
+    return {
+        "entries": [{
+            "id": str(r.id), "at": r.at.isoformat(), "email": r.email, "clinic": r.clinic_name,
+            "clinic_id": str(r.tenant_id), "kind": r.kind, "method": r.method, "route": r.route, "path": r.path,
+            "patient_id": str(r.patient_id) if r.patient_id else None,
+        } for r in rows],
+        "people": sorted({s["email"] for s in _staff_list(db)}),
+    }

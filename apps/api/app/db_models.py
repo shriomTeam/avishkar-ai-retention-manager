@@ -2,7 +2,8 @@
 
 from app.core.sessions import LoginSession  # noqa: F401
 from app.modules.actions.models import Action, MessageFeedback, Outbox  # noqa: F401
-from app.modules.audit.models import AuditEvent  # noqa: F401
+from app.modules.admin.models import PlatformStaff  # noqa: F401
+from app.modules.audit.models import AccessLog, AuditEvent  # noqa: F401
 from app.modules.brand.models import BrandProfile  # noqa: F401
 from app.modules.campaigns.models import Campaign  # noqa: F401
 from app.modules.connectors.models import Connection  # noqa: F401

@@ -9,7 +9,10 @@ export type Permission =
   | "patients.anonymise" | "patients.export" | "whatsapp.rates";
 
 export type Me = {
-  user: { id: string; email: string; name: string; role: string; role_name: string | null; permissions: Permission[] };
+  // `id` is null and `platform` true for an Avishkar person who opened this clinic from /admin: they have no
+  // user row here, which is why they can never appear in Settings > Team.
+  user: { id: string | null; email: string; name: string; role: string; role_name: string | null;
+    platform?: boolean; permissions: Permission[] };
   tenant: { id: string; name: string; location: string; timezone: string; currency?: string;
     demo?: { enabled: boolean; phone: string | null; email: string | null }; quiet_hours_off?: boolean; sending_paused?: boolean };
 };
