@@ -100,6 +100,8 @@ def test_a_serious_event_alerts_at_once(client, db, clinic, slack):
 @pytest.mark.parametrize("rule, event", [
     ("send_retries", "send_retry"), ("ai_failures", "ai_failed"), ("sync_failed", "sync_failed"),
     ("webhook_errors", "webhook_rejected"), ("app_errors", "unhandled_error"),
+    ("whatsapp_templates", "whatsapp_template_failed"), ("whatsapp_templates", "whatsapp_template_stopped"),
+    ("send_unconfirmed", "send_unconfirmed"),
 ])
 def test_every_counting_rule_alerts_from_its_events(client, db, clinic, slack, rule, event):
     for _ in range(rules.RULES[rule].threshold + 1):
@@ -211,6 +213,55 @@ def test_late_sends_ignore_messages_held_for_later(db, clinic):
     db.flush()
     rules.evaluate(db, NOW, only=["late_sends"])
     assert [a.detail for a in open_alerts(db)] == ["Approved messages waiting more than 15 minutes: 1"]
+
+
+# ---------- WhatsApp and cells ----------
+
+def test_whatsapp_is_watched_like_the_other_channels(client, db, clinic):
+    from app.modules.actions.models import Action
+
+    tenant, patient = clinic
+    db.add(Action(tenant_id=tenant.id, patient_id=patient.id, kind="recall", channel="whatsapp", status="approved",
+                  approved_at=NOW - timedelta(minutes=30)))
+    db.add_all(Message(tenant_id=tenant.id, patient_id=patient.id, channel="whatsapp", direction="out", body="Hi Zelda",
+                       provider="mock", status="failed", created_at=NOW) for _ in range(6))
+    db.commit()
+    rules.evaluate(db, NOW, only=["late_sends", "whatsapp_failures", "sms_failures"])
+    db.commit()
+    assert sorted(a.rule_key for a in open_alerts(db)) == ["late_sends", "whatsapp_failures"]
+    client.post("/api/auth/dev-login", json={"email": "team@example.com"})
+    assert client.get("/api/overview").json()["messages"]["channels"]["whatsapp"]["failed"] == 6
+
+
+@pytest.mark.parametrize("status, expired, broken", [
+    ("needs_reconnect", False, True), ("needs_attention", False, True), ("connected", True, True),
+    ("connected", False, False), ("connecting", False, False), ("disconnected", False, False),
+])
+def test_whatsapp_connection_alert_follows_the_account(db, clinic, status, expired, broken):
+    from app.modules.whatsapp_connect.models import WhatsAppAccount
+
+    account = WhatsAppAccount(tenant_id=clinic[0].id, waba_id="1", phone_number_id="2", status=status,
+                              token_expires_at=NOW - timedelta(days=1) if expired else None)
+    db.add(account)
+    db.flush()
+    rules.evaluate(db, NOW, only=["whatsapp_down"])
+    assert [a.scope_label for a in open_alerts(db)] == (["Radiance"] if broken else [])
+    account.status, account.token_expires_at = "connected", None  # connected again
+    db.flush()
+    rules.evaluate(db, NOW, only=["whatsapp_down"])
+    assert open_alerts(db) == []
+
+
+def test_alerts_name_the_cell(db, clinic, slack, monkeypatch):
+    monkeypatch.setattr(get_settings(), "cell", "prod-eu")
+    failed_text(db, clinic, 6)
+    rules.evaluate(db, NOW)
+    notify.send_pending(db, NOW)
+    assert slack[0].startswith("[prod-eu] CRITICAL: SMS sending is failing")
+    monkeypatch.setattr(checks, "_database_ok", lambda: False)
+    for _ in range(3):
+        checks.run_check()
+    assert slack[-1].startswith("[prod-eu] CRITICAL: Database is down")
 
 
 # ---------- the check ----------

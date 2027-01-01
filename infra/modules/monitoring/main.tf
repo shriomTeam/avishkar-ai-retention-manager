@@ -133,6 +133,7 @@ module "service" {
 
   env = {
     ENV                       = var.env
+    CELL                      = var.cell
     AUTH_MODE                 = "google"
     GOOGLE_CLIENT_ID          = var.google_client_id
     MFA_REQUIRED              = tostring(var.mfa_required)

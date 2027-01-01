@@ -69,6 +69,11 @@ def _failed(channel: str, what: str):
     return find
 
 
+def _whatsapp_down(db: Session, now: datetime, threshold: int, window) -> list[Breach]:
+    what = {"needs_reconnect": "The clinic must connect WhatsApp again", "needs_attention": "Meta restricted the account"}
+    return [Breach(t, what[state]) for t, state in appdata.whatsapp_broken(db, now).items()]
+
+
 def _stuck(kind: str, what: str):
     def find(db: Session, now: datetime, threshold: int, window) -> list[Breach]:
         return [Breach(t, f"{what} more than {threshold} minutes: {n}")
@@ -110,6 +115,16 @@ RULES: dict[str, Rule] = {r.key: r for r in (
          events=("send_failed", "delivery_failed"), email=True, prefix="more than"),
     Rule("email_failures", "Email sending is failing", "critical", "Messages", "failures", 10, 15, _failed("email", "emails"),
          events=("send_failed", "delivery_failed"), email=True, prefix="more than"),
+    Rule("whatsapp_failures", "WhatsApp sending is failing", "critical", "Messages", "failures", 5, 15,
+         _failed("whatsapp", "WhatsApp messages"), events=("send_failed", "delivery_failed"), email=True, prefix="more than"),
+    Rule("whatsapp_down", "WhatsApp is not connected", "critical", "Messages", "", 0, None, _whatsapp_down,
+         events=("whatsapp_disconnected", "whatsapp_reconnected"), email=True),
+    Rule("whatsapp_templates", "WhatsApp template failed or stopped", "warning", "Messages", "failures", 0, 60,
+         _count_events(("whatsapp_template_failed", "whatsapp_template_stopped"), "Template problems", per_clinic=True),
+         events=("whatsapp_template_failed", "whatsapp_template_stopped"), prefix="more than"),
+    Rule("send_unconfirmed", "Messages sent without confirmation", "warning", "Messages", "messages", 0, 60,
+         _count_events(("send_unconfirmed",), "Sends with no confirmation", per_clinic=True),
+         events=("send_unconfirmed",), prefix="more than"),
     Rule("send_retries", "Message provider is not answering", "warning", "Messages", "retries", 10, 15,
          _count_events(("send_retry",), "Sends retried"), events=("send_retry",), prefix="more than"),
     Rule("late_sends", "Approved messages are not going out", "critical", "Queues", "minutes late", 15, None,

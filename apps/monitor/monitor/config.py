@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     env: str = "local"
+    cell: str = ""  # e.g. prod-eu: named in every alert, so two cells cannot be mistaken
     database_url: str = "postgresql+psycopg://retention:retention@localhost:5432/retention"
 
     # Dashboard sign-in

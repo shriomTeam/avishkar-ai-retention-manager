@@ -19,6 +19,11 @@ variable "env" {
   type = string
 }
 
+variable "cell" {
+  type        = string
+  description = "Name shown in alerts and on the dashboard, for example prod-eu."
+}
+
 variable "labels" {
   type    = map(string)
   default = {}

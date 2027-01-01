@@ -55,9 +55,14 @@ def deliver(channel: str, subject: str, message: str) -> str | None:
     return None
 
 
+def tagged(title: str) -> str:
+    cell = get_settings().cell
+    return f"[{cell}] {title}" if cell else title
+
+
 def compose(alert: Alert, resolved: bool) -> tuple[str, str]:
     where = f" · {alert.scope_label}" if alert.scope_label else ""
-    head = f"{'RESOLVED' if resolved else alert.severity.upper()}: {alert.title}{where}"
+    head = tagged(f"{'RESOLVED' if resolved else alert.severity.upper()}: {alert.title}{where}")
     return head, f"{head}\n{alert.detail}\n{get_settings().public_url}/#alerts"
 
 

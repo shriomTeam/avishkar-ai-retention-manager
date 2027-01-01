@@ -352,6 +352,7 @@ module "scheduler" {
 
 module "monitoring" {
   source         = "../monitoring"
+  cell           = "${var.env}-${var.data_region}"
   project_id     = var.project_id
   project_number = var.project_number
   region         = var.region

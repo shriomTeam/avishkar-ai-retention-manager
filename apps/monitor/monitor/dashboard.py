@@ -119,8 +119,9 @@ def recipient_list(db: Session) -> list[dict]:
 
 def send_test_alert(db: Session) -> dict:
     ready = notify.channels_ready(db)
-    message = f"TEST: the Retention monitor can reach this channel.\n{get_settings().public_url}"
-    errors = {c: notify.deliver(c, "Test alert from the Retention monitor", message) for c in ready}
+    head = notify.tagged("TEST: the Retention monitor can reach this channel.")
+    message = f"{head}\n{get_settings().public_url}"
+    errors = {c: notify.deliver(c, notify.tagged("Test alert from the Retention monitor"), message) for c in ready}
     return {"sent": [c for c, e in errors.items() if e is None], "errors": [e for e in errors.values() if e]}
 
 
