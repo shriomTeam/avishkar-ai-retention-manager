@@ -7,11 +7,12 @@ import { ErrorState, Loading, Modal } from "@/components/ui";
 import { T, locale, useT } from "@/lib/i18n";
 
 type Ch = "sms" | "email" | "whatsapp";
-type Channel = { address: boolean; allowed: boolean; opted_out_at: string | null; basis?: "own" | "texts" | null; refused?: boolean };  // the last two: WhatsApp only
+type HistoryCh = Ch | "wa_promo";  // WhatsApp marketing only
+type Channel = { address: boolean; allowed: boolean; opted_out_at: string | null; basis?: "own" | "texts" | null; refused?: boolean; offers_stopped_at?: string | null };  // the last three: WhatsApp only
 type Consent = {
   name: string; sms: Channel; email: Channel; whatsapp: Channel | null;  // null: the clinic does not use WhatsApp
   do_not_contact: "clinic_flag" | "erasure" | null;
-  history: { at: string; channel: Ch; granted: boolean; source: string; by: string }[];
+  history: { at: string; channel: HistoryCh; granted: boolean; source: string; by: string }[];
 };
 
 const SOURCES: Record<string, string> = {
@@ -46,6 +47,7 @@ function PermissionModal({ patientId, onClose }: { patientId: string; onClose: (
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState(false);
   const [how, setHow] = useState("");
+  const [offers, setOffers] = useState(false);  // the form is about offers again, not about a first yes
   const day = (iso: string) => new Date(iso).toLocaleDateString(locale(), { day: "numeric", month: "short", year: "numeric" });
 
   const act = async (question: string, fn: () => Promise<unknown>) => {
@@ -59,7 +61,7 @@ function PermissionModal({ patientId, onClose }: { patientId: string; onClose: (
     c.opted_out_at ? t("Stopped by the patient on {date}", { date: day(c.opted_out_at) })
       : !c.address ? t("No address") : c.allowed ? (c.basis === "texts" ? t("Allowed, because the patient agreed to texts") : t("Allowed"))
         : c.refused ? t("The patient said no") : c.basis === null ? t("No permission: nobody has recorded that the patient agreed") : t("No permission");
-  const label = (ch: Ch) => ch === "sms" ? t("Text") : ch === "email" ? t("Email") : "WhatsApp";
+  const label = (ch: HistoryCh) => ch === "sms" ? t("Text") : ch === "email" ? t("Email") : ch === "wa_promo" ? t("WhatsApp offers") : "WhatsApp";
   const stop = (channel: Ch) => act(
     t("Record that this patient wants no more of these messages? Only the patient can turn them back on."),
     () => post(`/patients/${patientId}/opt-out`, { channel }));
@@ -67,7 +69,7 @@ function PermissionModal({ patientId, onClose }: { patientId: string; onClose: (
   const agreed = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
-    try { await post(`/patients/${patientId}/whatsapp-opt-in`, { how }); toast(t("Saved")); setAsking(false); setHow(""); await reload(); }
+    try { await post(`/patients/${patientId}/${offers ? "whatsapp-offers" : "whatsapp-opt-in"}`, { how }); toast(t("Saved")); setAsking(false); setHow(""); await reload(); }
     catch (x) { toast(x instanceof Error ? x.message : t("Something went wrong"), true); }
     setBusy(false);
   };
@@ -78,10 +80,15 @@ function PermissionModal({ patientId, onClose }: { patientId: string; onClose: (
         <>
           {(["sms", "whatsapp", "email"] as const).map((ch) => { const c = data[ch]; return c && (
             <div key={ch} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, marginTop: 12 }}>
-              <div><strong>{label(ch)}</strong><div style={{ fontSize: 13 }}>{state(c)}</div></div>
+              <div><strong>{label(ch)}</strong><div style={{ fontSize: 13 }}>{state(c)}</div>
+                {c.offers_stopped_at && !c.opted_out_at && <div style={{ fontSize: 13, color: "var(--badge-high)" }}>{t("No offers since {date}: the patient switched them off in WhatsApp. Other messages still go out.", { date: day(c.offers_stopped_at) })}</div>}
+              </div>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
                 {ch === "whatsapp" && can("messages.send") && c.address && !c.opted_out_at && c.basis !== "own" && !asking && (
-                  <button type="button" className="conn__btn" disabled={busy} onClick={() => setAsking(true)}>{t("Patient agreed")}</button>
+                  <button type="button" className="conn__btn" disabled={busy} onClick={() => { setOffers(false); setAsking(true); }}>{t("Patient agreed")}</button>
+                )}
+                {c.offers_stopped_at && !c.opted_out_at && can("messages.send") && !asking && (
+                  <button type="button" className="conn__btn" disabled={busy} onClick={() => { setOffers(true); setAsking(true); }}>{t("Patient wants offers again")}</button>
                 )}
                 {can("dnc.set") && c.address && !c.opted_out_at && (
                   <button type="button" className="conn__btn" disabled={busy} onClick={() => stop(ch)}>{ch === "sms" ? t("Stop texts") : ch === "email" ? t("Stop emails") : t("Stop WhatsApp")}</button>
@@ -91,13 +98,13 @@ function PermissionModal({ patientId, onClose }: { patientId: string; onClose: (
           ); })}
           {asking && (
             <form onSubmit={agreed} className="state" style={{ marginTop: 12, padding: 16, textAlign: "left" }}>
-              <label className="field" style={{ margin: 0 }}>{t("How did the patient agree to WhatsApp messages?")}
+              <label className="field" style={{ margin: 0 }}>{offers ? t("How did the patient ask for offers again?") : t("How did the patient agree to WhatsApp messages?")}
                 <select className="input" value={how} onChange={(e) => setHow(e.target.value)} required autoFocus>
                   <option value="" disabled>{t("Choose")}</option>
                   {HOW.map(([k, label]) => <option key={k} value={k}>{t(label)}</option>)}
                 </select>
               </label>
-              <p style={{ fontSize: 13 }}>{t("Record this only when the patient said yes to WhatsApp itself. Your name and the date are kept.")}</p>
+              <p style={{ fontSize: 13 }}>{offers ? t("The patient also has to switch offers back on in WhatsApp, or Meta refuses the next one. Your name and the date are kept.") : t("Record this only when the patient said yes to WhatsApp itself. Your name and the date are kept.")}</p>
               <div style={{ display: "flex", gap: 8 }}>
                 <button type="button" className="conn__btn" disabled={busy} onClick={() => setAsking(false)}>{t("Cancel")}</button>
                 <button className="conn__btn conn__btn--primary" disabled={busy || !how}>{busy ? t("Saving…") : t("Save")}</button>

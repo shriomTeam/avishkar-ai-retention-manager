@@ -63,6 +63,7 @@ const EXACT: Record<string, string> = {
   "No WhatsApp consent": "Pas de consentement WhatsApp", "no whatsapp consent": "pas de consentement WhatsApp",
   "Not delivered to US numbers": "Non livré aux numéros américains", "not delivered to us numbers": "non livré aux numéros américains",
   "whatsapp us number": "numéro américain, non livré par WhatsApp", "whatsapp needs reconnect": "WhatsApp doit être reconnecté",
+  "whatsapp offers stopped": "le patient a désactivé les offres WhatsApp",
   "not confirmed": "non confirmé", "Not confirmed": "Non confirmé", "WhatsApp not confirmed: it may have been delivered, and is not sent again": "WhatsApp non confirmé : le message est peut-être arrivé et n'est pas renvoyé",
   "SMS not confirmed: it may have been delivered, and is not sent again": "SMS non confirmé : le message est peut-être arrivé et n'est pas renvoyé",
   "This patient stopped WhatsApp messages. Only they can turn them on again, by sending START there": "Ce patient a arrêté les messages WhatsApp. Lui seul peut les réactiver, en y envoyant START",
@@ -78,6 +79,8 @@ const EXACT: Record<string, string> = {
   "Only an approved WhatsApp message can be sent to Meta": "Seul un message WhatsApp approuvé peut être envoyé à Meta",
   // Connect WhatsApp
   "WhatsApp is not available yet": "WhatsApp n'est pas encore disponible",
+  "This number sends to another site. Confirm that you want to move it here": "Ce numéro envoie ses messages à un autre site. Confirmez que vous voulez le déplacer ici",
+  "Keeping the number in the WhatsApp Business app is not available yet": "Conserver le numéro dans l'application WhatsApp Business n'est pas encore possible",
   "This WhatsApp number or account is already in use and cannot be connected here": "Ce numéro ou ce compte WhatsApp est déjà utilisé et ne peut pas être connecté ici",
   "WhatsApp is already connected. Disconnect it first": "WhatsApp est déjà connecté. Déconnectez-le d'abord",
   "Sign in with Meta again to reconnect": "Reconnectez-vous avec Meta pour rétablir la connexion",

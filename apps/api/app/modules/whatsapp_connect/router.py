@@ -32,6 +32,7 @@ class ConnectBody(BaseModel):
 
 class RetryBody(BaseModel):
     pin: str | None = Field(default=None, pattern=r"^\d{6}$")
+    move: bool = False  # take the number over from the other site
 
 
 def _run(fn):
@@ -67,6 +68,8 @@ def get_status(p: Principal = Depends(current_principal), db: Session = Depends(
 def connect(
     body: ConnectBody, p: Principal = Depends(require(perm.TEAM_MANAGE)), db: Session = Depends(get_db)
 ):
+    if body.coexistence and meta.mode() == "meta":  # Meta wants a contacts and history sync we do not do yet
+        raise HTTPException(400, "Keeping the number in the WhatsApp Business app is not available yet")
     a = _run(
         lambda: service.connect(
             db, p.tenant_id, p.email, body.code, body.waba_id, body.phone_number_id, body.coexistence
@@ -77,7 +80,7 @@ def connect(
 
 @router.post("/retry")
 def retry(body: RetryBody, p: Principal = Depends(require(perm.TEAM_MANAGE)), db: Session = Depends(get_db)):
-    a = _run(lambda: service.retry(db, p.tenant_id, p.email, body.pin))
+    a = _run(lambda: service.retry(db, p.tenant_id, p.email, body.pin, body.move))
     return service.view(_send_from_it(db, p, a, retried=True))
 
 

@@ -21,6 +21,7 @@ from app.modules.patients.models import (
 from app.modules.patients.service import (
     BOOKING_CHANNELS,
     Features,
+    allow_whatsapp_offers,
     apply_assessment,
     count_opted_in_sms,
     deactivate_record,
@@ -56,6 +57,7 @@ from app.modules.patients.service import (
     services_sold,
     set_booking_channel,
     snapshot_before,
+    stop_whatsapp_offers,
     suppress,
     suppressed_patients,
     suppression,
@@ -67,6 +69,7 @@ from app.modules.patients.service import (
     upsert_service,
     upsert_staff,
     visit_facts,
+    whatsapp_offers_stopped,
     wipe_identity,
 )
 
@@ -81,5 +84,5 @@ __all__ = [
     "upsert_package", "upsert_patient", "CatalogService", "InventoryItem", "Sale", "StaffMember",
     "deactivate_record", "find_appointment_by_external", "upsert_inventory", "upsert_sale", "upsert_service",
     "upsert_staff", "Suppression", "lift_suppression", "suppress", "suppressed_patients",
-    "suppression", "mark_whatsapp", "consent_history", "opted_out", "opt_out", "lift_opt_out", "ConsentEvent", "OptOut",
+    "suppression", "mark_whatsapp", "consent_history", "allow_whatsapp_offers", "stop_whatsapp_offers", "whatsapp_offers_stopped", "opted_out", "opt_out", "lift_opt_out", "ConsentEvent", "OptOut",
 ]

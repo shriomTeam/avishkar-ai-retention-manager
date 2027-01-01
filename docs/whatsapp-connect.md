@@ -14,11 +14,11 @@ A platform admin can connect a clinic with keys instead (`/admin/whatsapp`); it 
    that WABA, (b) whether that phone number belongs to that WABA. The ids from the browser are never trusted.
 4. A number or WABA that is live in another clinic is refused with one plain message that names nobody. The unique
    indexes on `whatsapp_accounts` settle two clinics racing for the same number.
-5. Steps that follow, each safe to repeat: subscribe our app to the WABA, register the number (skipped for coexistence
-   numbers). A row says `connected` only when every step worked. Otherwise it says `needs_attention` (with the failed
+5. Steps that follow, each safe to repeat: subscribe our app to the WABA **and have Meta send its messages to this
+   site** (see "Two sites, one Meta app"), register the number. A row says `connected` only when every step worked. Otherwise it says `needs_attention` (with the failed
    step, and a PIN field when Meta asked for one) or `needs_reconnect`.
-6. Meta calls `POST /webhooks/whatsapp/meta` (one URL for all clinics). Account status events change this row; patient messages, receipts,
-   STOP and Meta's answers about templates go to the sending code.
+6. Meta calls `POST /webhooks/whatsapp/meta`. Patient messages, receipts and STOP go to the sending code. Account
+   status events and Meta's answers about templates arrive only at the app's own callback URL (see below).
 
 | State | Meaning | Owner can |
 |---|---|---|
@@ -36,8 +36,45 @@ the same number by the same clinic reuses it (Meta remembers the PIN). Another n
 
 Security: the token and the registration PIN are Fernet-encrypted (`SECRETS_KEY`) and no API returns them. Logs and
 audit entries hold no token, PIN, number or webhook body. Connect, retry and disconnect need `team.manage` (owners).
-Coexistence: we do not subscribe to, request or store chat history or contacts. `smb_message_echoes` (what the clinic
-types on its phone) is shown in Messages, only for chats with patients we know.
+Coexistence (a number that stays in the WhatsApp Business app) is **not offered yet**: Meta
+[requires a contacts and history sync within 24 hours](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-business-app-users/),
+which we do not do. The screen has no checkbox, and the API refuses it.
+
+## Two sites, one Meta app
+
+Each region has its own site and database, but a Meta app has one callback URL (the US site's). So each site sets a
+[webhook override](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/override/)
+(`override_callback_uri`) on every account it connects, pointing at its own `PUBLIC_BASE_URL`, which must be https.
+
+- A connection counts only when Meta confirms both the override (`GET /{phone}?fields=webhook_configuration`) and that
+  our app is still subscribed (`GET /{waba}/subscribed_apps`): an address can be there without a subscription. Both are
+  asked when connecting, on a retry and in the regular check. When messages would not come here, our subscription is
+  removed, the row is not "connected" and nothing is sent. This holds for Connect WhatsApp and `/admin/whatsapp`.
+- What counts is the address in use: the override, else the app's own callback URL. During a passing fault at Meta
+  (rate limit, outage, no answer) a clinic whose messages already arrive here stays connected, and saving its keys again
+  changes nothing.
+- A passing fault is looked at again within minutes, not after 6 hours. While the override cannot be put back, our app
+  stays unsubscribed, so messages never go to the other site meanwhile. Approved messages are not blocked: they stay
+  queued, are checked again every few minutes, and go out once the connection is back. There is no time limit.
+- The regular check also recovers a number that was connected before and then failed at the webhook step or the health
+  check. A first connection is finished only with **Try again**.
+- Disconnecting unsubscribes our app even when the address cannot be read, unless the account was last seen sending to
+  the other site.
+- A refused `/admin/whatsapp` connection (the number cannot send, the PIN fails) unsubscribes our app again, unless
+  this clinic's messages from that account already arrived here: a working connection is left as it is.
+- `messages` and `smb_message_echoes` follow the override, so patient data stays in its region.
+- `account_update` and `message_template_status_update` do **not**. Those of EU accounts reach the US site, which has
+  no such account and ignores them. They hold account and template ids, no patient data.
+- So each site asks Meta itself. Every 6 hours: the token, the override and `health_status` of each connection. Every 10
+  minutes: templates that wait or are paused. Every 6 hours: templates in use (a pause or a category change).
+- Errors `190` (token) and `10`/`200` (permission) end the connection (`needs_reconnect`). Error `100` is
+  [documented](https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes/) as a bad
+  parameter, so on its own it changes nothing. The check then asks `debug_token`, and ends the connection only if the
+  token is invalid, lacks one of the two permissions, or its `target_ids` no longer list the WABA.
+- `user_preferences` cannot be overridden and holds the patient's number, so the app must **not** subscribe to it. A
+  marketing opt-out made inside WhatsApp is learned from error `131050` (see below).
+- One WhatsApp account belongs to one site. If it is connected on both, the later one takes the override; the other
+  shows it and stops sending. It does not take it back by itself, and **Try again** asks the owner to confirm first.
 
 ## Settings
 
@@ -72,42 +109,45 @@ treats that as empty.
    The card then shows "Needs reconnect".
 4. Mock mode is refused at start-up unless `ENV=local`, and the mock signing secret is never used elsewhere.
 
+## Stopping messages
+
+| What the patient does | What is blocked | How it ends |
+|---|---|---|
+| Sends STOP (or ARRET ...) | All WhatsApp: offers, utility messages and answers | Only the patient, by sending START |
+| Switches offers off inside WhatsApp (error `131050`) | Marketing templates only. Utility messages and answers still go out | The patient sends START, or staff press **Patient wants offers again** on the patient's Permission window |
+
+The marketing block is kept on the opt-out list under the phone number (channel `wa_promo`), so it survives imports.
+Meta keeps its own switch: if the patient did not turn offers back on in WhatsApp, the next one is refused and the block
+returns. Which templates count as marketing is Meta's category, read by polling.
+
 ## Before real use: checklist
 
-Everything below came from search summaries of Meta's pages, or from memory. None of it was run against Meta. Check each
-item against the live docs and with a real test business before turning `meta` mode on for a clinic.
+Checked against Meta's documentation on 2027-01-01. Nothing here has run against a real account yet.
 
-**Meta app and account**
-- [ ] The app is a Tech Provider (and Business Verification is done). Coexistence needs Tech Provider or Solution Partner.
-- [ ] App Review passed for advanced access to `whatsapp_business_management` and `whatsapp_business_messaging`.
-- [ ] The Embedded Signup configuration (Facebook Login for Business) exists and its id is in `META_ES_CONFIG_ID`.
-- [ ] Our web domain is in the app's Allowed Domains and Valid OAuth Redirect URIs (HTTPS). Without it Meta returns no code.
-- [ ] Webhook callback URL is `<PUBLIC_BASE_URL>/webhooks/whatsapp/meta`, with the verify token. Subscribed fields: `messages`, `smb_message_echoes`, `message_template_status_update`, `user_preferences`, `account_update`. The `history`, `smb_app_state_sync` fields are **not**.
-- [ ] `META_GRAPH_VERSION` is still a supported version. The Embedded Signup version (v4 or v5) is the one chosen in the configuration.
+**Meta dashboard**
+- [ ] Tech Provider, Business Verification and advanced access to `whatsapp_business_management` and `whatsapp_business_messaging` ([overview](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/overview/)).
+- [ ] An Embedded Signup configuration, **version v4** ([versions](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/versions)), with a token that does not expire ([Facebook Login for Business](https://developers.facebook.com/docs/facebook-login/facebook-login-for-business/)). Its id is `META_ES_CONFIG_ID`.
+- [ ] Facebook Login for Business > Settings: both web domains in Allowed Domains and Valid OAuth Redirect URIs, and the JavaScript SDK login on ([implementation](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/implementation/)).
+- [ ] Callback URL: the US API's `/webhooks/whatsapp/meta`, with `META_WEBHOOK_VERIFY_TOKEN`. Fields: `messages`, `smb_message_echoes`, `message_template_status_update`, `account_update`. **Not** `user_preferences`, `history`, `smb_app_state_sync`.
+- [ ] The app is Live, and a data deletion URL is set.
+- [ ] Each clinic adds a payment method in WhatsApp Manager ([tech provider](https://developers.facebook.com/documentation/business-messaging/whatsapp/embedded-signup/onboarding-customers-as-a-tech-provider/)).
 
-**Browser side** (`apps/web/components/whatsapp-connect.tsx`)
-- [ ] Event names and payload: `FINISH`, `FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING`, `CANCEL`, `ERROR`, and that `data` holds `waba_id` and `phone_number_id`. `sessionInfoVersion: "3"` is still right.
-- [ ] Pre-filling the number: we send `extras.setup.business.phone = {code, number}`. Confirm the field name and that Meta uses it for the number.
-- [ ] Coexistence: `extras.featureType = "whatsapp_business_app_onboarding"` and the finish event name. Confirm how history and contact sharing is declined (we never request it) and that onboarding works without it.
-- [ ] The code is returned only when the customer clicks Finish. Our 20 second wait for the ids after the code is long enough.
-- [ ] The Content Security Policy (if one is added) allows `connect.facebook.net` and Meta's frames.
+**Confirmed by the documentation**: the code exchange parameters (the code lives 5 minutes), registration with a 6-digit
+PIN (10 tries in 72 hours, then error `133016`), error codes `190`, `133005`, `131050`, the `account_update` events and
+where the account id sits, `health_status` values, `biz_opaque_callback_data` in receipts, and the webhook signature.
 
-**Server side** (`apps/api/app/modules/whatsapp_connect/meta.py`)
-- [ ] Code exchange: `GET /oauth/access_token` with `client_id`, `client_secret`, `code` and **no** `redirect_uri`. Code lifetime (about 30 seconds). The wording we use to tell "expired" from "invalid" (the error message contains "expired" or "used").
-- [ ] `debug_token`: that `granular_scopes[].target_ids` lists the WABA ids for the two WhatsApp scopes, and that the app token (`app_id|app_secret`) may call it.
-- [ ] `GET /{waba}/phone_numbers?fields=id,display_phone_number,verified_name` lists every number of that WABA (we read the first 100).
-- [ ] `GET /{waba}?fields=owner_business_info` returns the business portfolio id (optional: we store nothing if it fails).
-- [ ] `POST /{waba}/subscribed_apps` without a callback override, and `DELETE` on disconnect.
-- [ ] `POST /{phone}/register` with `messaging_product` and a 6-digit `pin`. Error code `133005` means "PIN mismatch" (we ask the owner for the PIN). Meta is phasing out the PIN for some numbers: check that a random PIN is still accepted, and the 72 hour registration rate limit.
-- [ ] Token life: it is set by the Facebook Login for Business configuration in the Meta app. Choose a token that does not expire if Meta offers it; with a 60-day token every clinic has to sign in again about every 60 days. We read `expires_at` from `debug_token` at connect (we take `0` as "does not end"), let the owner renew from 14 days before the end, and treat code `190` as `needs_reconnect`.
-- [ ] A clinic connected before the end date was saved has none: the first `190` marks it, or it is filled in at the next sign-in.
-- [ ] Delivery receipts return the `biz_opaque_callback_data` we send with a message. We use it to settle a message Meta did not answer in time. Check it on one real send.
-- [ ] Webhook events in `account_update`: `PARTNER_REMOVED`, `PARTNER_APP_UNINSTALLED`, `ACCOUNT_DELETED` (we set needs reconnect), `DISABLED_UPDATE`, `ACCOUNT_VIOLATION`, `ACCOUNT_RESTRICTION` (we set needs attention).
-- [ ] Where the account id sits: partner events carry it in `value.waba_info.waba_id` (and `entry[].id` is then *not* the account); the others carry no `waba_info` and `entry[].id` is the account. We read `waba_info.waba_id` first, then `entry[].id`.
-- [ ] `DISABLED_UPDATE` carries `ban_info.waba_ban_state` (`DISABLE`, `SCHEDULE_FOR_DISABLE`, `REINSTATE`). `REINSTATE` is a lifting, not a restriction. `ACCOUNT_RESTRICTION` with an empty `restriction_info` is also treated as lifted (this one is from a third-party reference, not Meta's page).
-- [ ] `GET /{phone_number_id}?fields=health_status` returns `health_status.can_send_message` of `AVAILABLE`, `LIMITED` or `BLOCKED`. Check on a real number that a freshly onboarded one is not `BLOCKED` for a harmless reason (that would show "Almost connected"). Confirm the names, that `entry[].id` is the WABA id, and find any event or deauthorize callback that tells us a token was revoked.
-- [ ] `X-Hub-Signature-256` is `sha256=` plus the HMAC-SHA256 of the raw body keyed with the app secret, and Meta retries a non-200 answer.
+**Not confirmed by the documentation: check with the first real number**
+- [ ] `debug_token` lists the WABA id under `granular_scopes[].target_ids`.
+- [ ] An override can be set and read back before the number is registered.
+- [ ] A freshly onboarded number is not `BLOCKED` for a harmless reason.
+- [ ] What a clinic removing our app does to the token and the subscription (no webhook for it is documented): which
+  error code Meta then returns, and whether `debug_token` drops the WABA from `target_ids`. If Meta answers `100` and
+  `debug_token` still lists the WABA, the row stays `connected`.
+- [ ] `GET /{waba}/subscribed_apps` lists our app id under `whatsapp_business_api_data.id`, with a clinic's token. If
+  it does not, no connection is confirmed.
+- [ ] Which error code a failed override (Meta cannot reach our callback) returns. Only temporary ones retry in minutes.
+- [ ] Meta accepts `DELETE /{waba}/subscribed_apps` on disconnect.
+- [ ] `owner_business_info` (optional; we store nothing if it fails).
 
-**Operations**
-- [ ] The API's public URL reaches `/webhooks/whatsapp/meta` (it is on the API service, not behind the web app's cookie sign-in).
-- [ ] The worker has `META_APP_ID` too: it does the sending.
+**Known limit**: a patient who uses a WhatsApp username and had no contact with the clinic for 30 days arrives
+[without a phone number](https://developers.facebook.com/documentation/business-messaging/whatsapp/business-scoped-user-ids) and is not matched.
