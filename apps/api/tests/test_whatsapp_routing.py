@@ -268,6 +268,114 @@ def test_the_check_waits_between_looks(db, on_meta, graph):  # noqa: F811
     assert len(graph.calls) == calls
 
 
+# ---------- the subscription itself ----------
+
+
+def test_the_check_resubscribes_when_only_the_address_is_left(db, on_meta, graph):  # noqa: F811
+    graph.subscribed = False  # the override still points here
+    assert _check(db).status == "connected" and graph.subscribed and graph.override == HOOK
+
+
+def test_admin_connect_subscribes_although_the_address_matches(client, tenant, graph, app_saved):  # noqa: F811
+    graph.override = HOOK
+    assert _connect(client, tenant).status_code == 200 and graph.subscribed
+
+
+def test_connect_subscribes_although_the_address_matches(client, graph, meta_mode):  # noqa: F811
+    graph.override = HOOK
+    assert _sign_in(client).json()["state"] == "connected" and graph.subscribed
+
+
+def test_a_subscribed_app_is_never_subscribed_again_without_its_address(db, on_meta, graph):  # noqa: F811
+    """A plain subscribe clears the override, and messages would go to the other site for a moment."""
+    graph.override, calls = None, len(graph.calls)
+    _check(db)
+    posts = [body for m, p, _, body, _ in graph.calls[calls:] if m == "POST" and p.endswith("subscribed_apps")]
+    assert posts and all(posts) and graph.override == HOOK
+
+
+# ---------- a passing fault at Meta ----------
+
+
+def _due_soon(row):
+    waited = datetime.now(timezone.utc) - row.checked_at
+    return service.CHECK_EVERY - waited <= service.RETRY_SOON
+
+
+@pytest.mark.parametrize("error", [(400, 131000), (503, 9999)])
+def test_a_passing_fault_while_restoring_is_retried_within_minutes(db, on_meta, graph, error):  # noqa: F811
+    graph.override, graph.errors = None, {("POST", f"{WABA}/subscribed_apps"): error}
+    row = _check(db)
+    assert (row.status, row.last_error) == ("needs_attention", "webhook_failed") and _due_soon(row)
+    assert not graph.subscribed, "without the override the other site would get the messages"
+    graph.errors = {}
+    row.checked_at -= service.RETRY_SOON
+    db.commit()
+    service.check_connections(db)
+    db.refresh(row)
+    assert row.status == "connected" and graph.override == HOOK and graph.subscribed
+
+
+def test_a_passing_fault_keeps_a_connection_whose_address_is_ours(db, on_meta, graph):  # noqa: F811
+    graph.errors = {("GET", f"{WABA}/subscribed_apps"): (400, 131000)}
+    row = _check(db)
+    assert row.status == "connected" and graph.subscribed and _due_soon(row)
+
+
+def test_a_lasting_refusal_waits_for_the_next_regular_check(db, on_meta, graph):  # noqa: F811
+    graph.override, graph.override_fails = None, True
+    assert not _due_soon(_check(db))
+
+
+# ---------- Meta error 100 ----------
+
+
+def _scope(*ids):
+    return [{"scope": s, "target_ids": list(ids)} for s in meta.SCOPES]
+
+
+@pytest.mark.parametrize("granular", [None, _scope(int(WABA)), [{"scope": s} for s in meta.SCOPES]])
+def test_error_100_alone_does_not_disconnect(db, on_meta, graph, granular):  # noqa: F811
+    graph.granular, graph.errors = granular, {("GET", SENDER_ID): (400, 100)}
+    assert _check(db).status == "connected"
+
+
+@pytest.mark.parametrize("scopes, granular", [(list(meta.SCOPES), _scope(111)), (list(meta.SCOPES), _scope()), ([], None)])
+def test_error_100_disconnects_when_meta_confirms_it(db, on_meta, graph, scopes, granular):  # noqa: F811
+    graph.scopes, graph.granular, graph.errors = scopes, granular, {("GET", SENDER_ID): (400, 100)}
+    assert (_check(db).status, _row(db).last_error) == ("needs_reconnect", "access_removed")
+
+
+def test_error_100_while_restoring_is_confirmed_too(db, on_meta, graph):  # noqa: F811
+    graph.override, graph.granular = None, _scope(111)
+    graph.errors = {("POST", f"{WABA}/subscribed_apps"): (400, 100)}
+    assert (_check(db).status, _row(db).last_error) == ("needs_reconnect", "access_removed")
+
+
+# ---------- a refused admin connection ----------
+
+
+@pytest.mark.parametrize("refusal", ["blocked", "pin"])
+def test_a_refused_admin_connection_leaves_no_subscription(client, db, tenant, graph, app_saved, refusal):  # noqa: F811
+    if refusal == "blocked":
+        graph.health = "BLOCKED"
+    else:
+        graph.errors = {("POST", f"{SENDER_ID}/register"): (400, 133005)}
+    assert _connect(client, tenant, pin="482913").status_code == 409
+    assert _row(db) is None and not graph.subscribed
+
+
+@pytest.mark.parametrize("refusal", ["blocked", "pin"])
+def test_a_refused_change_leaves_a_working_connection_alone(client, db, on_meta, graph, refusal):  # noqa: F811
+    if refusal == "blocked":
+        graph.health = "BLOCKED"
+    else:
+        graph.errors = {("POST", f"{SENDER_ID}/register"): (400, 133005)}
+    assert _connect(client, on_meta, pin="482913").status_code == 409
+    assert graph.subscribed and graph.override == HOOK
+    assert _row(db).status == "connected" and _row(db).webhook_subscribed_at is not None
+
+
 # ---------- marketing switched off inside WhatsApp (Meta 131050) ----------
 
 

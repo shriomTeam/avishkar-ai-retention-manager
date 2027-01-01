@@ -244,10 +244,10 @@ def _run_steps(db: Session, a: WhatsAppAccount, email: str) -> WhatsAppAccount:
     now = _now()
     step = "token"
     try:
-        if a.webhook_subscribed_at is None:
-            step = "subscribe"
-            api.subscribe(token, a.waba_id, a.phone_number_id)
-            a.webhook_subscribed_at = now
+        step = "subscribe"  # asked every time: Meta may have dropped the subscription since
+        confirmed, a.webhook_subscribed_at = a.webhook_subscribed_at, None
+        api.subscribe(token, a.waba_id, a.phone_number_id)
+        a.webhook_subscribed_at = confirmed or now
         if (
             not a.coexistence and a.registered_at is None
         ):  # a number on the Business app is already registered

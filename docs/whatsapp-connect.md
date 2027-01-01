@@ -46,14 +46,23 @@ Each region has its own site and database, but a Meta app has one callback URL (
 [webhook override](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/override/)
 (`override_callback_uri`) on every account it connects, pointing at its own `PUBLIC_BASE_URL`, which must be https.
 
-- A connection counts only when Meta confirms the override (`GET /{phone}?fields=webhook_configuration`). Otherwise our
-  subscription is removed, the row is not "connected" and nothing is sent. This holds for Connect WhatsApp and
-  `/admin/whatsapp`.
+- A connection counts only when Meta confirms both the override (`GET /{phone}?fields=webhook_configuration`) and that
+  our app is still subscribed (`GET /{waba}/subscribed_apps`): an address can be there without a subscription. Both are
+  asked when connecting, on a retry and in the regular check. When messages would not come here, our subscription is
+  removed, the row is not "connected" and nothing is sent. This holds for Connect WhatsApp and `/admin/whatsapp`.
+- A passing fault at Meta (rate limit, outage, no answer) is looked at again within minutes, not after 6 hours. While
+  the override cannot be put back, our app stays unsubscribed, so messages never go to the other site meanwhile.
+- A refused `/admin/whatsapp` connection (the number cannot send, the PIN fails) unsubscribes our app again, unless
+  this clinic's messages from that account already arrived here: a working connection is left as it is.
 - `messages` and `smb_message_echoes` follow the override, so patient data stays in its region.
 - `account_update` and `message_template_status_update` do **not**. Those of EU accounts reach the US site, which has
   no such account and ignores them. They hold account and template ids, no patient data.
 - So each site asks Meta itself. Every 6 hours: the token, the override and `health_status` of each connection. Every 10
   minutes: templates that wait or are paused. Every 6 hours: templates in use (a pause or a category change).
+- Errors `190` (token) and `10`/`200` (permission) end the connection (`needs_reconnect`). Error `100` is
+  [documented](https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes/) as a bad
+  parameter, so on its own it changes nothing. The check then asks `debug_token`, and ends the connection only if the
+  token is invalid, lacks one of the two permissions, or its `target_ids` no longer list the WABA.
 - `user_preferences` cannot be overridden and holds the patient's number, so the app must **not** subscribe to it. A
   marketing opt-out made inside WhatsApp is learned from error `131050` (see below).
 - One WhatsApp account belongs to one site. If it is connected on both, the later one takes the override; the other
@@ -123,7 +132,12 @@ where the account id sits, `health_status` values, `biz_opaque_callback_data` in
 - [ ] `debug_token` lists the WABA id under `granular_scopes[].target_ids`.
 - [ ] An override can be set and read back before the number is registered.
 - [ ] A freshly onboarded number is not `BLOCKED` for a harmless reason.
-- [ ] What a clinic removing our app does to the token and the subscription (no webhook for it is documented).
+- [ ] What a clinic removing our app does to the token and the subscription (no webhook for it is documented): which
+  error code Meta then returns, and whether `debug_token` drops the WABA from `target_ids`. If Meta answers `100` and
+  `debug_token` still lists the WABA, the row stays `connected`.
+- [ ] `GET /{waba}/subscribed_apps` lists our app id under `whatsapp_business_api_data.id`, with a clinic's token. If
+  it does not, no connection is confirmed.
+- [ ] Which error code a failed override (Meta cannot reach our callback) returns. Only temporary ones retry in minutes.
 - [ ] Meta accepts `DELETE /{waba}/subscribed_apps` on disconnect.
 - [ ] `owner_business_info` (optional; we store nothing if it fails).
 

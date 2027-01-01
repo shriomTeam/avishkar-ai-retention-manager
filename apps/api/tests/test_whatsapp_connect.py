@@ -490,7 +490,7 @@ def test_a_retry_skips_the_steps_that_already_worked(db, owner):
     assert (
         owner.post("/api/whatsapp/connect/retry", json={}).json()["state"] == "connected"
     )  # nothing left to do
-    assert calls == ["subscribe", "register", "register"]
+    assert calls == ["subscribe", "register", "subscribe", "register"]  # the subscription is looked at every time
 
 
 def test_a_register_failure_can_be_retried(owner):

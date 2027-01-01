@@ -234,7 +234,8 @@ class GraphClient(MetaClient):
         url = routing.callback_url(self.s.public_base_url)
         try:
             routing.point_here(
-                self._for(token), waba_id, phone_number_id, url, _val(self.s.meta_webhook_verify_token)
+                self._for(token), waba_id, phone_number_id, url, _val(self.s.meta_webhook_verify_token),
+                _val(self.s.meta_app_id),
             )
         except routing.WebhookNotOurs:
             raise MetaError("failed") from None

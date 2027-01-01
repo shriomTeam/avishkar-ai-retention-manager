@@ -233,9 +233,10 @@ def caller(token: str, app_secret: str) -> routing.Call:
 
 
 def check_account(app_id: str, app_secret: str, token: str, waba: str, sender: str, *, url: str, verify_token: str,
-                  pin: str = "") -> dict:
+                  pin: str = "", keep: bool = False) -> dict:
     """Try a clinic's keys before they are saved, have Meta send this account's messages here, register the number when
-    its PIN is given, and ask Meta whether it may send."""
+    its PIN is given, and ask Meta whether it may send. A refusal removes our app from the account again, unless `keep`:
+    a working connection uses that subscription."""
     try:
         info = call("GET", "debug_token", f"{app_id}|{app_secret}", params={"input_token": token}).get("data") or {}
         if not info.get("is_valid"):
@@ -251,23 +252,45 @@ def check_account(app_id: str, app_secret: str, token: str, waba: str, sender: s
             raise SetupError("This phone number ID is not in this WhatsApp Business Account")
         client = caller(token, app_secret)
         try:
-            routing.point_here(client, waba, sender, url, verify_token)
+            routing.point_here(client, waba, sender, url, verify_token, app_id)
         except (routing.WebhookNotOurs, GraphError) as exc:
             why = exc.words() if isinstance(exc, GraphError) else str(exc)
             raise WebhookError(f"Not connected. Meta did not confirm that messages come to this site: {why}") from exc
-        if pin:
-            call("POST", f"{sender}/register", token, app_secret=app_secret,
-                 body={"messaging_product": "whatsapp", "pin": pin})
-        health = client("GET", sender, params={"fields": "health_status"}).get("health_status") or {}
-        if health.get("can_send_message") not in ("AVAILABLE", "LIMITED"):
-            raise SetupError("Meta says this number cannot send messages. Check it in WhatsApp Manager, or enter its "
-                             "two-step verification PIN here to register it")
+        try:
+            if pin:
+                call("POST", f"{sender}/register", token, app_secret=app_secret,
+                     body={"messaging_product": "whatsapp", "pin": pin})
+            health = client("GET", sender, params={"fields": "health_status"}).get("health_status") or {}
+            if health.get("can_send_message") not in ("AVAILABLE", "LIMITED"):
+                raise SetupError("Meta says this number cannot send messages. Check it in WhatsApp Manager, or enter "
+                                 "its two-step verification PIN here to register it")
+        except (SetupError, GraphError):
+            if not keep:
+                routing.withdraw(client, waba, sender, url)
+            raise
     except GraphError as exc:
         raise SetupError(exc.words()) from exc
     ends = info.get("expires_at") or 0  # 0: never
     return {"number": plus(row.get("display_phone_number")), "verified_name": row.get("verified_name") or "",
             "quality": row.get("quality_rating") or "",
             "token_expires_at": datetime.fromtimestamp(ends, timezone.utc) if ends else None}
+
+
+def lost_access(app_id: str, app_secret: str, token: str, waba: str) -> str | None:
+    """After an error that could mean many things: does Meta itself say this token no longer reaches this account?
+    "invalid_token", "access_removed", or None when Meta does not say so."""
+    info = call("GET", "debug_token", f"{app_id}|{app_secret}", params={"input_token": token}).get("data") or {}
+    if info.get("is_valid") is False:
+        return "invalid_token"
+    if info.get("is_valid") is not True:
+        return None
+    if isinstance(scopes := info.get("scopes"), list) and not set(SCOPES) <= set(scopes):
+        return "access_removed"
+    for part in info.get("granular_scopes") or []:
+        ids = part.get("target_ids")  # left out: the permission counts for every account
+        if part.get("scope") in SCOPES and ids is not None and waba not in [str(i) for i in ids]:
+            return "access_removed"
+    return None
 
 
 # ---------- webhook ----------

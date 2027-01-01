@@ -32,6 +32,7 @@ class FakeMeta:
         # Webhook routing: the override of the account and of the number, and whether the app is subscribed.
         self.override, self.phone_override, self.subscribed = None, None, False
         self.override_fails, self.override_ignored, self.health = False, False, "AVAILABLE"
+        self.errors, self.granular = {}, None  # {(method, path): (http status, code)}, debug_token's granular_scopes
 
     def request(self, method, url, params=None, json=None, headers=None, timeout=None):
         path = url.removeprefix(f"https://graph.facebook.com/{get_settings().meta_graph_version}/")
@@ -42,13 +43,20 @@ class FakeMeta:
     def answer(self, method, path, params, body):
         if self.fail:
             return 400, {"error": {"code": self.fail, "message": "no"}}
+        if (method, path) in self.errors:
+            status, code = self.errors[method, path]
+            return status, {"error": {"code": code, "message": "no"}}
         if path == APP:
             return 200, {"name": "Avishkar"}
         if path == "debug_token":
-            return 200, {"data": {"is_valid": True, "app_id": APP, "scopes": self.scopes, "expires_at": self.expires}}
+            found = {"is_valid": True, "app_id": APP, "scopes": self.scopes, "expires_at": self.expires}
+            return 200, {"data": {**found, **({"granular_scopes": self.granular} if self.granular else {})}}
         if path == f"{WABA}/phone_numbers":
             return 200, {"data": [{"id": SENDER_ID, "display_phone_number": self.shown, "verified_name": "Clinique Test", "quality_rating": "GREEN"}]}
         if path == f"{WABA}/subscribed_apps":
+            if method == "GET":
+                ours = {"whatsapp_business_api_data": {"id": APP, "name": "Avishkar"}}
+                return 200, {"data": [ours] if self.subscribed else []}
             if method == "DELETE":
                 self.subscribed, self.override = False, None
             elif body:  # with an override

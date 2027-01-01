@@ -32,25 +32,36 @@ def read(call: Call, phone_number_id: str) -> tuple[str | None, str | None]:
     return found.get("phone_number") or found.get("whatsapp_business_account"), found.get("application")
 
 
-def point_here(call: Call, waba_id: str, phone_number_id: str, url: str, verify_token: str) -> None:
-    """Subscribe the app to this account and have its messages sent to `url`. Raises when Meta does not confirm it:
-    WebhookNotOurs, or the client's own error."""
+def subscribed(call: Call, waba_id: str, app_id: str) -> bool:
+    """Is our app on the list of apps that get this account's webhooks? An override alone does not say so."""
+    rows = call("GET", f"{waba_id}/subscribed_apps").get("data") or []
+    return any(
+        str((row.get("whatsapp_business_api_data") or {}).get("id")) == app_id for row in rows if isinstance(row, dict)
+    )
+
+
+def point_here(call: Call, waba_id: str, phone_number_id: str, url: str, verify_token: str, app_id: str) -> None:
+    """Have our app subscribed to this account and its messages sent to `url`. Raises when Meta does not confirm both:
+    WebhookNotOurs, or the client's own error. After a failure our app stays only where messages already come to `url`."""
     if not url.startswith("https://"):
         raise WebhookNotOurs("the public address of this site is not https")
-    if read(call, phone_number_id)[0] == url:
-        return  # already so: nothing is written, so nothing can break
-    account, body = f"{waba_id}/subscribed_apps", {"override_callback_uri": url, "verify_token": verify_token}
+    override, app_url = read(call, phone_number_id)
     try:
-        try:
-            call("POST", account, body=body)
-        except Exception:  # Meta wants the app subscribed before it takes an override
+        on = subscribed(call, waba_id, app_id)
+        if on and override == url:
+            return  # already so: nothing is written, so nothing can break
+        account = f"{waba_id}/subscribed_apps"
+        if not on:  # Meta wants the app subscribed before it takes an override. Never repeated: it clears the override
             call("POST", account)
-            call("POST", account, body=body)
+        call("POST", account, body={"override_callback_uri": url, "verify_token": verify_token})
         override, app_url = read(call, phone_number_id)
         if (override or app_url) != url:
             raise WebhookNotOurs("Meta sends this number's messages somewhere else")
+        if not subscribed(call, waba_id, app_id):
+            raise WebhookNotOurs("our app is not subscribed to this account")
     except Exception:
-        withdraw(call, waba_id, phone_number_id, url)
+        if (override or app_url) != url:
+            withdraw(call, waba_id, phone_number_id, url)
         raise
 
 
