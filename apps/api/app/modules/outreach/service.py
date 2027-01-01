@@ -255,6 +255,10 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
     if action.channel == "whatsapp" and content is None and action.kind != "reply":
         actions.mark_blocked(db, action, "no_approved_template")
         return "blocked:no_approved_template"
+    # Marketing stopped in WhatsApp: a utility message and an answer still go out, an offer does not.
+    if content and category != "utility" and patients.whatsapp_offers_stopped(db, patient):
+        actions.mark_blocked(db, action, "whatsapp_offers_stopped")
+        return "blocked:whatsapp_offers_stopped"
     provider = whatsapp_send.gateway(db, tenant) if action.channel == "whatsapp" else get_sms_provider() if action.channel == "sms" else get_email_provider()
     body = ("" if content else demo_label) + (action.draft_body or "")
     subject = demo_label + (action.draft_subject or (f"Un message de {tenant.name}" if tenant_lang(tenant) == "fr" else f"A note from {tenant.name}"))
@@ -727,12 +731,12 @@ def update_delivery(db: Session, provider_message_id: str, status: str, error: s
 
 
 def _marketing_stopped(db: Session, msg: Message) -> None:
-    """Meta refused a marketing message because the person stopped them in WhatsApp. Kept as a WhatsApp opt-out."""
+    """Meta refused a marketing message because the person stopped them in WhatsApp. Only marketing is blocked."""
     if demo_mode(get_tenant(db, msg.tenant_id))["enabled"]:
         return  # it went to the demo phone, not to this patient
-    patients.mark_whatsapp(db, msg.patient_id, opted_in=False, source="wa_setting")
-    audit.record(db, msg.tenant_id, "reply_received", "turned marketing messages off in WhatsApp", status="replied",
-                 actor_type="patient", patient_id=msg.patient_id)
+    if patients.stop_whatsapp_offers(db, msg.patient_id, "wa_setting"):
+        audit.record(db, msg.tenant_id, "reply_received", "turned marketing messages off in WhatsApp",
+                     status="replied", actor_type="patient", patient_id=msg.patient_id)
 
 
 SENTIMENTS = ("positive", "neutral", "negative")

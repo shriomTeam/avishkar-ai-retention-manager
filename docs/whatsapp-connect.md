@@ -55,8 +55,7 @@ Each region has its own site and database, but a Meta app has one callback URL (
 - So each site asks Meta itself. Every 6 hours: the token, the override and `health_status` of each connection. Every 10
   minutes: templates that wait or are paused. Every 6 hours: templates in use (a pause or a category change).
 - `user_preferences` cannot be overridden and holds the patient's number, so the app must **not** subscribe to it. A
-  marketing opt-out made inside WhatsApp is learned from error `131050` on the next marketing message, and saved as a
-  WhatsApp opt-out. Only START turns it off again.
+  marketing opt-out made inside WhatsApp is learned from error `131050` (see below).
 - One WhatsApp account belongs to one site. If it is connected on both, the later one takes the override; the other
   shows it and stops sending. It does not take it back by itself.
 
@@ -92,6 +91,17 @@ treats that as empty.
    ```
    The card then shows "Needs reconnect".
 4. Mock mode is refused at start-up unless `ENV=local`, and the mock signing secret is never used elsewhere.
+
+## Stopping messages
+
+| What the patient does | What is blocked | How it ends |
+|---|---|---|
+| Sends STOP (or ARRET ...) | All WhatsApp: offers, utility messages and answers | Only the patient, by sending START |
+| Switches offers off inside WhatsApp (error `131050`) | Marketing templates only. Utility messages and answers still go out | The patient sends START, or staff press **Patient wants offers again** on the patient's Permission window |
+
+The marketing block is kept on the opt-out list under the phone number (channel `wa_promo`), so it survives imports.
+Meta keeps its own switch: if the patient did not turn offers back on in WhatsApp, the next one is refused and the block
+returns. Which templates count as marketing is Meta's category, read by polling.
 
 ## Before real use: checklist
 

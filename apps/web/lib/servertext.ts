@@ -63,6 +63,7 @@ const EXACT: Record<string, string> = {
   "No WhatsApp consent": "Pas de consentement WhatsApp", "no whatsapp consent": "pas de consentement WhatsApp",
   "Not delivered to US numbers": "Non livré aux numéros américains", "not delivered to us numbers": "non livré aux numéros américains",
   "whatsapp us number": "numéro américain, non livré par WhatsApp", "whatsapp needs reconnect": "WhatsApp doit être reconnecté",
+  "whatsapp offers stopped": "le patient a désactivé les offres WhatsApp",
   "not confirmed": "non confirmé", "Not confirmed": "Non confirmé", "WhatsApp not confirmed: it may have been delivered, and is not sent again": "WhatsApp non confirmé : le message est peut-être arrivé et n'est pas renvoyé",
   "SMS not confirmed: it may have been delivered, and is not sent again": "SMS non confirmé : le message est peut-être arrivé et n'est pas renvoyé",
   "This patient stopped WhatsApp messages. Only they can turn them on again, by sending START there": "Ce patient a arrêté les messages WhatsApp. Lui seul peut les réactiver, en y envoyant START",

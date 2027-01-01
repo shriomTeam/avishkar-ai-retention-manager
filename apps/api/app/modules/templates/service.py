@@ -206,6 +206,8 @@ def select_template(db: Session, c: _Context, channel: str, exclude: Collection[
     if channel == "whatsapp" and pool:
         gw = whatsapp_send.gateway(db, c.tenant)
         pool = [t for t in pool if whatsapp_send.usable(gw, t.wa_account)]
+        if pool and patients.whatsapp_offers_stopped(db, c.patient):  # only what is not marketing
+            pool = [t for t in pool if t.wa_category == "utility"]
     pool = [t for t in pool if t.id not in exclude and segments.fits(c.visit.traits, t.level, t.segment_key) and all(c.values.get(s) for s in t.required_slots)
             and (c.purpose in REPEATABLE or t.family_id not in c.recent)]
     if not pool:

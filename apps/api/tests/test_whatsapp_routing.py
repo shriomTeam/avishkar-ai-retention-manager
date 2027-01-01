@@ -6,7 +6,7 @@ marketing opt-out that comes back with a refused message.
 
 import hashlib
 import hmac
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -14,7 +14,7 @@ from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.core.errors import ProviderError
-from app.modules import outreach, templates
+from app.modules import outreach, patients, templates
 from app.modules.outreach import Message
 from app.modules.whatsapp_connect import WhatsAppAccount, routing
 from app.modules.whatsapp_connect import meta as connect_meta
@@ -268,34 +268,129 @@ def test_the_check_waits_between_looks(db, on_meta, graph):  # noqa: F811
     assert len(graph.calls) == calls
 
 
-# ---------- marketing opt-out ----------
+# ---------- marketing switched off inside WhatsApp (Meta 131050) ----------
 
 
 def _send(db, tenant, patient):
     a = _drafted(db, patient)
     _approved(db, tenant, a)
-    outreach.send_action(db, a.id, NOON)
-    return db.scalar(select(Message).where(Message.action_id == a.id))
+    return a, outreach.send_action(db, a.id, NOON)
 
 
-def test_a_refused_marketing_message_opts_the_person_out_once(client, db, on_meta, wording, make_patient):  # noqa: F811
+def _message(db, action):
+    return db.scalar(select(Message).where(Message.action_id == action.id))
+
+
+def _refused(message_id, **over):
+    return {"metadata": {"phone_number_id": SENDER_ID},
+            "statuses": [{"id": message_id, "status": "failed", "errors": [{"code": 131050}]}], **over}
+
+
+def _stop_offers(client, db, tenant, patient):  # noqa: F811
+    a, _ = _send(db, tenant, patient)
+    m = _message(db, a)
+    _hook(client, "messages", _refused(m.provider_message_id))
+    return m.provider_message_id
+
+
+def _no_weekly_limit(db, tenant):
+    tenant.settings = {**tenant.settings, "max_messages_per_patient_per_7d": 10}
+    db.flush()
+
+
+def test_131050_blocks_marketing_only(client, db, on_meta, wording, make_patient):  # noqa: F811
+    _no_weekly_limit(db, on_meta)
     p = make_patient(phone=PHONE)
-    m = _send(db, on_meta, p)
-    failed = {"metadata": {"phone_number_id": SENDER_ID},
-              "statuses": [{"id": m.provider_message_id, "status": "failed", "errors": [{"code": 131050}]}]}
-    _hook(client, "messages", failed)
-    assert _blocked(db, on_meta, p) == "no_whatsapp_consent" and p.sms_opted_out_at is None
+    assert wording.wa_category == "marketing"
+    _stop_offers(client, db, on_meta, p)
+    db.refresh(p)
+    assert patients.whatsapp_offers_stopped(db, p)
+    # Not a STOP: nothing else changes.
+    assert p.whatsapp_opted_out_at is None and p.sms_opted_out_at is None and _blocked(db, on_meta, p) is None
+
+
+
+def test_a_utility_message_still_goes_out_after_131050(client, db, on_meta, wording, make_patient, graph):  # noqa: F811
+    _no_weekly_limit(db, on_meta)
+    p = make_patient(phone=PHONE)
+    _stop_offers(client, db, on_meta, p)
+    wording.wa_category = "utility"  # Meta decides the category
+    db.flush()
+    sent = len(graph.sent())
+    _, result = _send(db, on_meta, make_patient(phone=PHONE))  # the block belongs to the number, so also to a relative
+    assert result == "sent" and len(graph.sent()) == sent + 1
+
+
+def test_an_answer_to_the_patient_still_goes_out_after_131050(client, db, on_meta, wording, make_patient):  # noqa: F811
+    p = make_patient(phone=PHONE)
+    _stop_offers(client, db, on_meta, p)
+    _hook(client, "messages", _msg("What time do you open?"))
+    assert outreach.check_eligibility(db, on_meta, p, "whatsapp", datetime.now(timezone.utc), conversational=True) is None
+
+
+def test_an_offer_already_on_a_card_is_not_sent(client, db, on_meta, wording, make_patient):  # noqa: F811
+    p = make_patient(phone=PHONE)
+    a = _drafted(db, p)  # its marketing wording is chosen before Meta's refusal is known
+    _approved(db, on_meta, a)
+    patients.stop_whatsapp_offers(db, p.id, "wa_setting")
+    assert outreach.send_action(db, a.id, NOON) == "blocked:whatsapp_offers_stopped"
+    assert _message(db, a) is None
+
+
+def test_cards_no_longer_pick_a_marketing_wording(client, db, on_meta, wording, make_patient):  # noqa: F811
+    p = make_patient(phone=PHONE)
+    _stop_offers(client, db, on_meta, p)
+    assert "whatsapp" not in (_drafted(db, make_patient(phone=PHONE)).drafts or {})
+    assert "whatsapp" in (_drafted(db, make_patient(phone="+33612000001")).drafts or {})
+
+
+def test_stop_still_blocks_everything(client, db, on_meta, wording, make_patient):  # noqa: F811
+    p = make_patient(phone=PHONE)
+    wording.wa_category = "utility"
+    a = _drafted(db, p)
+    _approved(db, on_meta, a)
+    _hook(client, "messages", _msg("STOP"))
+    assert _blocked(db, on_meta, p) == "no_whatsapp_consent"
+    assert outreach.send_action(db, a.id, NOON) != "sent"
+
+
+def test_the_clinic_can_allow_offers_again(client, db, on_meta, wording, make_patient):  # noqa: F811
+    p = make_patient(phone=PHONE)
+    first = _stop_offers(client, db, on_meta, p)
+    assert client.get(f"/api/patients/{p.id}/consent").json()["whatsapp"]["offers_stopped_at"]
+    assert client.post(f"/api/patients/{p.id}/whatsapp-offers", json={"how": "phone"}).status_code == 200
+    page = client.get(f"/api/patients/{p.id}/consent").json()
+    assert page["whatsapp"]["offers_stopped_at"] is None
+    assert [(h["channel"], h["granted"], h["source"]) for h in page["history"][:2]] == [
+        ("wa_promo", True, "staff_phone"), ("wa_promo", False, "wa_setting")]
+    _hook(client, "messages", _refused(first, x=1))  # Meta repeats the old receipt
+    db.refresh(p)
+    assert patients.whatsapp_offers_stopped(db, p) is None
+
+
+def test_start_lifts_the_marketing_block(client, db, on_meta, wording, make_patient):  # noqa: F811
+    p = make_patient(phone=PHONE)
+    _stop_offers(client, db, on_meta, p)
     _hook(client, "messages", _msg("START", mid="wamid.start"))
-    _hook(client, "messages", {**failed, "x": 1})  # Meta repeats the receipt
-    assert _blocked(db, on_meta, p) is None
+    assert patients.whatsapp_offers_stopped(db, p) is None
 
 
-def test_the_same_refusal_at_send_time_opts_out_too(db, on_meta, wording, make_patient, monkeypatch):  # noqa: F811
+def test_allowing_offers_never_undoes_a_stop(client, db, on_meta, wording, make_patient):  # noqa: F811
+    p = make_patient(phone=PHONE)
+    _stop_offers(client, db, on_meta, p)
+    _hook(client, "messages", _msg("STOP"))
+    assert client.post(f"/api/patients/{p.id}/whatsapp-offers", json={"how": "phone"}).status_code == 409
+    db.refresh(p)
+    assert p.whatsapp_opted_out_at is not None
+
+
+def test_the_same_refusal_at_send_time_blocks_marketing_too(db, on_meta, wording, make_patient, monkeypatch):  # noqa: F811
     def refuse(*a, **k):
         raise ProviderError("Meta 131050", permanent=True)
 
     monkeypatch.setattr(meta.MetaGateway, "send", refuse)
     p = make_patient(phone=PHONE)
-    assert _send(db, on_meta, p).status == "failed"
+    a, _ = _send(db, on_meta, p)
+    assert _message(db, a).status == "failed"
     db.refresh(p)
-    assert p.whatsapp_opted_out_at is not None
+    assert patients.whatsapp_offers_stopped(db, p) and p.whatsapp_opted_out_at is None
