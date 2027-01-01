@@ -252,6 +252,25 @@ def test_whatsapp_connection_alert_follows_the_account(db, clinic, status, expir
     assert open_alerts(db) == []
 
 
+@pytest.mark.parametrize("status, error, text", [
+    ("needs_reconnect", "access_removed", "The clinic must connect WhatsApp again"),
+    ("needs_attention", "account_restricted", "Meta restricted the account"),
+    ("needs_attention", "pin_required", "The two-step PIN is needed to finish the connection"),
+    ("needs_attention", "register_failed", "The connection to Meta is not finished (register_failed)"),
+    ("needs_attention", "webhook_failed", "Meta did not confirm that messages come to this site"),
+    ("needs_attention", "webhook_elsewhere", "Meta sends this account's messages to another site"),
+    ("needs_attention", "webhook_retry", "Meta is not answering. The app tries again by itself"),
+    ("needs_attention", None, "The connection to Meta is not finished (no code)"),
+])
+def test_whatsapp_alert_says_what_is_wrong(db, clinic, status, error, text):
+    from app.modules.whatsapp_connect.models import WhatsAppAccount
+
+    db.add(WhatsAppAccount(tenant_id=clinic[0].id, waba_id="1", phone_number_id="2", status=status, last_error=error))
+    db.flush()
+    rules.evaluate(db, NOW, only=["whatsapp_down"])
+    assert [a.detail for a in open_alerts(db)] == [text]
+
+
 def test_alerts_name_the_cell(db, clinic, slack, monkeypatch):
     monkeypatch.setattr(get_settings(), "cell", "prod-eu")
     failed_text(db, clinic, 6)

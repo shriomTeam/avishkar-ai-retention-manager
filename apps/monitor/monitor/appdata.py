@@ -15,14 +15,14 @@ def _scope(tenant_id: str | None, column: str = "tenant_id") -> str:
     return f" and {column} = cast(:tenant as uuid)" if tenant_id else ""
 
 
-def whatsapp_broken(db: Session, now: datetime) -> dict[str, str]:
-    """{clinic id: state} for WhatsApp numbers that cannot send. A number a person disconnected is not a problem."""
+def whatsapp_broken(db: Session, now: datetime) -> dict[str, tuple[str, str | None]]:
+    """{clinic id: (state, error code)} for WhatsApp numbers that cannot send. A number a person disconnected is not a problem."""
     rows = db.execute(text("""
-        select tenant_id, case when status = 'connected' then 'needs_reconnect' else status end state
+        select tenant_id, case when status = 'connected' then 'needs_reconnect' else status end state, last_error
         from retention.whatsapp_accounts
         where status in ('needs_attention', 'needs_reconnect')
            or (status = 'connected' and token_expires_at <= :now)"""), {"now": now})
-    return {str(r.tenant_id): r.state for r in rows}
+    return {str(r.tenant_id): (r.state, r.last_error) for r in rows}
 
 
 def failed_messages(db: Session, channel: str, since: datetime) -> dict[str, int]:

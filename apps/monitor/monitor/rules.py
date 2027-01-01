@@ -15,6 +15,14 @@ JOBS = ("sync", "rules")
 JOB_NAMES = {"sync": "Clinic data sync", "rules": "Daily rules"}
 APP_ERRORS = ("unhandled_error", "http_5xx", "container_error", "dispatch_failed", "job_start_failed")
 
+WHATSAPP_ERRORS = {
+    "account_restricted": "Meta restricted the account",
+    "pin_required": "The two-step PIN is needed to finish the connection",
+    "webhook_failed": "Meta did not confirm that messages come to this site",
+    "webhook_elsewhere": "Meta sends this account's messages to another site",
+    "webhook_retry": "Meta is not answering. The app tries again by itself",
+}
+
 
 @dataclass(frozen=True)
 class Breach:
@@ -70,8 +78,14 @@ def _failed(channel: str, what: str):
 
 
 def _whatsapp_down(db: Session, now: datetime, threshold: int, window) -> list[Breach]:
-    what = {"needs_reconnect": "The clinic must connect WhatsApp again", "needs_attention": "Meta restricted the account"}
-    return [Breach(t, what[state]) for t, state in appdata.whatsapp_broken(db, now).items()]
+    out = []
+    for tenant, (state, error) in appdata.whatsapp_broken(db, now).items():
+        if state == "needs_reconnect":
+            detail = "The clinic must connect WhatsApp again"
+        else:  # "needs_attention" has many causes: the app's error code says which
+            detail = WHATSAPP_ERRORS.get(error, f"The connection to Meta is not finished ({error or 'no code'})")
+        out.append(Breach(tenant, detail))
+    return out
 
 
 def _stuck(kind: str, what: str):
