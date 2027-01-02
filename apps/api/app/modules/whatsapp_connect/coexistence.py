@@ -54,10 +54,11 @@ def view(a: WhatsAppAccount) -> dict | None:
             "deadline": ends.isoformat()}
 
 
-def _locked(db: Session, account_id) -> WhatsAppAccount | None:
+def _locked(db: Session, account_id, wait: bool = False) -> WhatsAppAccount | None:
+    """`wait`: stay until another holder of the row is done. Without it, a held row is left for the next run."""
     return db.scalars(
         select(WhatsAppAccount).where(WhatsAppAccount.id == account_id, WhatsAppAccount.status != "disconnected")
-        .with_for_update(skip_locked=True).execution_options(populate_existing=True)
+        .with_for_update(skip_locked=not wait).execution_options(populate_existing=True)
     ).first()
 
 
@@ -110,7 +111,7 @@ def _sync(db: Session, account_id, kind: str, sync_type: str) -> int:
         result = "requested"
     except meta.MetaError as exc:
         result = "unconfirmed" if exc.unclear else "failed"  # only a clear refusal is tried again
-    a = _locked(db, account_id)
+    a = _locked(db, account_id, wait=True)  # the call was made: its result must not be lost
     if a is not None and a.onboarded_at == onboarded and getattr(a, state_col) == "sending":
         setattr(a, state_col, result)
     db.commit()

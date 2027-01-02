@@ -426,6 +426,8 @@ def _after_error(a: WhatsAppAccount, error: meta.GraphError, app_id: str, app_se
             error = exc
     if lost:
         a.status, a.last_error, a.failed_step = "needs_reconnect", lost, None
+        if lost == "access_removed":
+            whatsapp_connect.coexistence.clear(a)
         return
     log.warning("could not check a WhatsApp connection: Meta %s", error.code)
     if error.temporary:
@@ -444,6 +446,7 @@ def _check(a: WhatsAppAccount, call: routing.Call, verify: str, app_id: str) -> 
             on_app = None  # the calls below meet the same fault and say what it is
         if on_app is False:
             a.status, a.last_error, a.failed_step = "needs_reconnect", "access_removed", None
+            whatsapp_connect.coexistence.clear(a)
             return None
     url = webhook_url()
     may_change = a.status == "connected" or a.last_error in _PASSING

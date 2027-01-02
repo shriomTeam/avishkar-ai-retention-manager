@@ -79,13 +79,20 @@ come to this site. The state is saved as `sending` before the call.
 | Not done in time | 24 hours passed | no: disconnect here and in the app, then connect again |
 | Not shared | The clinic did not share its chats (only seen when `history` is subscribed) | no |
 
+**A new onboarding or a renewed token.** Both come through the same sign-in, and Meta documents no onboarding time we
+can read. So the syncs are sent again unless the sign-in is only a renewal: same number, no end that Meta told us of, and
+the token we hold either still reaches the account or ended on the date Meta had given. An end Meta told us of
+(`PARTNER_REMOVED`, `ACCOUNT_OFFBOARDED`, `is_on_biz_app` false) clears the onboarding on record. Then a sign-in is
+accepted even when `ACCOUNT_RECONNECTED` has already marked the row connected.
+
 Keys entered in `/admin/whatsapp` for such a number save it without syncs: they belong to Meta's sign-in.
 
 **What is kept.** No old chats and no contacts. Webhooks of `history` and `smb_app_state_sync` are dropped unread; the
 one exception is the error code that says the clinic did not share. Nothing from them touches patients, consent,
 opt-outs, replies or cards. So a STOP that is only in old chats is unknown here: staff record it under Permission.
 What the clinic types on its phone from now on is kept for known patients only (`smb_message_echoes`), and our copy is
-blanked when the clinic deletes the message. A STOP or START the patient sends now works as for any number.
+blanked when the clinic deletes the message, also when the deletion arrives before the message (we keep a fingerprint
+of the message id for at least 7 days, no text). A STOP or START the patient sends now works as for any number.
 
 **Ending it.** Disconnecting here unsubscribes our app and deletes the token. The clinic finishes on the phone:
 Settings > Account > Business Platform > Disconnect Account. A disconnect on the phone sends `PARTNER_REMOVED` to the

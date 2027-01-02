@@ -16,11 +16,14 @@ from app.modules.whatsapp_connect.service import (
     config,
     connect,
     disconnect,
+    hold_message_id,
     live,
+    remember_revoked,
     retry,
     state,
     token_refused,
     view,
+    was_revoked,
 )
 
 __all__ = [
@@ -34,7 +37,9 @@ __all__ = [
     "config",
     "connect",
     "disconnect",
+    "hold_message_id",
     "live",
+    "remember_revoked",
     "mode",
     "retry",
     "routing",
@@ -43,4 +48,5 @@ __all__ = [
     "state",
     "token_refused",
     "view",
+    "was_revoked",
 ]

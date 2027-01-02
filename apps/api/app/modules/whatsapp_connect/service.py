@@ -12,7 +12,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from cryptography.fernet import InvalidToken
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -170,6 +170,42 @@ def _earlier_pin(db: Session, tenant_id: uuid.UUID, phone_number_id: str) -> str
     ).first()
 
 
+def _still_held(api, a: WhatsAppAccount) -> bool:
+    """Is a new sign-in only a renewal of the token? Yes when the token we hold still reaches the account, or ended on
+    the date Meta had given. A token refused before its time was taken away, so the sign-in is a new onboarding."""
+    if not a.token_enc:
+        return False
+    if a.token_expires_at is not None and a.token_expires_at <= _now():
+        return True
+    try:
+        return a.waba_id in api.wabas_of_token(decrypt_secret(a.token_enc))
+    except InvalidToken:
+        return False
+    except MetaError as e:
+        if e.code == "invalid_token":
+            return False
+        raise  # not known: nothing is saved, and the owner tries again
+
+
+def _revoked_key(tenant_id: uuid.UUID, message_id: str) -> str:
+    return hashlib.sha256(f"revoked:{tenant_id}:{message_id}".encode()).hexdigest()
+
+
+def hold_message_id(db: Session, tenant_id: uuid.UUID, message_id: str) -> None:
+    """Until the transaction ends, no other one handles this message id: a message and its deletion can come at once."""
+    db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(_revoked_key(tenant_id, message_id), 0))))
+
+
+def remember_revoked(db: Session, tenant_id: uuid.UUID, message_id: str) -> None:
+    """The clinic deleted this message. Kept as a fingerprint of its id, for a message that arrives after its deletion."""
+    db.execute(pg_insert(WhatsAppWebhookSeen).values(key=_revoked_key(tenant_id, message_id), seen_at=_now())
+               .on_conflict_do_nothing(index_elements=["key"]))
+
+
+def was_revoked(db: Session, tenant_id: uuid.UUID, message_id: str) -> bool:
+    return db.get(WhatsAppWebhookSeen, _revoked_key(tenant_id, message_id)) is not None
+
+
 def connect(
     db: Session,
     tenant_id: uuid.UUID,
@@ -188,7 +224,9 @@ def connect(
     if meta.mode() == "meta" and not (waba_id.isdigit() and (phone_number_id or "0").isdigit()):
         raise ConnectError(NO_ACCESS, 400)
     own = live(db, tenant_id, lock=True)
-    if own is not None and state(own) == "connected" and not ends_soon(own):
+    # No onboarding on record: Meta ended it, and may have said "reconnected" before this sign-in got here
+    ended = own is not None and coexistence and own.coexistence and own.onboarded_at is None
+    if own is not None and state(own) == "connected" and not ends_soon(own) and not ended:
         raise ConnectError(ALREADY, 409)
 
     # Nothing is saved until Meta has confirmed the account and the number for this token.
@@ -214,6 +252,8 @@ def connect(
                 raise ConnectError(CHOOSE_APP, 400)
             if coexistence and not (on_app and platform == "CLOUD_API"):
                 raise ConnectError(APP_NOT_CONFIRMED, 502)
+        renewal = (own is not None and coexistence and own.coexistence and own.onboarded_at is not None
+                   and own.phone_number_id == phone_number_id and _still_held(api, own))
         business_id = api.business_id(token, waba_id)
         expires_at = api.token_expires_at(token)
     except MetaError as e:
@@ -238,8 +278,6 @@ def connect(
             same_number = (
                 own is not None and own.phone_number_id == phone_number_id and own.coexistence == coexistence
             )
-            # A new sign-in after the clinic (or Meta) ended the connection is a new onboarding: both syncs again
-            onboard = coexistence and (not same_number or a.onboarded_at is None or a.last_error == "access_removed")
             a.waba_id, a.phone_number_id, a.business_id = waba_id, phone_number_id, business_id
             a.display_number = str(phone.get("display_phone_number") or "")[:40] or None
             a.verified_name = str(phone.get("verified_name") or "")[:200] or None
@@ -250,7 +288,7 @@ def connect(
                 a.webhook_subscribed_at = a.connected_at = None
                 a.registered_at = None
                 a.pin_enc = None
-            if onboard:
+            if coexistence and not renewal:  # a new onboarding: both syncs are due
                 coex.start(a)
             elif not coexistence:
                 coex.clear(a)
@@ -465,6 +503,7 @@ def handle_webhook(db: Session, raw: bytes) -> int:
         if a is None:  # not one of ours
             continue
         if event in LOST_EVENTS:
+            coex.clear(a)  # the onboarding is over: the next sign-in syncs again
             a.status, a.last_error, a.failed_step = "needs_reconnect", "access_removed", None
             emit("whatsapp_disconnected", severity="WARNING", tenant_id=a.tenant_id)
         elif event in BACK_EVENTS:
