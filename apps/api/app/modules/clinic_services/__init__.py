@@ -14,8 +14,10 @@ from app.modules.clinic_services.service import (
     list_services,
     save_from_file,
     sold,
+    switched_off,
     update_service,
 )
 
 __all__ = ["ClinicService", "ServiceError", "all_services", "ask_ai_again", "by_key", "create_service", "delete_service",
-           "intervals", "key_for", "learn", "list_services", "save_from_file", "sold", "update_service"]
+           "intervals", "key_for", "learn", "list_services", "save_from_file", "sold", "switched_off",
+           "update_service"]

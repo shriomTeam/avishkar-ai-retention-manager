@@ -1997,4 +1997,9 @@ export const fr: Record<string, string> = {
   "Not imported": "Non importées",
   "To match the columns: only these column names and the kind of value in each. No cell of the file was sent.": "Pour reconnaître les colonnes : seulement ces noms de colonnes et le type de valeur de chacune. Aucune cellule du fichier n'a été envoyée.",
   "Blank": "Vide",
+  "What is in this file?": "Que contient ce fichier ?",
+  "One row per appointment, with the service and the date (a Planity or Fresha export). Fills every page, Nurture included.": "Une ligne par rendez-vous, avec la prestation et la date (un export Planity ou Fresha). Remplit toutes les pages, Suivi compris.",
+  "A client list": "Une liste de clients",
+  "One row per client, with their last visit date. Fills Dormant and At-risk patients. Nurture needs visits with a service to plan reminders.": "Une ligne par client, avec la date de sa dernière visite. Remplit Patients inactifs et Patients à risque. Le Suivi a besoin des visites avec leur prestation pour planifier les rappels.",
+  "Columns are found by their names, in French or English: name, email, phone, last visit, number of visits, total spent, and consent (SMS, email, WhatsApp).": "Les colonnes sont reconnues par leur nom, en français ou en anglais : nom, e-mail, téléphone, dernière visite, nombre de visites, total dépensé et consentement (SMS, e-mail, WhatsApp).",
 };

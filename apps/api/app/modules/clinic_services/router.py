@@ -55,7 +55,7 @@ def list_services(p: Principal = Depends(require(perm.PATIENTS_VIEW)), db: Sessi
 
 
 @router.post("", status_code=201)
-def create(body: ServiceBody, p: Principal = Depends(require(perm.SETTINGS_MANAGE)), db: Session = Depends(get_db)):
+def create(body: ServiceBody, p: Principal = Depends(require(perm.TEMPLATES_MANAGE)), db: Session = Depends(get_db)):
     tenant = get_tenant(db, p.tenant_id)
     row = _handle(service.create_service, db, tenant, body.model_dump(exclude_unset=True))
     _changed(db, tenant)
@@ -65,7 +65,7 @@ def create(body: ServiceBody, p: Principal = Depends(require(perm.SETTINGS_MANAG
 
 
 @router.put("/{service_id}")
-def update(service_id: uuid.UUID, body: ServiceBody, p: Principal = Depends(require(perm.SETTINGS_MANAGE)),
+def update(service_id: uuid.UUID, body: ServiceBody, p: Principal = Depends(require(perm.TEMPLATES_MANAGE)),
            db: Session = Depends(get_db)):
     tenant = get_tenant(db, p.tenant_id)
     values = body.model_dump(exclude_unset=True)
@@ -77,7 +77,7 @@ def update(service_id: uuid.UUID, body: ServiceBody, p: Principal = Depends(requ
 
 
 @router.delete("/{service_id}")
-def delete(service_id: uuid.UUID, p: Principal = Depends(require(perm.SETTINGS_MANAGE)), db: Session = Depends(get_db)):
+def delete(service_id: uuid.UUID, p: Principal = Depends(require(perm.TEMPLATES_MANAGE)), db: Session = Depends(get_db)):
     tenant = get_tenant(db, p.tenant_id)
     name = _handle(service.delete_service, db, tenant, service_id)
     _changed(db, tenant)
@@ -87,7 +87,7 @@ def delete(service_id: uuid.UUID, p: Principal = Depends(require(perm.SETTINGS_M
 
 
 @router.post("/suggest")
-def suggest(p: Principal = Depends(require(perm.SETTINGS_MANAGE)), db: Session = Depends(get_db)):
+def suggest(p: Principal = Depends(require(perm.TEMPLATES_MANAGE)), db: Session = Depends(get_db)):
     """Ask the AI again for every interval no person and no services file set. It gets service names and categories."""
     tenant = get_tenant(db, p.tenant_id)
     out = service.ask_ai_again(db, tenant)

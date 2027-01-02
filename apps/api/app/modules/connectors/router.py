@@ -167,7 +167,8 @@ def replay_webhooks(connection_id: uuid.UUID, p: Principal = Depends(require(per
 
 @router.post("/csv/{provider}")
 async def upload_csv(provider: str, entity: str = Form("auto"), file: UploadFile = File(...), consent: bool = Form(False),
-                     p: Principal = Depends(require(perm.DATA_IMPORT)), db: Session = Depends(get_db)):
+                     page: str = Form("connections"), p: Principal = Depends(require(perm.DATA_IMPORT)),
+                     db: Session = Depends(get_db)):
     """Import an export file: the one upload for Settings, Dormant patients and Nurture. `provider` = the platform the
     file came from (or `csv` for any other file). `consent`: the owner confirmed the clients agreed to messages."""
     from app.orchestration import (
@@ -184,7 +185,8 @@ async def upload_csv(provider: str, entity: str = Form("auto"), file: UploadFile
     tenant = get_tenant(db, p.tenant_id)
     conn = service.get_connection_by_provider(db, p.tenant_id, provider)
     name, started = file.filename or "", time.monotonic()
-    log = {"page": "connections", "filename": name, "file_bytes": len(data), "consent_confirmed": consent, "created_by": p.email,
+    # a client list sent from Settings > Data import comes here too: its columns are found by their names
+    log = {"page": page if page in ("connections", "data_import") else "connections", "filename": name, "file_bytes": len(data), "consent_confirmed": consent, "created_by": p.email,
            "mapping_source": "preset" if provider != "csv" else "rules"}
     kind = "platform" if provider != "csv" else "clients"
     try:

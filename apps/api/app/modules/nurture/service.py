@@ -292,7 +292,7 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
         s = services.setdefault(skey, {"name": service[:300], "category": get(row, "category")[:300] or None, "visits": 0})
         s["visits"] += 1
         s["duration_minutes"] = s.get("duration_minutes") or importer.parse_minutes(get(row, "duration"))
-        s["price"] = s.get("price") if s.get("price") is not None else importer.parse_money(get(row, "price"))
+        s["price"] = s.get("price") if s.get("price") is not None else importer.service_price(get(row, "price"))
 
     if not visits:
         raise NurtureError("No row could be read. Check the date and service columns." +
@@ -315,8 +315,15 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
     norm.record_history()
     patients.recompute_stats(db, tenant.id, now=now, patient_ids=norm.touched)
 
+    # Visit counts come from the visits saved (as sync_from_visits does), so importing the same file again does not
+    # add them up. The file only adds what it says about each service: category, duration, price.
+    seen = _visit_counts(db, tenant.id)
+    for key, svc in services.items():
+        row = seen.setdefault(key, {"name": svc["name"], "category": None, "visits": 0})
+        row["category"] = row["category"] or svc.get("category")
+        row.update({k: svc[k] for k in ("duration_minutes", "price") if svc.get(k) is not None})
     learned: dict = {}
-    new_services = clinic_services.learn(db, tenant, services, report=learned)
+    new_services = clinic_services.learn(db, tenant, seen, recount=True, report=learned)
     journeys = refresh_journeys(db, tenant, now)
     new_clients = sum(1 for k in clients if k not in stored)
     stats = {"rows": len(table.rows), "clients": len(clients), "new_clients": new_clients,
@@ -339,21 +346,27 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
             "table": {"sheet": table.sheet, "header_row": table.header_row + 1, "headers": table.headers}}
 
 
-def sync_from_visits(db: Session, tenant: Tenant, *, filename: str = "", stats: dict | None = None,
-                     consent: bool = False, user_email: str = "", now: datetime | None = None) -> dict:
-    """After any client file is imported (Settings, Dormant or Nurture: one upload for all), learn the services in
-    the clinic's visits and rebuild every client's cycle. Creates no cards: "Find who to contact today" and the
-    morning job do that."""
+def _visit_counts(db: Session, tenant_id) -> dict[str, dict]:
+    """Every service in the clinic's saved visits, with how many times it was done: {key: {name, category, visits}}."""
     seen: dict[str, dict] = {}
     for name, category, n in db.execute(
             select(patients.Appointment.service_name, patients.Appointment.service_category, func.count())
-            .where(patients.Appointment.tenant_id == tenant.id, patients.Appointment.status == "closed",
+            .where(patients.Appointment.tenant_id == tenant_id, patients.Appointment.status == "closed",
                    patients.Appointment.service_name != "")
             .group_by(patients.Appointment.service_name, patients.Appointment.service_category)
             .order_by(func.count().desc())):
         s = seen.setdefault(importer.norm(name)[:200], {"name": name[:300], "category": None, "visits": 0})
         s["category"] = s["category"] or category  # the export's category names the treatment (most visits first)
         s["visits"] += n
+    return seen
+
+
+def sync_from_visits(db: Session, tenant: Tenant, *, filename: str = "", stats: dict | None = None,
+                     consent: bool = False, user_email: str = "", now: datetime | None = None) -> dict:
+    """After any client file is imported (Settings, Dormant or Nurture: one upload for all), learn the services in
+    the clinic's visits and rebuild every client's cycle. Creates no cards: "Find who to contact today" and the
+    morning job do that."""
+    seen = _visit_counts(db, tenant.id)
     learned: dict = {}
     new_services = clinic_services.learn(db, tenant, seen, recount=True, report=learned)
     journeys = refresh_journeys(db, tenant, now)

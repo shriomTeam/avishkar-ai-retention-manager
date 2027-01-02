@@ -14,10 +14,22 @@ export type Preview = {
   fields: Field[]; contact_keys: string[]; consent_keys: string[]; ai_asked: boolean; ai_columns: { header: string; looks_like: string }[];
 };
 type Details = {
-  rows: number; clients: number; new_clients: number; updated_clients: number; visits: number; skipped: number;
+  rows?: number; clients: number; new_clients?: number; updated_clients?: number; visits: number; skipped: number;
   services: number; new_services: number; journeys: number; drafts?: number; today?: number; dormant?: number; at_risk?: number;
   consent?: Record<string, { yes: number; no: number }>;
 };
+/** What the client-list upload (/connections/csv/csv) answers, in the shape of the result panel. */
+type ListAnswer = {
+  stats: Record<string, number>; skipped: string[]; nurture?: Record<string, number>; segments?: Record<string, number>;
+};
+const fromList = (r: ListAnswer): Result => ({
+  log_id: "", skipped: r.skipped ?? [],
+  details: {
+    clients: r.stats.clients ?? 0, visits: r.stats.appointments ?? 0, skipped: r.stats.skipped ?? 0,
+    services: r.nurture?.services ?? 0, new_services: r.nurture?.new_services ?? 0, journeys: r.nurture?.journeys ?? 0,
+    drafts: r.nurture?.drafts, dormant: r.segments?.dormant, at_risk: r.segments?.at_risk,
+  },
+});
 type Result = { details: Details; skipped: string[]; log_id: string };
 
 export const FIELD_LABEL: Record<string, string> = {
@@ -53,6 +65,9 @@ export function ImportWizard({ onDone, onClose }: { onDone?: () => void; onClose
   const [err, setErr] = useState<string | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [inputKey, setInputKey] = useState(0);
+  // visits: one row per appointment, columns matched below. clients: one row per client (name, contact, last visit),
+  // read by its column names, as before: it fills Dormant and At-risk, but Nurture needs visits to plan reminders.
+  const [kind, setKind] = useState<"visits" | "clients">("visits");
 
   const reset = () => { setFile(null); setPreview(null); setResult(null); setErr(null); setEdited(false); setConsent(false); setNoConsentColumn(false); setInputKey((k) => k + 1); };
   const load = async (f: File, sheet?: string) => {
@@ -60,7 +75,11 @@ export function ImportWizard({ onDone, onClose }: { onDone?: () => void; onClose
     const fd = new FormData();
     fd.append("file", f);
     if (sheet) fd.append("sheet", sheet);
-    try { const p = await api<Preview>("/imports/preview", { method: "POST", body: fd }); setPreview(p); setMapping(p.mapping); setEdited(false); }
+    try {
+      const p = await api<Preview>("/imports/preview", { method: "POST", body: fd });
+      setPreview(p); setMapping(p.mapping); setEdited(false);
+      setKind(!p.mapping.service && p.contact_keys.some((k) => p.mapping[k]) ? "clients" : "visits");
+    }
     catch (x) { setErr(x instanceof Error ? ts(x.message) : t("Upload failed")); setPreview(null); }
     finally { setBusy(false); }
   };
@@ -70,8 +89,18 @@ export function ImportWizard({ onDone, onClose }: { onDone?: () => void; onClose
     setMapping({ ...next, [key]: header });
     setEdited(true);
   };
+  const submitList = async () => {
+    if (!file) return;
+    setBusy(true); setErr(null);
+    const fd = new FormData();
+    fd.append("file", file); fd.append("entity", "client"); fd.append("consent", String(consent)); fd.append("page", "data_import");
+    try { setResult(fromList(await api<ListAnswer>("/connections/csv/csv", { method: "POST", body: fd }))); onDone?.(); }
+    catch (x) { setErr(x instanceof Error ? ts(x.message) : t("Import failed")); }
+    finally { setBusy(false); }
+  };
   const submit = async () => {
     if (!file || !preview) return;
+    if (kind === "clients") return submitList();
     setBusy(true); setErr(null);
     const fd = new FormData();
     fd.append("file", file); fd.append("sheet", preview.sheet); fd.append("mapping", JSON.stringify(mapping));
@@ -89,7 +118,7 @@ export function ImportWizard({ onDone, onClose }: { onDone?: () => void; onClose
   };
   const hasContact = !!preview?.contact_keys.some((k) => mapping[k]);
   const hasConsent = !!preview?.consent_keys.some((k) => mapping[k]);
-  const missing = [
+  const missing = kind === "clients" ? [!hasContact && t("client name, email or phone")].filter(Boolean) as string[] : [
     !hasContact && t("client name, email or phone"),
     !mapping.service && t("Service"),
     !mapping.visit_date && t("Visit date"),
@@ -104,8 +133,8 @@ export function ImportWizard({ onDone, onClose }: { onDone?: () => void; onClose
       <div aria-live="polite">
         <div className="upload__done"><i className="ti ti-circle-check" aria-hidden="true" /> {t("Import finished")}</div>
         <div className="imp__result">
-          <Metric label={t("Rows read")} value={String(d.rows)} />
-          <Metric label={t("Clients")} value={String(d.clients)} delta={t("{new} new · {old} updated", { new: d.new_clients, old: d.updated_clients })} />
+          {d.rows != null && <Metric label={t("Rows read")} value={String(d.rows)} />}
+          <Metric label={t("Clients")} value={String(d.clients)} delta={d.new_clients != null ? t("{new} new · {old} updated", { new: d.new_clients, old: d.updated_clients ?? 0 }) : null} />
           <Metric label={t("Visits")} value={String(d.visits)} />
           <Metric label={t("Services")} value={String(d.services)} delta={d.new_services ? t("{n} new", { n: d.new_services }) : null} />
         </div>
@@ -143,11 +172,31 @@ export function ImportWizard({ onDone, onClose }: { onDone?: () => void; onClose
               </select>
             </label>
           )}
-          <div className={`imp__source imp__source--${preview.mapping_source}`}>
+          {kind === "visits" && <div className={`imp__source imp__source--${preview.mapping_source}`}>
             <i className={`ti ${preview.mapping_source === "ai" ? "ti-sparkles" : preview.mapping_source === "saved" ? "ti-history" : "ti-columns"}`} aria-hidden="true" />{" "}
             {t(SOURCE_TEXT[preview.mapping_source])}{" "}
             {t("{n} rows in '{sheet}', header on row {row}.", { n: preview.rows, sheet: preview.sheet, row: preview.header_row })}
-          </div>
+          </div>}
+          <fieldset className="imp__kind">
+            <legend className="imp__title">{t("What is in this file?")}</legend>
+            <label className={`imp__kind-opt${kind === "visits" ? " imp__kind-opt--on" : ""}`}>
+              <input type="radio" name="imp-kind" checked={kind === "visits"} onChange={() => setKind("visits")} />
+              <span><b>{t("Visits")}</b> {t("One row per appointment, with the service and the date (a Planity or Fresha export). Fills every page, Nurture included.")}</span>
+            </label>
+            <label className={`imp__kind-opt${kind === "clients" ? " imp__kind-opt--on" : ""}`}>
+              <input type="radio" name="imp-kind" checked={kind === "clients"} onChange={() => setKind("clients")} />
+              <span><b>{t("A client list")}</b> {t("One row per client, with their last visit date. Fills Dormant and At-risk patients. Nurture needs visits with a service to plan reminders.")}</span>
+            </label>
+          </fieldset>
+          {kind === "clients" ? (
+            <div className="imp__list">
+              <p className="imp__note" style={{ marginTop: 0 }}>{t("Columns are found by their names, in French or English: name, email, phone, last visit, number of visits, total spent, and consent (SMS, email, WhatsApp).")}</p>
+              <label className="upload__consent">
+                <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
+                <span>{t("These clients agreed to receive texts and emails from the clinic (for example the reminder box in the booking software). Known clients keep what they had.")}</span>
+              </label>
+            </div>
+          ) : <>
           <div className="imp__map">
             {GROUPS.map(([g, label, help]) => (
               <fieldset key={g} className="imp__group">
@@ -183,6 +232,7 @@ export function ImportWizard({ onDone, onClose }: { onDone?: () => void; onClose
               )}
             </div>
           )}
+          </>}
           {missing.length > 0 && <div className="form-error" role="status">{t("Still needed: {list}", { list: missing.join(", ") })}</div>}
         </>
       )}

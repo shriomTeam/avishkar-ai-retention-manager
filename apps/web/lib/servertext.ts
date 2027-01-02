@@ -6,7 +6,7 @@ const EXACT: Record<string, string> = {
   "Rebook after must be a number of days": "Le délai de retour doit être un nombre de jours",
   "The duration must be a number of minutes": "La durée doit être un nombre de minutes",
   "The duration must be between 1 minute and 24 hours": "La durée doit être entre 1 minute et 24 heures",
-  "The price must be a number": "Le prix doit être un nombre", "The price must be 0 or more": "Le prix doit être positif ou nul",
+  "The price must be a number": "Le prix doit être un nombre", "The price must be less than 1,000,000": "Le prix doit être inférieur à 1 000 000", "The price must be 0 or more": "Le prix doit être positif ou nul",
   "The service needs a name": "La prestation doit avoir un nom",
   "The service name needs at least one letter or digit": "Le nom de la prestation doit contenir au moins une lettre ou un chiffre",
   "Another service already has this name": "Une autre prestation porte déjà ce nom", "The reminder group needs a name": "Le groupe de rappel doit avoir un nom",

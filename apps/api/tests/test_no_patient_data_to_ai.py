@@ -18,7 +18,7 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 
 from app.core.config import Settings, get_settings
-from app.modules import actions, ai_agent, brand, nurture, outreach, patients, templates
+from app.modules import actions, ai_agent, brand, clinic_services, nurture, outreach, patients, templates
 from app.modules.actions.service import KIND_LABELS
 from app.modules.ai_agent import TemplateSpec
 from app.modules.ai_agent import service as ai_service
@@ -254,6 +254,29 @@ def test_a_client_list_is_refused_as_a_services_file(db, tenant, ai_spy):
     with pytest.raises(ValueError, match="client file"):
         import_services_file(db, tenant, data, "clients.csv")
     assert ai_spy == []
+
+
+@pytest.mark.parametrize("data", [
+    b"Nom;Ville;Solde\nZephyrine Quillfeather;Lyon;120\nBo Li;Paris;0",
+    b"Nom;Date de naissance;Ville\nZephyrine Quillfeather;01/02/1990;Lyon\nBo Li;03/04/1985;Paris",
+    b"Name;Last visit;Balance\nZephyrine Quillfeather;12/03/2026;120\nBo Li;13/03/2026;0",
+    b"Nom;Adresse\nZephyrine Quillfeather;1 rue de la Paix\nBo Li;2 rue du Bac",
+    b"Nom\nZephyrine Quillfeather\nBo Li",
+])
+def test_a_list_of_people_without_contact_columns_is_refused_as_a_services_file(db, tenant, ai_spy, data):
+    """A bare "Nom" or "Name" column may hold people. Without a column only a service has, it is not read as services,
+    so no patient is saved as a service and no name reaches the AI."""
+    with pytest.raises(ValueError, match="client file"):
+        import_services_file(db, tenant, data, "clients.csv")
+    assert ai_spy == []
+    assert not db.scalar(select(func.count()).select_from(clinic_services.ClinicService)
+                         .where(clinic_services.ClinicService.tenant_id == tenant.id))
+
+
+def test_the_services_template_is_still_read(db, tenant, ai_spy):
+    out = import_services_file(db, tenant, nurture.SERVICES_TEMPLATE.encode(), "template.csv")
+    assert out["new_services"] == 3
+    _nothing_private(ai_spy, tenant)
 
 
 def test_a_file_without_a_header_row_sends_nothing(db, tenant, ai_spy):

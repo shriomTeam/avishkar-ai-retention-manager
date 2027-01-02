@@ -1,4 +1,8 @@
-"""One list of services for the clinic (clinic_services, was nurture_services), and a log of every uploaded file
+"""Duration, price and notes for each service, and a log of every uploaded file
+
+The services table keeps its name (nurture_services) in this release: only columns and a table are added, so the
+version before this one still runs on it, and the Rollback workflow can go back past it. Rename it in a later
+release, once nothing older than this one can come back.
 
 Revision ID: 573caf20ea48
 Revises: a2c6e9d4b7f1
@@ -17,11 +21,9 @@ S = "retention"
 
 
 def upgrade() -> None:
-    op.rename_table("nurture_services", "clinic_services", schema=S)
-    op.execute("alter index if exists retention.ix_retention_nurture_services_tenant_id rename to ix_retention_clinic_services_tenant_id")
-    op.add_column("clinic_services", sa.Column("duration_minutes", sa.Integer()), schema=S)
-    op.add_column("clinic_services", sa.Column("price", sa.Numeric(12, 2)), schema=S)
-    op.add_column("clinic_services", sa.Column("notes", sa.Text(), nullable=False, server_default=""), schema=S)
+    op.add_column("nurture_services", sa.Column("duration_minutes", sa.Integer()), schema=S)
+    op.add_column("nurture_services", sa.Column("price", sa.Numeric(12, 2)), schema=S)
+    op.add_column("nurture_services", sa.Column("notes", sa.Text(), nullable=False, server_default=""), schema=S)
 
     op.create_table(
         "import_logs",
@@ -54,8 +56,6 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_table("import_logs", schema=S)
-    op.drop_column("clinic_services", "notes", schema=S)
-    op.drop_column("clinic_services", "price", schema=S)
-    op.drop_column("clinic_services", "duration_minutes", schema=S)
-    op.execute("alter index if exists retention.ix_retention_clinic_services_tenant_id rename to ix_retention_nurture_services_tenant_id")
-    op.rename_table("clinic_services", "nurture_services", schema=S)
+    op.drop_column("nurture_services", "notes", schema=S)
+    op.drop_column("nurture_services", "price", schema=S)
+    op.drop_column("nurture_services", "duration_minutes", schema=S)

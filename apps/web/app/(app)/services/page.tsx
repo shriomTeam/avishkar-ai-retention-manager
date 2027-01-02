@@ -23,7 +23,7 @@ const FILTERS = [["all", T("All")], ["reminder", T("With a reminder")], ["none",
 export default function ServicesPage() {
   const { t, tn, mt } = useT();
   const can = useCan();
-  const manage = can("settings.manage");
+  const manage = can("templates.manage"); // the permission that edited services before they had their own page
   const canImport = can("data.import");
   const toast = useToast();
   const { data, error, loading, reload } = useApi<Page>("/services");

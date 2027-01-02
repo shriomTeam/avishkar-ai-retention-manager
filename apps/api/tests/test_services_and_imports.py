@@ -209,3 +209,58 @@ def test_a_service_added_without_days_is_a_suggestion_to_check(owner):
     assert made["interval_days"] and made["source"] == "rule"
     set_by_staff = owner.post("/api/services", json={"name": "Microneedling", "interval_days": 42}).json()
     assert set_by_staff["source"] == "staff" and set_by_staff["interval_days"] == 42
+
+
+# ---------- Review fixes ----------
+
+def test_a_file_never_brings_back_a_reminder_staff_turned_off(owner, db, tenant):
+    """"No reminder" is a choice, not an empty field: a price list with days must not switch it back on."""
+    made = owner.post("/api/services", json={"name": "Botox - forehead", "interval_days": 90}).json()
+    owner.put(f"/api/services/{made['id']}", json={"interval_days": None})
+    _upload_services(owner, b"Service,Rebook after (days),Price,Add-on,Active\nBotox - forehead,90,250,yes,no\n")
+    botox = _services(db, tenant)["Botox - forehead"]
+    assert botox.interval_days is None and botox.is_addon is False and botox.enabled is True
+    assert float(botox.price) == 250  # an empty price is still filled
+
+
+def test_importing_the_same_file_again_does_not_add_up_visits(owner, db, tenant):
+    for _ in range(3):
+        assert _import(owner, no_consent_column=True).status_code == 200
+    assert {s.name: s.visits for s in _services(db, tenant).values()} == {
+        "Soin visage hydratant": 1, "Épilation laser jambes": 1}
+
+
+def test_a_refund_or_a_huge_number_is_not_a_service_price(owner, db, tenant):
+    rows = (f"{HEADERS}\n"
+            f"Marie DUPONT;marie@example.com;0612345678;Visage;Peeling;30;-80 €;{day(30)};Oui\n"
+            f"Paul MARTIN;paul@example.com;0698765432;Visage;Peeling;30;90 €;{day(20)};Oui\n"
+            f"Léa PETIT;lea@example.com;0611111111;Laser;Laser aisselles;20;99999999999999999999;{day(10)};Oui\n")
+    r = _import(owner, rows.encode(), no_consent_column=True)
+    assert r.status_code == 200, r.text
+    services = _services(db, tenant)
+    assert float(services["Peeling"].price) == 90 and services["Laser aisselles"].price is None
+    too_big = _upload_services(owner, b"name,price\nMassage,5000000\n").json()
+    assert too_big["problems"] == ["row 2: The price must be less than 1,000,000"]
+
+
+def test_a_switched_off_service_is_not_offered_in_templates_even_with_past_visits(owner, db, tenant):
+    _import(owner, no_consent_column=True)
+    names = lambda: {v["name"] for v in templates.own_names(db, tenant.id).services.values()}  # noqa: E731
+    assert "Soin visage hydratant" in names()
+    soin = _services(db, tenant)["Soin visage hydratant"]
+    owner.put(f"/api/services/{soin.id}", json={"enabled": False})
+    assert "Soin visage hydratant" not in names()
+
+
+def test_a_client_list_can_still_be_imported_from_data_import(owner, db, tenant):
+    """One row per client with a last visit date: read by its column names, as before. It marks dormant patients."""
+    data = (f"Nom;Email;Telephone;Derniere visite\n"
+            f"Marie DUPONT;marie@example.com;0612345678;{day(400)}\n"
+            f"Paul MARTIN;paul@example.com;0698765432;{day(10)}\n").encode()
+    r = owner.post("/api/connections/csv/csv", files={"file": ("clients.csv", data, "text/csv")},
+                   data={"entity": "client", "page": "data_import"})
+    assert r.status_code == 200, r.text
+    assert r.json()["stats"]["clients"] == 2
+    log = owner.get("/api/imports").json()["imports"][0]
+    assert (log["kind"], log["page"], log["filename"]) == ("clients", "data_import", "clients.csv")
+    assert log["stats"]["dormant"] >= 1

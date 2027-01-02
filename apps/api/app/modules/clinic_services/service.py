@@ -23,6 +23,7 @@ from app.modules.tenancy import Tenant, tenant_lang
 MAX_DAYS = 730
 MAX_MINUTES = 24 * 60
 MAX_PRICE = Decimal("1000000")
+FILLABLE = ("category", "duration_minutes", "price")  # what a file may fill in on a service staff set by hand
 
 
 class ServiceError(ValueError):
@@ -57,6 +58,11 @@ def by_key(db: Session, tenant_id: uuid.UUID) -> dict[str, ClinicService]:
 def sold(db: Session, tenant_id: uuid.UUID) -> list[tuple[str, str | None]]:
     """(name, category) of every service the clinic offers, for the criteria in admin. Switched-off services are left out."""
     return [(s.name, s.category) for s in all_services(db, tenant_id) if s.enabled and s.name.strip()]
+
+
+def switched_off(db: Session, tenant_id: uuid.UUID) -> set[str]:
+    """Keys of the services staff switched off. They are not offered anywhere, even when past visits name them."""
+    return {s.key for s in all_services(db, tenant_id) if not s.enabled}
 
 
 def _get(db: Session, tenant_id: uuid.UUID, service_id: uuid.UUID) -> ClinicService:
@@ -105,8 +111,10 @@ def _price(v) -> Decimal | None:
         d = Decimal(str(v)).quantize(Decimal("0.01"))
     except ArithmeticError:
         raise ServiceError("The price must be a number") from None
-    if d < 0 or d >= MAX_PRICE:
+    if d < 0:
         raise ServiceError("The price must be 0 or more")
+    if d >= MAX_PRICE:
+        raise ServiceError("The price must be less than 1,000,000")
     return d
 
 
@@ -193,6 +201,14 @@ def delete_service(db: Session, tenant: Tenant, service_id: uuid.UUID) -> str:
 # Files
 # ---------------------------------------------------------------------------
 
+def _file_price(v) -> Decimal | None:
+    """A price read from visits: a refund (below 0) or a number too large is not a price for the service."""
+    try:
+        return _price(v)
+    except ServiceError:
+        return None
+
+
 def learn(db: Session, tenant: Tenant, seen: dict[str, dict], recount: bool = False, report: dict | None = None) -> int:
     """Services found in the clinic's visits. `seen`: key -> {name, category, visits, duration_minutes?, price?}.
     New services get our rule's interval, then the AI's when it is on. Known services get their visit count (added,
@@ -206,13 +222,13 @@ def learn(db: Session, tenant: Tenant, seen: dict[str, dict], recount: bool = Fa
             row.visits = s["visits"] if recount else (row.visits or 0) + s["visits"]
             row.category = row.category or s.get("category")
             row.duration_minutes = row.duration_minutes or s.get("duration_minutes")
-            row.price = row.price if row.price is not None else s.get("price")
+            row.price = row.price if row.price is not None else _file_price(s.get("price"))
             continue
         days, why = intervals.rule_interval(s["name"], s.get("category"))
         row = ClinicService(tenant_id=tenant.id, key=key, name=s["name"][:300], category=s.get("category"),
                             family=intervals.family_for(s["name"], s.get("category")), interval_days=days,
                             is_addon=intervals.is_addon(s["name"]), enabled=True, source="rule", reason=why,
-                            visits=s["visits"], duration_minutes=s.get("duration_minutes"), price=s.get("price"), notes="")
+                            visits=s["visits"], duration_minutes=s.get("duration_minutes"), price=_file_price(s.get("price")), notes="")
         db.add(row)
         new.append(row)
     db.flush()
@@ -248,8 +264,11 @@ def save_from_file(db: Session, tenant: Tenant, rows: list[dict]) -> dict:
                 fresh.append(row)
                 added += 1
             elif row.source == "staff":
-                # Set by a person: keep their choices, fill only what is still empty.
-                _apply(row, {k: v for k, v in r.items() if v not in (None, "") and getattr(row, k, None) in (None, "")})
+                # Set by a person: keep every choice they made. "No reminder", off and add-on are choices too, not empty
+                # fields, so a file never touches the reminder, the group or the switches. It only fills a missing
+                # category, duration or price.
+                _apply(row, {k: v for k, v in r.items()
+                             if k in FILLABLE and v not in (None, "") and getattr(row, k, None) in (None, "")})
                 kept += 1
             else:
                 _apply(row, {k: v for k, v in r.items() if v not in (None, "") and k != "name"})

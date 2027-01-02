@@ -482,6 +482,9 @@ def to_utc(d: date, t: time | None, tz: ZoneInfo) -> datetime:
     return datetime.combine(d, t or time(12, 0), tzinfo=tz).astimezone(timezone.utc)
 
 
+MAX_MONEY = Decimal("10000000000")  # prices are stored as NUMERIC(12, 2)
+
+
 def parse_money(value: str) -> Decimal | None:
     """'130', '3250€', '1 260,50 €', '$1,260.50', '(20)'."""
     v = re.sub(r"[^\d,.()-]", "", (value or "").replace(" ", " "))
@@ -498,7 +501,15 @@ def parse_money(value: str) -> Decimal | None:
         d = Decimal(v)
     except InvalidOperation:
         return None
+    if not d.is_finite() or abs(d) >= MAX_MONEY:
+        return None  # not an amount: it would not fit a price column and would stop the whole import
     return -d if neg else d
+
+
+def service_price(value: str) -> Decimal | None:
+    """A visit's price as the price of its service: a refund or a credit (below 0) is not one."""
+    d = parse_money(value)
+    return d if d is not None and d >= 0 else None
 
 
 def visit_status(value: str, when: datetime, now: datetime) -> str:
@@ -586,6 +597,14 @@ SERVICE_ALIASES: dict[str, tuple[str, ...]] = {
     "is_addon": ("isaddon", "addon", "option", "supplement"),
     "enabled": ("active", "actif", "enabled", "enservice"),
 }
+# A name column called just "Name" or "Nom" may hold people. It is read as a service name only when the file also has
+# a column only a service has (category, duration, price, rebook after ...), as our template does.
+GENERIC_NAME_HEADERS = ("name", "nom", "names", "noms", "intitule", "libelle")
+# Columns only a list of people has. A file with any of them is never read as services, whatever else it holds.
+PERSON_WORDS = ("naissance", "birth", "anniversaire", "adresse", "address", "ville", "city", "codepostal", "postcode",
+                "postal", "zip", "solde", "balance", "dernierevisite", "derniervisite", "lastvisit", "lastseen", "genre",
+                "gender", "sexe", "civilite", "prenom", "firstname", "lastname", "surname", "email", "mail", "telephone",
+                "phone", "mobile", "portable", "client", "patient", "customer")
 SERVICES_TEMPLATE = ("name,category,duration_minutes,price,rebook_after_days,reminder_group,add_on,active\n"
                      "Botox - forehead,Injectables,30,250,90,Botox,no,yes\n"
                      "Hydrafacial,Facials,45,180,28,Facials,no,yes\n"
@@ -625,8 +644,7 @@ def _service_value(key: str, value: str):
     if key == "duration_minutes":
         return parse_minutes(value) if value else None
     if key == "price":
-        d = parse_money(value)
-        return d if d is not None and d >= 0 else None
+        return service_price(value)
     if key == "interval_days":
         m = re.search(r"\d{1,4}", value or "")
         if not m:
@@ -682,10 +700,12 @@ def read_services_file(data: bytes, filename: str = "") -> dict:
     if best is None:
         raise ValueError("No service name column was found. Name the column 'Service' (or use the template) and try again.")
     _, sh, i, headers, m = best
+    # A client list also has a "Nom" column: its names are people, not services, and must never become services
+    # (service names are shown to the AI for the rebooking interval).
     people = guess_mapping(headers, sh.rows[i + 1:])
-    if any(people.get(k) for k in ("email", "phone", "first_name", "client_id")):
-        # A client list also has a "Nom" column: its names are people, not services, and must never become services
-        # (service names are shown to the AI for the rebooking interval).
+    personal = [h for h in headers if h != m["name"] and any(w in norm(h) for w in PERSON_WORDS)]
+    only_a_name = norm(m["name"]) in GENERIC_NAME_HEADERS and not any(v for k, v in m.items() if k != "name")
+    if any(people.get(k) for k in ("email", "phone", "first_name", "client_id")) or personal or only_a_name:
         raise ValueError("This looks like a client file, not a list of services. Import it in Settings > Data import.")
     idx = {k: headers.index(h) for k, h in m.items() if h}
     rows, seen = [], set()

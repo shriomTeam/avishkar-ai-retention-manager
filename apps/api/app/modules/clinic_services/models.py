@@ -16,7 +16,9 @@ class ClinicService(Base):
     criteria and templates in admin, and by every page that names a service. Filled from the clinic's visit exports,
     from a services file, or by hand on the Services page."""
 
-    __tablename__ = "clinic_services"
+    # The table keeps its old name for one release, so the version before this one still runs on it and a rollback
+    # past this release is safe. Rename it to clinic_services in a later release.
+    __tablename__ = "nurture_services"
     __table_args__ = (UniqueConstraint("tenant_id", "key"),)
 
     id: Mapped[uuid.UUID] = uuid_pk()

@@ -863,7 +863,10 @@ def own_names(db: Session, tenant_id: uuid.UUID) -> OwnNames:
     """What this clinic sells and who works there: its visits, its price list and its Services page. Add-ons and
     treatments we do not write about are left out."""
     out = OwnNames({}, {}, {})
+    off = clinic_services.switched_off(db, tenant_id)  # staff switched them off: never offered, even with past visits
     for name, category in (*patients.services_sold(db, tenant_id), *clinic_services.sold(db, tenant_id)):
+        if clinic_services.key_for(name) in off:
+            continue
         code, key, group = segments.treatment_code(name, category), segments.own_id(name), segments.own_id(category)
         if not key or code is None or not segments.TREATMENTS[code].outreach:
             continue

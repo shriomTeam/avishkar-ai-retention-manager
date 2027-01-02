@@ -750,3 +750,11 @@ a.nav__item { text-decoration: none; }
 .imp__ai { display: flex; gap: 12px; padding: 12px 14px; border-radius: 12px; background: #f0fbe3; font-size: 14px; line-height: 1.5; }
 .imp__ai > .ti { font-size: 20px; color: #2f6b12; margin-top: 1px; }
 .imp__ai-more { margin-top: 8px; }
+.imp__kind { border: 0; padding: 0; margin: 4px 0 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; min-width: 0; }
+.imp__kind .imp__title { grid-column: 1 / -1; }
+.imp__kind-opt { display: flex; gap: 10px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--av-border); border-radius: 12px; font-size: 13px; line-height: 1.45; color: var(--av-text-muted); cursor: pointer; }
+.imp__kind-opt b { display: block; color: var(--av-text); font-size: 14px; margin-bottom: 2px; }
+.imp__kind-opt input { margin-top: 3px; accent-color: var(--av-text); }
+.imp__kind-opt--on { border-color: var(--av-text); background: var(--av-surface); }
+.imp__list { margin-bottom: 8px; }
+@media (max-width: 720px) { .imp__kind { grid-template-columns: 1fr; } }
