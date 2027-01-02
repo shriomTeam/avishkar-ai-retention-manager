@@ -1,7 +1,7 @@
 """One list of services for the clinic (clinic_services, was nurture_services), and a log of every uploaded file
 
 Revision ID: 573caf20ea48
-Revises: c7b1e5d9f3a2
+Revises: a2c6e9d4b7f1
 """
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
@@ -9,7 +9,7 @@ from sqlalchemy.dialects import postgresql
 from alembic import op
 
 revision = "573caf20ea48"
-down_revision = "c7b1e5d9f3a2"
+down_revision = "a2c6e9d4b7f1"
 branch_labels = None
 depends_on = None
 
