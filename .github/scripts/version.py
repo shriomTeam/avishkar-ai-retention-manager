@@ -1,7 +1,8 @@
 """Version numbers from git tags and pull request titles. Nobody types them.
 
   version.py next              the version of this commit: a release candidate (v1.2.0-rc.3)
-  version.py release [RC]      check that an rc may go to prod (empty = the newest), and print what it is
+  version.py release [RC]      check that an rc may go to prod (empty = the newest), and print what it is. With
+                               nothing new, or with the released version, it says to apply that version again
   version.py record RC         write release.json and notes.md for the release of RC
   version.py risky BASE HEAD   list new database changes that remove or rename something
 """
@@ -74,15 +75,18 @@ def release(wanted: str) -> dict[str, str]:
     if not rcs:
         raise SystemExit("There is no release candidate yet. Merge to main and approve the dev release first.")
     wanted = wanted or rcs[max(rcs)]
-    version = next((v[:3] for v, name in rcs.items() if name == wanted), None)
+    last = finals[max(finals)] if finals else ""
+    version = max(finals) if wanted == last else next((v[:3] for v, name in rcs.items() if name == wanted), None)
     if version is None:
-        raise SystemExit(f"{wanted!r} is not a release candidate tag.")
-    if finals and version <= max(finals):
-        raise SystemExit(f"{wanted} is not newer than {finals[max(finals)]}. To go back, use the Rollback workflow.")
-    last = finals[max(finals)] if finals else None
+        raise SystemExit(f"{wanted!r} is not a release candidate tag or the released version.")
+    sha = git("rev-list", "-n", "1", wanted)
+    # The released commit again: new secrets and variables reach prod without a new version.
+    again = bool(last) and version == max(finals) and sha == git("rev-list", "-n", "1", last)
+    if last and version <= max(finals) and not again:
+        raise SystemExit(f"{wanted} is not newer than {last}. To go back, use the Rollback workflow.")
     number = ".".join(map(str, version))
-    return {"version": number, "tag": f"v{number}", "rc": wanted, "sha": git("rev-list", "-n", "1", wanted),
-            "previous": last or ""}
+    return {"version": number, "tag": f"v{number}", "rc": wanted, "sha": sha, "previous": last,
+            "reapply": "true" if again else "false"}
 
 
 def risky(base: str, head: str) -> list[str]:

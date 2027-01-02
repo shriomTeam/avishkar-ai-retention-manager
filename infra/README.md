@@ -105,6 +105,7 @@ The GCP project `avishkar-market-intelligence` already runs the prod app. This s
 | Open a pull request | `ci.yml` checks the code, `pr-title.yml` the title, `terraform-plan.yml` posts the dev plan if `infra/` changed |
 | Merge to `main` | `release.yml`: checks, images, dev plan, **your approval**, dev apply and deploy, tag `vX.Y.Z-rc.N` |
 | Run "Prod release" | `prod-release.yml`: both prod plans, **your approval**, prod US, then prod EU, tag `vX.Y.Z` and a GitHub release with `release.json` |
+| Run "Prod release" with nothing new | Both prod plans, **your approval**, then the released version is applied again with today's secrets and variables. No new tag |
 | Run "Rollback" | `rollback.yml`: **your approval**, then an earlier version's images on one cell |
 
 **Version numbers** come from the pull request titles since the last prod release: `feat!:` or `fix!:` major, `feat:` minor, anything else patch. Nobody types a number. The `rc` number counts the dev releases of that version.

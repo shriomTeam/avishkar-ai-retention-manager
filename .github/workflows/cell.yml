@@ -10,6 +10,7 @@ on:
       prefix: { required: true, type: string }
       sha: { required: true, type: string }
       action: { required: true, type: string }
+      redeploy: { required: false, type: string, default: "" } # an id: apply the released commit again
 
 permissions:
   contents: read
@@ -29,6 +30,8 @@ jobs:
       REGION: ${{ vars.REGION }}
       PREFIX: ${{ inputs.prefix }}
       SHA: ${{ inputs.sha }}
+      REDEPLOY: ${{ inputs.redeploy }}
+      MIGRATE: ${{ inputs.redeploy == '' }} # applying again: the database already has this version
       TF_VAR_twilio_account_sid: ${{ secrets.TWILIO_ACCOUNT_SID }}
       TF_VAR_twilio_auth_token: ${{ secrets.TWILIO_AUTH_TOKEN }}
       TF_VAR_sendgrid_api_key: ${{ secrets.SENDGRID_API_KEY }}
@@ -43,6 +46,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.sha }}
+      # Applying again runs the released code with today's scripts: fixes to the pipeline need no new version.
+      - if: ${{ inputs.redeploy != '' }}
+        uses: actions/checkout@v4
+        with:
+          path: today
+          sparse-checkout: .github/scripts
+      - if: ${{ inputs.redeploy != '' }}
+        run: cp today/.github/scripts/* .github/scripts/
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: 1.14.6
@@ -60,7 +71,7 @@ jobs:
         run: .github/scripts/terraform.sh apply "infra/envs/${{ inputs.dir }}"
       # Images are built one time, into the dev registry. Another cell gets a copy of the same images.
       - name: Copy the tested images
-        if: ${{ inputs.action == 'release' && inputs.prefix != 'retention-dev' }}
+        if: ${{ inputs.action == 'release' && inputs.prefix != 'retention-dev' && inputs.redeploy == '' }}
         run: |
           gcloud auth configure-docker "us-east1-docker.pkg.dev,${REGION}-docker.pkg.dev" --quiet
           from="us-east1-docker.pkg.dev/${PROJECT}/retention-dev-docker"
