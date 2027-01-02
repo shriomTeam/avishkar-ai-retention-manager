@@ -2,12 +2,19 @@
 
 Each rule: words to look for in the service name (normalized, no accents), the days until the next visit, and a
 short reason staff can read. The first rule that matches wins, so specific rules come first. Staff can change every
-interval on the Nurture page; the AI suggestion (ai_agent.suggest_service_intervals) replaces these when it runs.
+interval on the Services page; the AI suggestion (ai_agent.suggest_service_intervals) replaces these when it runs.
 """
 
 import re
+import unicodedata
 
-from app.modules.nurture.importer import norm
+_NON_ALNUM = re.compile(r"[^a-z0-9]")
+
+
+def norm(text) -> str:
+    """'Soin du Visage' -> 'soinduvisage'. The key a service is known by, so 'Botox' and 'botox ' are one service."""
+    s = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode().lower()
+    return _NON_ALNUM.sub("", s)
 
 ADDON_PREFIXES = ("option", "addon", "supplement", "ajout", "extra", "upgrade")
 

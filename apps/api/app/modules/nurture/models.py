@@ -1,7 +1,7 @@
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -10,27 +10,6 @@ from app.core.db import Base, created_col, now_utc, uuid_pk
 
 def _tenant_fk() -> Mapped[uuid.UUID]:
     return mapped_column(UUID(as_uuid=True), ForeignKey("retention.tenants.id"), index=True)
-
-
-class NurtureService(Base):
-    """A service the clinic sells, as named in its exports, and how long until the client should come back."""
-
-    __tablename__ = "nurture_services"
-    __table_args__ = (UniqueConstraint("tenant_id", "key"),)
-
-    id: Mapped[uuid.UUID] = uuid_pk()
-    tenant_id: Mapped[uuid.UUID] = _tenant_fk()
-    key: Mapped[str] = mapped_column(String(200))  # normalized service name
-    name: Mapped[str] = mapped_column(String(300), default="")
-    category: Mapped[str | None] = mapped_column(String(300))
-    family: Mapped[str] = mapped_column(String(200), default="")  # services in one family share one reminder cycle
-    interval_days: Mapped[int | None] = mapped_column(Integer)  # None: no reminder (add-on, one-off)
-    is_addon: Mapped[bool] = mapped_column(Boolean, default=False)
-    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
-    source: Mapped[str] = mapped_column(String(16), default="rule")  # rule | ai | staff
-    reason: Mapped[str] = mapped_column(Text, default="")
-    visits: Mapped[int] = mapped_column(Integer, default=0)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
 
 
 class NurtureJourney(Base):

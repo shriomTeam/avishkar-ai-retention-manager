@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from app.core.db import SessionLocal
 from app.core.events import emit, reported
-from app.modules import actions, audit, nurture, reports, rules, templates
+from app.modules import actions, audit, clinic_services, nurture, reports, rules, templates
 from app.modules.connectors import Connection, active_connections, begin_sync
 from app.modules.sync import detect_csv, ingest_csv, sync_connection
 from app.modules.tenancy import Tenant, list_tenants
@@ -132,6 +132,11 @@ def import_client_file(db, tenant: Tenant, provider: str, entity: str, data: byt
         result = {"stats": {"clients": s["clients"], "appointments": s["visits"], "skipped": s["skipped"]},
                   "skipped": out["skipped"], "read_by": "matching", "ai_helped": matched["mapping_source"] == "ai",
                   "nurture": {"services": s["services"], "new_services": s["new_services"], "journeys": s["journeys"]}}
+    return _after_import(db, tenant, result)
+
+
+def _after_import(db, tenant: Tenant, result: dict) -> dict:
+    """Bring every page up to date after a client file, as the morning job does. Nothing is sent: drafts to approve."""
     reports.attribute_outcomes(db, tenant.id)  # a clinic that only uploads files has no nightly sync to do it
     result["new_action_ids"] = rules.run_rules(db, tenant)  # labels everyone and fills the empty places on Today
     steps = nurture.run_nurture(db, tenant)  # today's Nurture steps too, as the morning job and "Find who" do
@@ -140,6 +145,34 @@ def import_client_file(db, tenant: Tenant, provider: str, entity: str, data: byt
     result["segments"] = rules.segment_counts(db, tenant)
     result["today"] = len(actions.open_today_cards(db, tenant.id))
     return result
+
+
+def import_mapped_file(db, tenant: Tenant, data: bytes, filename: str, *, sheet: str | None, mapping: dict,
+                       consent: bool = False, user_email: str = "") -> dict:
+    """The Data import page: the file with the columns staff confirmed in the matching window. Saves its clients,
+    visits and services, then brings every page up to date. `new_action_ids` is for the caller, after its commit."""
+    out = nurture.import_file(db, tenant, data, filename, sheet=sheet, mapping=mapping, consent=consent,
+                              user_email=user_email)
+    s = out["stats"]
+    result = {"stats": {"clients": s["clients"], "appointments": s["visits"], "skipped": s["skipped"]},
+              "details": s, "table": out["table"], "skipped": out["skipped"], "read_by": "matching",
+              "nurture": {"services": s["services"], "new_services": s["new_services"], "journeys": s["journeys"]}}
+    return _after_import(db, tenant, result)
+
+
+def import_services_file(db, tenant: Tenant, data: bytes, filename: str) -> dict:
+    """The Services page upload: a price list, our template, or a visits export. Saves the services and brings the
+    Nurture cycles in line with their intervals. Reads no client."""
+    found = nurture.read_services_file(data, filename)
+    saved = clinic_services.save_from_file(db, tenant, [dict(r) for r in found["rows"]])
+    nurture.refresh_journeys(db, tenant)
+    return {**saved, "kind": found["kind"], "sheet": found["sheet"], "headers": found["headers"],
+            "mapping": found["mapping"], "rows": len(found["rows"])}
+
+
+def services_changed(db, tenant: Tenant) -> None:
+    """A service was added, changed or removed: each client's cycle follows its interval and reminder group."""
+    nurture.refresh_journeys(db, tenant)
 
 
 def _visits_by_matching(db, tenant: Tenant, provider: str, entity: str, data: bytes, filename: str) -> dict | None:

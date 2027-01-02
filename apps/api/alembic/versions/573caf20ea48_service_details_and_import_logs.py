@@ -1,0 +1,61 @@
+"""Duration, price and notes for each service, and a log of every uploaded file
+
+The services table keeps its name (nurture_services) in this release: only columns and a table are added, so the
+version before this one still runs on it, and the Rollback workflow can go back past it. Rename it in a later
+release, once nothing older than this one can come back.
+
+Revision ID: 573caf20ea48
+Revises: b7d2f9a4c6e1
+"""
+import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
+
+from alembic import op
+
+revision = "573caf20ea48"
+down_revision = "b7d2f9a4c6e1"
+branch_labels = None
+depends_on = None
+
+S = "retention"
+
+
+def upgrade() -> None:
+    op.add_column("nurture_services", sa.Column("duration_minutes", sa.Integer()), schema=S)
+    op.add_column("nurture_services", sa.Column("price", sa.Numeric(12, 2)), schema=S)
+    op.add_column("nurture_services", sa.Column("notes", sa.Text(), nullable=False, server_default=""), schema=S)
+
+    op.create_table(
+        "import_logs",
+        sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True),
+        sa.Column("tenant_id", postgresql.UUID(as_uuid=True), sa.ForeignKey("retention.tenants.id"), nullable=False, index=True),
+        sa.Column("kind", sa.String(16), nullable=False),
+        sa.Column("page", sa.String(32), nullable=False, server_default=""),
+        sa.Column("filename", sa.String(200), nullable=False, server_default=""),
+        sa.Column("file_bytes", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("sheet", sa.String(200), nullable=False, server_default=""),
+        sa.Column("header_row", sa.Integer()),
+        sa.Column("headers", postgresql.JSONB(), nullable=False, server_default="[]"),
+        sa.Column("mapping", postgresql.JSONB(), nullable=False, server_default="{}"),
+        sa.Column("mapping_source", sa.String(16), nullable=False, server_default=""),
+        sa.Column("ai_asked", sa.Boolean(), nullable=False, server_default=sa.false()),
+        sa.Column("ai_columns", postgresql.JSONB(), nullable=False, server_default="[]"),
+        sa.Column("consent_confirmed", sa.Boolean(), nullable=False, server_default=sa.false()),
+        sa.Column("no_consent_column", sa.Boolean(), nullable=False, server_default=sa.false()),
+        sa.Column("status", sa.String(16), nullable=False, server_default="done"),
+        sa.Column("error", sa.Text(), nullable=False, server_default=""),
+        sa.Column("rows_read", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("stats", postgresql.JSONB(), nullable=False, server_default="{}"),
+        sa.Column("skipped", postgresql.JSONB(), nullable=False, server_default="[]"),
+        sa.Column("duration_ms", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("created_by", sa.String(320), nullable=False, server_default=""),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+        schema=S,
+    )
+
+
+def downgrade() -> None:
+    op.drop_table("import_logs", schema=S)
+    op.drop_column("nurture_services", "notes", schema=S)
+    op.drop_column("nurture_services", "price", schema=S)
+    op.drop_column("nurture_services", "duration_minutes", schema=S)

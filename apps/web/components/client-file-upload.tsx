@@ -1,9 +1,8 @@
 "use client";
-// The one client-file upload, used on Settings > Connections, Dormant patients and Nurture. The API saves the
-// clients and visits once and then brings every page up to date (dormant labels, Nurture cycles).
+// The upload of a platform export (a Zenoti CSV ...) on its Connections card, read with that platform's column names.
+// Any other file goes through components/data-import.tsx, with the column matching.
 import { useState } from "react";
 import { api } from "@/lib/api";
-import { Modal } from "@/components/ui";
 import { T, useT } from "@/lib/i18n";
 
 const ENTITY_LABEL: Record<string, string> = { auto: T("Detect automatically (recommended)"), client: T("Clients"), appointment: T("Appointments"), sale: T("Sales / invoices") };
@@ -20,7 +19,6 @@ type Result = {
   segments?: Record<string, number>; today?: number;
 };
 
-export const UPLOAD_HELP = T("One file is enough for every page: a visits export that includes the client details (Planity, Fresha or any booking software), or a client list with a last visit column. It fills Dormant patients, At-risk patients and Nurture. Rows are matched by client ID, email or phone, so the same file can be imported again. French and English files both work.");
 
 export function CsvUpload({ provider = "csv", entities = [], onDone, onClose }: { provider?: string; entities?: string[]; onDone: () => void; onClose?: () => void }) {
   const { t, ts } = useT();
@@ -88,15 +86,5 @@ export function CsvUpload({ provider = "csv", entities = [], onDone, onClose }: 
         </div>
       )}
     </form>
-  );
-}
-
-/** The upload in a dialog, for the pages that have no Connections card (Dormant patients, Nurture). */
-export function ClientFileModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
-  const { t } = useT();
-  return (
-    <Modal title={t("Upload a CSV or Excel export")} sub={t(UPLOAD_HELP)} onClose={onClose}>
-      <CsvUpload onDone={onDone} onClose={onClose} />
-    </Modal>
   );
 }

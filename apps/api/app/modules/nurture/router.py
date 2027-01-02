@@ -1,5 +1,5 @@
-"""Nurture page: service intervals, the workflow and every client's cycle. Client files are imported once, through
-the shared upload (POST /connections/csv/{provider}), which also refreshes Nurture."""
+"""Nurture page: the workflow and every client's cycle. Services and their intervals are on the Services page
+(/services). Client files are imported once, on Settings > Data import (/imports), which also refreshes Nurture."""
 
 import uuid
 
@@ -40,38 +40,6 @@ def run(p: Principal = Depends(require(perm.MESSAGES_SEND)), db: Session = Depen
     db.commit()
     actions.request_analysis(ids)  # after the commit, so the worker sees the rows
     return {"created": len(ids)}
-
-
-@router.get("/services")
-def services(p: Principal = Depends(require(perm.PATIENTS_VIEW)), db: Session = Depends(get_db)):
-    return {"services": service.list_services(db, p.tenant_id)}
-
-
-class ServiceUpdate(BaseModel):
-    interval_days: int | None = Field(default=None, ge=1, le=730)
-    no_reminder: bool = False  # sets interval_days to None
-    family: str | None = None
-    is_addon: bool | None = None
-    enabled: bool | None = None
-
-
-@router.put("/services/{service_id}")
-def update_service(service_id: uuid.UUID, body: ServiceUpdate, p: Principal = Depends(require(perm.TEMPLATES_MANAGE)),
-                   db: Session = Depends(get_db)):
-    values = body.model_dump(exclude_unset=True)
-    if values.pop("no_reminder", False):
-        values["interval_days"] = None
-    row = _handle(service.update_service, db, get_tenant(db, p.tenant_id), service_id, values)
-    audit.record(db, p.tenant_id, "nurture_service_changed",
-                 f"{p.email} changed the nurture settings of {row['name'][:80]}", actor_type="user", actor_id=p.email,
-                 meta={k: v for k, v in values.items()})
-    return row
-
-
-@router.post("/services/suggest")
-def suggest(p: Principal = Depends(require(perm.TEMPLATES_MANAGE)), db: Session = Depends(get_db)):
-    """Ask the AI again for every interval staff did not set by hand."""
-    return service.suggest_again(db, get_tenant(db, p.tenant_id))
 
 
 class StepBody(BaseModel):

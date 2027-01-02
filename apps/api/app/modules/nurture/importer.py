@@ -40,6 +40,7 @@ FIELDS: list[dict] = [
     {"key": "visit_time", "label": "Visit time", "group": "visit"},
     {"key": "status", "label": "Attended / status", "group": "visit"},
     {"key": "price", "label": "Price", "group": "visit"},
+    {"key": "duration", "label": "Service duration (minutes)", "group": "visit"},
     {"key": "provider", "label": "Staff member", "group": "visit"},
     {"key": "booked_date", "label": "Booked on", "group": "visit"},
     {"key": "booking_channel", "label": "Booking channel", "group": "visit"},
@@ -49,6 +50,7 @@ FIELDS: list[dict] = [
 ]
 FIELD_KEYS = [f["key"] for f in FIELDS]
 CONTACT_KEYS = ("full_name", "first_name", "last_name", "email", "phone", "client_id")
+CONSENT_KEYS = ("sms_opt_in", "email_opt_in", "whatsapp_opt_in")
 
 # Column names we know, already normalized (see norm). English and French. Order matters: earlier is better.
 ALIASES: dict[str, tuple[str, ...]] = {
@@ -72,6 +74,8 @@ ALIASES: dict[str, tuple[str, ...]] = {
     "status": ("venu", "venue", "presence", "present", "statut", "status", "etat", "appointmentstatus", "honore",
                "attended", "showed"),
     "price": ("prixprestation", "prix", "montant", "tarif", "price", "amount", "total", "montantttc", "prixttc"),
+    "duration": ("dureeprestationenminutes", "dureeprestation", "dureeenminutes", "duree", "durationminutes",
+                 "serviceduration", "duration", "length", "minutes"),
     "provider": ("collaborateur", "collaboratrice", "praticien", "praticienne", "estheticienne", "employe", "staff",
                  "provider", "therapist", "therapeute", "intervenant", "prestataire"),
     "booked_date": ("datedeprisederdv", "dateprisederdv", "datedereservation", "bookedon", "bookingdate",
@@ -209,12 +213,15 @@ class Table:
         return self.rows[:n]
 
 
-IGNORED_WORDS = ("naissance", "anniversaire", "birth", "dob", "postal", "zip", "duree", "duration", "minutes")
+IGNORED_WORDS = ("naissance", "anniversaire", "birth", "dob", "postal", "zip")
+DURATION_WORDS = ("duree", "duration", "minutes")  # "Duree prestation en minutes" is the length, never the service
 
 
 def _alias_score(header: str, key: str) -> int:
     h = norm(header)
     if not h or any(w in h for w in IGNORED_WORDS):
+        return 0
+    if (key == "duration") != any(w in h for w in DURATION_WORDS):
         return 0
     best = 0
     for rank, alias in enumerate(ALIASES[key]):
@@ -359,6 +366,31 @@ def missing_required(mapping: dict[str, str | None]) -> list[str]:
     return missing
 
 
+def missing_for_import(mapping: dict[str, str | None], no_consent_column: bool) -> list[str]:
+    """What an import from the Data import page still needs. On top of missing_required: a consent column (SMS, email or
+    WhatsApp), because nothing can go out to a client by text, email or WhatsApp without it. A file that has none (a
+    Planity export) can still be imported when staff say so: its clients then get calls from the front desk, and the
+    "clients agreed" box decides texts and emails for new clients. WhatsApp always needs a column of its own."""
+    missing = missing_required(mapping)
+    if not no_consent_column and not any(mapping.get(k) for k in CONSENT_KEYS):
+        missing.append("Consent (SMS, email or WhatsApp)")
+    return missing
+
+
+def parse_minutes(value: str) -> int | None:
+    """'45', '45 min', '1h30', '01:30' -> minutes. None when it is not a length of time."""
+    v = (value or "").strip().lower()
+    if not v:
+        return None
+    m = re.fullmatch(r"(\d{1,2})\s*[h:]\s*(\d{1,2})?\s*(?:min|mn)?", v)
+    if m:
+        n = int(m.group(1)) * 60 + int(m.group(2) or 0)
+    else:
+        m = re.fullmatch(r"(\d{1,4})(?:[.,]0+)?\s*(?:min|mn|minutes)?", v)
+        n = int(m.group(1)) if m else 0
+    return n if 0 < n <= 24 * 60 else None
+
+
 def column_profile(table: Table) -> list[dict] | None:
     """What the AI sees: each header and what its values look like (email, phone, date or text). Never a value: a
     column we do not recognise may hold names or notes. None when the "header" row looks like a client's row."""
@@ -450,6 +482,9 @@ def to_utc(d: date, t: time | None, tz: ZoneInfo) -> datetime:
     return datetime.combine(d, t or time(12, 0), tzinfo=tz).astimezone(timezone.utc)
 
 
+MAX_MONEY = Decimal("10000000000")  # prices are stored as NUMERIC(12, 2)
+
+
 def parse_money(value: str) -> Decimal | None:
     """'130', '3250€', '1 260,50 €', '$1,260.50', '(20)'."""
     v = re.sub(r"[^\d,.()-]", "", (value or "").replace(" ", " "))
@@ -466,7 +501,15 @@ def parse_money(value: str) -> Decimal | None:
         d = Decimal(v)
     except InvalidOperation:
         return None
+    if not d.is_finite() or abs(d) >= MAX_MONEY:
+        return None  # not an amount: it would not fit a price column and would stop the whole import
     return -d if neg else d
+
+
+def service_price(value: str) -> Decimal | None:
+    """A visit's price as the price of its service: a refund or a credit (below 0) is not one."""
+    d = parse_money(value)
+    return d if d is not None and d >= 0 else None
 
 
 def visit_status(value: str, when: datetime, now: datetime) -> str:
@@ -525,3 +568,154 @@ def client_key(client_id: str, email: str, phone: str, name: str) -> str | None:
     digits = re.sub(r"\D", "", phone or "")
     basis = (email or "").strip().lower() or digits[-10:] or norm(name)
     return "h:" + hashlib.sha256(basis.encode()).hexdigest()[:24] if basis else None
+
+
+# ---------------------------------------------------------------------------
+# Services files
+# ---------------------------------------------------------------------------
+
+# A services file: a price list, a hand-made sheet, or our template. Column names in English and French.
+SERVICE_FIELDS: list[dict] = [
+    {"key": "name", "label": "Service name", "required": True},
+    {"key": "category", "label": "Category"},
+    {"key": "duration_minutes", "label": "Duration (minutes)"},
+    {"key": "price", "label": "Price"},
+    {"key": "interval_days", "label": "Rebook after (days)"},
+    {"key": "family", "label": "Reminder group"},
+    {"key": "is_addon", "label": "Add-on"},
+    {"key": "enabled", "label": "Active"},
+]
+SERVICE_ALIASES: dict[str, tuple[str, ...]] = {
+    "name": ("servicename", "nomprestation", "nomdelaprestation", "nomduservice", "prestation", "service", "nomdusoin",
+             "soin", "treatmentname", "treatment", "intitule", "libelle", "totalprestation", "name", "nom"),
+    "category": ("servicecategory", "categorieprestation", "categorie", "category", "typedeprestation", "typedesoin", "type"),
+    "duration_minutes": ALIASES["duration"],
+    "price": ("prixprestation", "prixttc", "prix", "tarif", "price", "montant", "amount"),
+    "interval_days": ("rebookafterdays", "rebookafter", "rebookdays", "intervaldays", "interval", "intervalle",
+                      "revenirapres", "rappelapres", "frequencejours", "frequence", "frequency", "recalldays", "rappel"),
+    "family": ("remindergroup", "groupederappel", "group", "groupe"),
+    "is_addon": ("isaddon", "addon", "option", "supplement"),
+    "enabled": ("active", "actif", "enabled", "enservice"),
+}
+# A name column called just "Name" or "Nom" may hold people. It is read as a service name only when the file also has
+# a column only a service has (category, duration, price, rebook after ...), as our template does.
+GENERIC_NAME_HEADERS = ("name", "nom", "names", "noms", "intitule", "libelle")
+# Columns only a list of people has. A file with any of them is never read as services, whatever else it holds.
+PERSON_WORDS = ("naissance", "birth", "anniversaire", "adresse", "address", "ville", "city", "codepostal", "postcode",
+                "postal", "zip", "solde", "balance", "dernierevisite", "derniervisite", "lastvisit", "lastseen", "genre",
+                "gender", "sexe", "civilite", "prenom", "firstname", "lastname", "surname", "email", "mail", "telephone",
+                "phone", "mobile", "portable", "client", "patient", "customer")
+SERVICES_TEMPLATE = ("name,category,duration_minutes,price,rebook_after_days,reminder_group,add_on,active\n"
+                     "Botox - forehead,Injectables,30,250,90,Botox,no,yes\n"
+                     "Hydrafacial,Facials,45,180,28,Facials,no,yes\n"
+                     "LED mask add-on,Facials,15,40,,,yes,yes\n")
+
+
+def _service_header_score(header: str, key: str) -> int:
+    h = norm(header)
+    if not h:
+        return 0
+    best = 0
+    for rank, alias in enumerate(SERVICE_ALIASES[key]):
+        weight = 100 - rank
+        if h == alias:
+            best = max(best, 1000 + weight)
+        elif len(alias) >= 5 and (h.startswith(alias) or h.endswith(alias)):
+            best = max(best, 500 + weight)
+    if key == "name" and any(w in h for w in DURATION_WORDS + ("prix", "price", "categ", "date", "heure")):
+        return 0
+    return best
+
+
+def _service_mapping(headers: list[str]) -> dict[str, str | None]:
+    pairs = sorted(((_service_header_score(h, f["key"]), f["key"], h) for f in SERVICE_FIELDS for h in headers if h),
+                   key=lambda p: -p[0])
+    mapping: dict[str, str | None] = {f["key"]: None for f in SERVICE_FIELDS}
+    used: set[str] = set()
+    for score, key, h in pairs:
+        if score and mapping[key] is None and h not in used:
+            mapping[key], used = h, used | {h}
+    return mapping
+
+
+def _service_value(key: str, value: str):
+    if key in ("is_addon", "enabled"):
+        return parse_bool(value)
+    if key == "duration_minutes":
+        return parse_minutes(value) if value else None
+    if key == "price":
+        return service_price(value)
+    if key == "interval_days":
+        m = re.search(r"\d{1,4}", value or "")
+        if not m:
+            return None
+        n = int(m.group(0))
+        return n * 7 if re.search(r"sem|week|wk", value, re.I) else n * 30 if re.search(r"mois|month", value, re.I) else n
+    return (value or "").strip()
+
+
+def read_services_file(data: bytes, filename: str = "") -> dict:
+    """The services in a file: {"kind", "sheet", "headers", "mapping", "rows"}.
+
+    A visits export (it has a service and a visit date column, like Planity's "Détails RDV") gives one row per service
+    seen, with its category, duration and price. Any other table needs a service name column; the sheet with the most
+    known columns wins. Nothing about a client is kept: only the service columns are read."""
+    sheets = read_file(data, filename)
+    try:
+        visits, _ = find_table(sheets)
+    except ValueError:
+        visits = None
+    if visits is not None and visits.mapping.get("service") and visits.mapping.get("visit_date"):
+        cols = {k: visits.mapping.get(k) for k in ("service", "category", "duration", "price")}
+        idx = {k: visits.headers.index(h) for k, h in cols.items() if h}
+        get = lambda row, k: (row[idx[k]].strip() if k in idx and idx[k] < len(row) else "")  # noqa: E731
+        found: dict[str, dict] = {}
+        for i, row in enumerate(visits.rows, start=visits.header_row + 2):
+            name = get(row, "service")
+            key = norm(name)[:200]
+            if not key:
+                continue
+            r = found.setdefault(key, {"_row": i, "name": name})
+            r["category"] = r.get("category") or get(row, "category") or None
+            r["duration_minutes"] = r.get("duration_minutes") or parse_minutes(get(row, "duration"))
+            if r.get("price") is None:
+                r["price"] = _service_value("price", get(row, "price"))
+        mapping = {"name": cols["service"], "category": cols["category"], "duration_minutes": cols["duration"],
+                   "price": cols["price"]}
+        return {"kind": "visits", "sheet": visits.sheet, "headers": visits.headers, "mapping": mapping,
+                "rows": list(found.values())}
+
+    best = None
+    for sh in sheets:
+        for i, row in enumerate(sh.rows[:MAX_HEADER_SCAN]):
+            if sum(1 for c in row if c) < 1:
+                continue
+            headers = _unique_headers(row)
+            m = _service_mapping(headers)
+            if not m["name"]:
+                continue
+            score = sum(1 for v in m.values() if v)
+            if best is None or score > best[0]:
+                best = (score, sh, i, headers, m)
+    if best is None:
+        raise ValueError("No service name column was found. Name the column 'Service' (or use the template) and try again.")
+    _, sh, i, headers, m = best
+    # A client list also has a "Nom" column: its names are people, not services, and must never become services
+    # (service names are shown to the AI for the rebooking interval).
+    people = guess_mapping(headers, sh.rows[i + 1:])
+    personal = [h for h in headers if h != m["name"] and any(w in norm(h) for w in PERSON_WORDS)]
+    only_a_name = norm(m["name"]) in GENERIC_NAME_HEADERS and not any(v for k, v in m.items() if k != "name")
+    if any(people.get(k) for k in ("email", "phone", "first_name", "client_id")) or personal or only_a_name:
+        raise ValueError("This looks like a client file, not a list of services. Import it in Settings > Data import.")
+    idx = {k: headers.index(h) for k, h in m.items() if h}
+    rows, seen = [], set()
+    for n, row in enumerate(sh.rows[i + 1:], start=i + 2):
+        r = {k: _service_value(k, row[j] if j < len(row) else "") for k, j in idx.items()}
+        key = norm(r.get("name"))[:200]
+        if not key or key in seen or key in ("total", "totaux", "totalgeneral", "grandtotal", "sum"):  # a summary line
+            continue
+        seen.add(key)
+        rows.append({"_row": n, **{k: v for k, v in r.items() if v not in (None, "")}})
+    if not rows:
+        raise ValueError("The file has a service column but no service in it.")
+    return {"kind": "list", "sheet": sh.name, "headers": headers, "mapping": m, "rows": rows}

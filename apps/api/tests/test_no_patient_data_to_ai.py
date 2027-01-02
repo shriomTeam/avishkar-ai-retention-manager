@@ -15,9 +15,20 @@ from typing import Literal, get_args, get_origin
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy import func, select
 
 from app.core.config import Settings, get_settings
-from app.modules import actions, ai_agent, brand, nurture, outreach, patients, templates, whatsapp_send
+from app.modules import (
+    actions,
+    ai_agent,
+    brand,
+    clinic_services,
+    nurture,
+    outreach,
+    patients,
+    templates,
+    whatsapp_send,
+)
 from app.modules.actions.service import KIND_LABELS
 from app.modules.ai_agent import TemplateSpec
 from app.modules.ai_agent import service as ai_service
@@ -26,7 +37,7 @@ from app.modules.templates import service as pool
 from app.modules.tenancy import merge_settings
 from app.modules.translation import translate_for_display
 from app.modules.whatsapp_connect import coexistence
-from app.orchestration import import_client_file
+from app.orchestration import import_client_file, import_mapped_file, import_services_file
 
 APP = Path(__file__).resolve().parents[1] / "app"
 NOW = datetime.now(timezone.utc)
@@ -256,6 +267,62 @@ def test_an_import_sends_column_names_but_no_cell(db, tenant, ai_spy):
         pass
     _nothing_private(ai_spy, tenant, "Soin visage", "12/03/2026", "Quillfeather")
     assert ai_spy and all('"looks_like"' in t and "Remarque interne" in t for t in ai_spy)  # it was asked, and got the headers
+
+
+def test_a_mapped_import_sends_nothing_about_the_clients(db, tenant, ai_spy):
+    """The Data import page: staff confirmed the columns, so the import itself asks the AI nothing about a client.
+    New services may be sent for their rebooking interval: their names only."""
+    tenant.timezone = "Europe/Paris"
+    rows = ["Nom du client;E-Mail;Telephone;Nom prestation;Date du RDV;Venu;Remarque interne",
+            "Zephyrine Quillfeather;zq.private@example.org;+33698765432;Soin visage;12/03/2026;Oui;lidocaine allergy"]
+    mapping = {"full_name": "Nom du client", "email": "E-Mail", "phone": "Telephone", "service": "Nom prestation",
+               "visit_date": "Date du RDV", "status": "Venu"}
+    import_mapped_file(db, tenant, "\n".join(rows).encode(), "clients.csv", sheet=None, mapping=mapping)
+    _nothing_private(ai_spy, tenant, "12/03/2026", "Quillfeather", "Remarque interne")
+    assert ai_spy and all("Soin visage" in t for t in ai_spy)  # the new service, for its interval, and nothing else
+
+
+def test_a_services_upload_reads_services_and_never_a_client(db, tenant, ai_spy):
+    """A visits export uploaded on the Services page: only its service columns are read, and the AI gets the names."""
+    tenant.timezone = "Europe/Paris"
+    rows = ["Nom du client;E-Mail;Telephone;Nom prestation;Categorie prestation;Date du RDV;Duree prestation en minutes",
+            "Zephyrine Quillfeather;zq.private@example.org;+33698765432;Soin visage;Visage;12/03/2026;45"]
+    out = import_services_file(db, tenant, "\n".join(rows).encode(), "export.csv")
+    assert out["new_services"] == 1
+    assert not db.scalar(select(func.count()).select_from(patients.Patient).where(patients.Patient.tenant_id == tenant.id))
+    _nothing_private(ai_spy, tenant, "12/03/2026", "Quillfeather")
+    assert ai_spy and all("Soin visage" in t for t in ai_spy)
+
+
+def test_a_client_list_is_refused_as_a_services_file(db, tenant, ai_spy):
+    """Its "Nom" column holds people. It must never become a list of services, which the AI would then see."""
+    data = b"Nom;Email;Telephone\nZephyrine Quillfeather;zq.private@example.org;+33698765432\nBo Li;bo@example.org;+33611111111"
+    with pytest.raises(ValueError, match="client file"):
+        import_services_file(db, tenant, data, "clients.csv")
+    assert ai_spy == []
+
+
+@pytest.mark.parametrize("data", [
+    b"Nom;Ville;Solde\nZephyrine Quillfeather;Lyon;120\nBo Li;Paris;0",
+    b"Nom;Date de naissance;Ville\nZephyrine Quillfeather;01/02/1990;Lyon\nBo Li;03/04/1985;Paris",
+    b"Name;Last visit;Balance\nZephyrine Quillfeather;12/03/2026;120\nBo Li;13/03/2026;0",
+    b"Nom;Adresse\nZephyrine Quillfeather;1 rue de la Paix\nBo Li;2 rue du Bac",
+    b"Nom\nZephyrine Quillfeather\nBo Li",
+])
+def test_a_list_of_people_without_contact_columns_is_refused_as_a_services_file(db, tenant, ai_spy, data):
+    """A bare "Nom" or "Name" column may hold people. Without a column only a service has, it is not read as services,
+    so no patient is saved as a service and no name reaches the AI."""
+    with pytest.raises(ValueError, match="client file"):
+        import_services_file(db, tenant, data, "clients.csv")
+    assert ai_spy == []
+    assert not db.scalar(select(func.count()).select_from(clinic_services.ClinicService)
+                         .where(clinic_services.ClinicService.tenant_id == tenant.id))
+
+
+def test_the_services_template_is_still_read(db, tenant, ai_spy):
+    out = import_services_file(db, tenant, nurture.SERVICES_TEMPLATE.encode(), "template.csv")
+    assert out["new_services"] == 3
+    _nothing_private(ai_spy, tenant)
 
 
 def test_a_file_without_a_header_row_sends_nothing(db, tenant, ai_spy):

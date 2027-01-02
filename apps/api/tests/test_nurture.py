@@ -7,11 +7,13 @@ import pytest
 from openpyxl import Workbook
 from sqlalchemy import select
 
-from app.modules import actions, templates
-from app.modules.nurture import NurtureJourney, NurtureService, importer, intervals
+from app.modules import actions, clinic_services, templates
+from app.modules.clinic_services import ClinicService, intervals
+from app.modules.nurture import NurtureJourney, importer
 from app.modules.nurture import service as nurture
 from app.modules.patients import normalize_phone
 from app.modules.tenancy import merge_settings
+from app.orchestration import services_changed
 
 NOW = datetime(2026, 12, 17, 9, 0, tzinfo=timezone.utc)  # 10:00 in Paris
 
@@ -198,7 +200,7 @@ def _journeys(db, tenant):
 def test_import_learns_services_and_journeys(db, paris):
     res = _import(db, paris)
     assert res["stats"]["clients"] == 5 and res["stats"]["visits"] == 7 and res["stats"]["skipped"] == 1
-    svc = {s.name: s for s in db.scalars(select(NurtureService).where(NurtureService.tenant_id == paris.id))}
+    svc = {s.name: s for s in db.scalars(select(ClinicService).where(ClinicService.tenant_id == paris.id))}
     assert svc["Option Luminothérapie LED - (15min)"].is_addon and svc["Option Luminothérapie LED - (15min)"].interval_days is None
     assert svc["Botox - front"].interval_days == 90
     j = _journeys(db, paris)
@@ -338,8 +340,9 @@ def test_with_consent_the_card_shows_the_message_step(db, paris):
 
 def test_staff_can_change_an_interval_and_the_workflow(db, paris):
     _import(db, paris)
-    botox = db.scalar(select(NurtureService).where(NurtureService.tenant_id == paris.id, NurtureService.name == "Botox - front"))
-    row = nurture.update_service(db, paris, botox.id, {"interval_days": 120})
+    botox = db.scalar(select(ClinicService).where(ClinicService.tenant_id == paris.id, ClinicService.name == "Botox - front"))
+    row = clinic_services.update_service(db, paris, botox.id, {"interval_days": 120})
+    services_changed(db, paris)
     assert row["source"] == "staff" and _journeys(db, paris)["Chloé"].due_on == date(2026, 12, 18)
     steps = [dict(s) for s in nurture.DEFAULT_STEPS]
     steps[1]["days"] = 14
