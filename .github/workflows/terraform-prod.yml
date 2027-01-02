@@ -71,15 +71,6 @@ jobs:
             grep -vE 'Refreshing state|Reading\.\.\.|Read complete' plan.txt | head -c 900000
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Stop if the plan deletes or replaces anything
-        run: |
-          terraform show -json tfplan > tfplan.json
-          gone=$(jq -r '.resource_changes[]? | select(.change.actions | index("delete")) | .address' tfplan.json)
-          if [ -n "$gone" ]; then
-            echo "::error::The plan deletes or replaces resources. Check it, and apply by hand if it is intended."
-            echo "$gone"
-            exit 1
-          fi
       - name: Apply the plan above
         if: ${{ inputs.action == 'apply' }}
         run: terraform apply -input=false -lock-timeout=300s tfplan

@@ -34,6 +34,7 @@ jobs:
           fetch-depth: 0
       - id: v
         run: |
+          set -o pipefail
           python3 .github/scripts/version.py next | tee -a "$GITHUB_OUTPUT"
 
   build:
