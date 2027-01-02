@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # terraform.sh plan|apply DIR. Plans a cell, shows the plan in the run summary and stops if anything would be deleted
-# or replaced. "apply" makes a fresh plan and applies exactly that one: a saved plan holds secrets, so it is never
+# or replaced (a secret version may be replaced, see blocked-changes.jq). "apply" makes a fresh plan and applies exactly that one: a saved plan holds secrets, so it is never
 # uploaded between jobs.
 set -euo pipefail
 
 action="${1:?plan or apply}"
+scripts="$(cd "$(dirname "$0")" && pwd)"
 cd "${2:?cell folder}"
 
 terraform init -input=false
@@ -17,7 +18,7 @@ terraform plan -input=false -no-color -lock-timeout=300s -out=tfplan | tee plan.
   echo '```'
 } >> "$GITHUB_STEP_SUMMARY"
 
-gone=$(terraform show -json tfplan | jq -r '.resource_changes[]? | select(.change.actions | index("delete")) | .address')
+gone=$(terraform show -json tfplan | jq -r -f "${scripts}/blocked-changes.jq")
 if [ -n "$gone" ]; then
   echo "::error::The plan deletes or replaces resources. Check it, and apply by hand if it is intended."
   echo "$gone"

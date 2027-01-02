@@ -121,7 +121,7 @@ for e in dev-approval prod-approval; do gh api -X PUT "repos/OWNER/NAME/environm
 
 **Rollback** does not undo database or Terraform changes. Keep database changes additive: remove or rename a column only in a later release, after no version that uses it is needed. The rollback summary lists newer database changes before you approve. For Terraform, revert the pull request. Versions from before this pipeline have no tag.
 
-A release stops if a plan deletes or replaces a resource. If that is intended, apply by hand ("Terraform apply" or "Terraform prod"), then run the release again.
+A release stops if a plan deletes or replaces a resource. The one exception is replacing a secret version, which a changed secret value does; the old version is destroyed. If another delete or replacement is intended, apply by hand ("Terraform apply" or "Terraform prod"), then run the release again.
 
 Terraform sets up each Cloud Run service with a placeholder image. After that, the release workflows own the image tag. Terraform ignores image changes, so `terraform apply` never rolls back a deploy.
 

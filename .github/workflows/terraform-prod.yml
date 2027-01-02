@@ -74,7 +74,7 @@ jobs:
       - name: Stop if the plan deletes or replaces anything
         run: |
           terraform show -json tfplan > tfplan.json
-          gone=$(jq -r '.resource_changes[]? | select(.change.actions | index("delete")) | .address' tfplan.json)
+          gone=$(jq -r -f "${GITHUB_WORKSPACE}/.github/scripts/blocked-changes.jq" tfplan.json)
           if [ -n "$gone" ]; then
             echo "::error::The plan deletes or replaces resources. Check it, and apply by hand if it is intended."
             echo "$gone"
