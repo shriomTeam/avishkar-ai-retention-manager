@@ -145,6 +145,23 @@ def recovered_patients(db: Session, tenant_id: uuid.UUID, start: datetime, end: 
     return int(row[0]), Decimal(row[1])
 
 
+def reactivation_history(db: Session, tenant_id: uuid.UUID, now: datetime, days: int = 365) -> tuple[int, int]:
+    """Dormant reactivation over the last `days`: (contacted, recovered), each counted once per patient.
+
+    Contacted: patients whose reactivation outreach reached them (see REACHED), on any channel. Recovered: those of
+    them with a counted booking credited to that outreach. Outreach whose attribution window is still open is left
+    out, so a patient who may still book is not counted as not recovered."""
+    row = db.execute(text(f"""
+        WITH {_CONFIG},
+        sent AS (SELECT DISTINCT x.id, x.patient_id FROM retention.actions x JOIN cfg ON cfg.id = x.tenant_id
+                 WHERE x.tenant_id = :t AND x.kind = 'reactivation' AND x.sent_at IS NOT NULL
+                   AND x.sent_at >= :s AND x.sent_at < :now - make_interval(days => cfg.days) AND {REACHED})
+        SELECT (SELECT COUNT(DISTINCT patient_id) FROM sent),
+               (SELECT COUNT(DISTINCT outcomes.patient_id) FROM {_COUNTED} JOIN sent ON sent.id = outcomes.action_id)
+    """), {"t": tenant_id, "days": get_settings().attribution_days, "s": now - timedelta(days=days), "now": now}).one()
+    return int(row[0]), int(row[1])
+
+
 def summary(db: Session, tenant_id: uuid.UUID, days: int = 30, now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     start, prev_start = now - timedelta(days=days), now - timedelta(days=2 * days)

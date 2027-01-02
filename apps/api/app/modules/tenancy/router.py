@@ -266,7 +266,7 @@ class SettingsBody(BaseModel):
     timezone: str
     sms_from_number: str | None = None
     hipaa_baa_signed_on: date | None = None
-    dormant_days: int = Field(ge=14, le=365)
+    dormant_days: int = Field(ge=14, le=730)
     attribution_days: int | None = Field(None, ge=1, le=90)
     today_digest_size: int = Field(ge=1, le=50)
     max_messages_per_patient_per_7d: int = Field(ge=1, le=5)
@@ -274,6 +274,7 @@ class SettingsBody(BaseModel):
     review_url: str = Field(default="", max_length=300)
     language: Literal["en", "fr"] | None = None  # language of patient messages. None = leave as it is
     currency: Literal["USD", "EUR", "GBP", "CHF", "CAD"] | None = None  # of prices and sales. None = leave as it is
+    industry: Literal["medspa", "aesthetic"] | None = None  # kind of practice. None = leave as it is
     # Test switch: do not hold texts for quiet hours. None = leave as it is.
     quiet_hours_off: bool | None = None
     # Demo / test mode. None = leave as it is.
@@ -341,6 +342,8 @@ def put_settings(body: SettingsBody, p: Principal = Depends(require(perm.SETTING
         rules |= {"language": body.language}
     if body.currency is not None:
         rules |= {"currency": body.currency}
+    if body.industry is not None:
+        rules |= {"industry": body.industry}
     if body.quiet_hours_off is not None:
         rules |= {"quiet_hours_off": body.quiet_hours_off}
     if body.demo_mode is not None:

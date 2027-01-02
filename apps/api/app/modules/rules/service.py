@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.modules import actions, audit, patients
 from app.modules.patients import Features, Patient
 from app.modules.rules.engine import Assessment, Thresholds, assess, priority, spend_percentiles
+from app.modules.rules.prediction import save_prediction
 from app.modules.tenancy import Tenant, money_text, tenant_setting
 
 log = logging.getLogger(__name__)
@@ -81,6 +82,7 @@ def run_rules(db: Session, tenant: Tenant, now: datetime | None = None) -> list[
         if pr:
             scored[f.patient_id] = pr
     patients.save_snapshot(db, tenant.id, now)
+    save_prediction(db, tenant, now)  # once a week: the Dormant estimate, to check later against what happened
 
     created: list[uuid.UUID] = []
     positives.sort(key=lambda pc: pc[1]["priority"], reverse=True)

@@ -1,5 +1,4 @@
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -8,8 +7,9 @@ from app.core import permissions as perm
 from app.core.db import get_db
 from app.core.security import Principal, require
 from app.modules import actions, patients, reports
+from app.modules.rules import prediction
 from app.modules.rules.service import run_rules
-from app.modules.tenancy import get_tenant, money_text, tenant_setting
+from app.modules.tenancy import get_tenant, money_text
 
 router = APIRouter(tags=["intelligence"])
 
@@ -63,14 +63,15 @@ def dormant(bucket: str | None = None, p: Principal = Depends(require(perm.PATIE
     open_ids = actions.patients_in_outreach(db, p.tenant_id)
     all_dormant = patients.list_segment(db, p.tenant_id, "dormant", now=now, limit=100000)
     in_outreach = sum(1 for r in all_dormant if r.id in open_ids)
-    # Estimate: share of dormant patients who come back x their average visit value.
-    rate = Decimal(str(tenant_setting(tenant, "reactivation_rate")))
-    estimate = sum((r.ltv / max(r.visit_count, 1) for r in all_dormant), Decimal(0)) * rate
+    est = prediction.estimates(db, tenant, all_dormant, now)
+    cur = est.current
     rec, rev = reports.recovered_patients(db, p.tenant_id, now - timedelta(days=30), now)
     return {
         "metrics": {
             "total": {"value": counts["dormant"], "text": f"of {counts['total']:,} patients"},
-            "estimate": {"value": float(estimate), "text": "next 90 days (estimate)"},
+            "estimate": {"value": round(cur.value, 2), "model": est.shown, "text": "next 90 days (estimate)",
+                         **({"low": round(cur.low, 2), "high": round(cur.high, 2), "rate": round(cur.rate, 4)}
+                            if est.shown == "new" else {})},
             "in_outreach": {"value": in_outreach,
                             "text": f"{round(100 * in_outreach / counts['dormant'])}% of dormant" if counts["dormant"] else "—"},
             "recovered": {"value": rec, "text": f"+{money_text(get_tenant(db, p.tenant_id), rev)} revenue"},

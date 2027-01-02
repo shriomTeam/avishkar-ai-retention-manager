@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from sqlalchemy import func, or_, select, update
+from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Session
 
 from app.core.db import Base
@@ -455,6 +456,37 @@ def list_segment(db: Session, tenant_id: uuid.UUID, segment: str, *, level: str 
         stmt = stmt.where(Patient.last_visit_at > now - timedelta(days=max_days))
     order = Patient.risk_score.desc() if segment == "at_risk" else Patient.ltv.desc()
     return list(db.scalars(stmt.order_by(order).limit(limit)))
+
+
+@dataclass
+class VisitPrices:
+    """Prices of completed visits, for the Dormant estimate. A one-off procedure never counts as a typical visit."""
+    per_patient: dict[uuid.UUID, Decimal]  # median price of the patient's repeatable visits
+    one_off: set[uuid.UUID]  # patients with a one-off procedure on file
+    clinic: Decimal | None  # median price of the clinic's repeatable visits
+
+
+def visit_prices(db: Session, tenant_id: uuid.UUID, segment: str, one_off_words: tuple[str, ...]) -> VisitPrices:
+    """Median repeatable-visit prices for the patients in a segment, and for the whole clinic. A visit is one-off
+    when its service name or category contains one of `one_off_words` (case ignored)."""
+    pats = [f"%{w.lower()}%" for w in one_off_words]
+    one_off = ("(lower(a.service_name) LIKE ANY(CAST(:pats AS text[])) "
+               "OR lower(COALESCE(a.service_category, '')) LIKE ANY(CAST(:pats AS text[])))")
+    priced = "a.tenant_id = :t AND a.status = 'closed' AND a.price > 0"
+    params = {"t": tenant_id, "pats": pats, "seg": segment}
+    rows = db.execute(sql_text(f"""
+        SELECT a.patient_id,
+               percentile_cont(0.5) WITHIN GROUP (ORDER BY a.price) FILTER (WHERE NOT {one_off}),
+               bool_or({one_off})
+        FROM retention.appointments a JOIN retention.patients p ON p.id = a.patient_id
+        WHERE {priced} AND p.segment = :seg AND p.anonymised_at IS NULL
+        GROUP BY a.patient_id"""), params).all()
+    clinic = db.scalar(sql_text(f"""SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY a.price)
+                               FROM retention.appointments a WHERE {priced} AND NOT {one_off}"""), params)
+    return VisitPrices(
+        per_patient={r[0]: Decimal(str(r[1])) for r in rows if r[1] is not None},
+        one_off={r[0] for r in rows if r[2]},
+        clinic=Decimal(str(clinic)) if clinic is not None else None)
 
 
 def query_segment(db: Session, tenant_id: uuid.UUID, segment: str, *, search: str | None = None,

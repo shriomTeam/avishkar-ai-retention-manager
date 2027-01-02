@@ -7,6 +7,7 @@ Separate sign-in and cookie from the clinic app. Access is a fixed list of Googl
 
 import logging
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from google.auth.transport import requests as g_requests
@@ -26,7 +27,7 @@ from app.core.security import (
     current_admin_session,
     end_session,
 )
-from app.modules import audit, connectors, patients, templates, tenancy
+from app.modules import audit, connectors, patients, rules, templates, tenancy
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 log = logging.getLogger(__name__)
@@ -198,3 +199,35 @@ def correct_owner_email(clinic_id: uuid.UUID, body: OwnerEmailIn, admin: str = D
         audit.record(db, t.id, "owner_email_corrected", f"Platform admin changed the owner email from {old} to {new}",
                      actor_type="user", actor_id=f"platform admin {admin}")
     return _clinic_row(db, t)
+
+
+# ---------- Dormant recovery estimate: which one each clinic sees, and how right it was ----------
+
+class RecoveryModelIn(BaseModel):
+    model: Literal["legacy", "new"]
+
+
+@router.get("/recovery-accuracy")
+def recovery_accuracy(admin: str = Depends(current_admin), db: Session = Depends(get_db)):
+    clinics = sorted(tenancy.list_tenants(db), key=lambda t: t.name.lower())
+    names = {str(t.id): t.name for t in clinics}
+    rows = rules.accuracy(db)
+    return {
+        "clinics": [{"id": str(t.id), "name": t.name, "industry": tenancy.industry(t), "shown": rules.shown_model(t)}
+                    for t in clinics],
+        "summary": rules.accuracy_summary(rows),
+        "predictions": [{**r, "clinic": names.get(r["tenant_id"], "")} for r in rows],
+    }
+
+
+@router.post("/clinics/{clinic_id}/recovery-estimate")
+def set_recovery_estimate(clinic_id: uuid.UUID, body: RecoveryModelIn, admin: str = Depends(current_admin),
+                          db: Session = Depends(get_db)):
+    try:
+        t = tenancy.get_tenant(db, clinic_id)
+    except LookupError:
+        raise HTTPException(404, "Clinic not found") from None
+    if rules.set_shown_model(db, t, body.model):
+        audit.record(db, t.id, "settings_changed", f"Platform admin set the Dormant estimate to {body.model}",
+                     actor_type="user", actor_id=f"platform admin {admin}", meta={"fields": ["recovery_estimate"]})
+    return {"id": str(t.id), "shown": rules.shown_model(t)}

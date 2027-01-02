@@ -112,7 +112,7 @@ class Settings(BaseSettings):
     today_digest_size: int = 8
     max_messages_per_patient_per_7d: int = 1
     action_cooldown_days: int = 30
-    reactivation_rate: float = 0.15
+    recovery_estimate_default: str = "legacy"  # Dormant estimate shown until a platform admin switches a clinic
     booking_url: str = ""
     review_url: str = ""
     email_from_name: str = ""

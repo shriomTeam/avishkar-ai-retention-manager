@@ -12,7 +12,7 @@ type S = {
   name: string; location: string; timezone: string; sms_from_number: string | null; hipaa_baa_signed_on: string | null;
   dormant_days: number; attribution_days: number; today_digest_size: number; max_messages_per_patient_per_7d: number;
   booking_url: string; review_url: string; limits: Record<string, [number, number]>;
-  demo_mode: boolean; demo_phone: string; demo_email: string; quiet_hours_off: boolean; quiet_hours_switch: boolean; language: "en" | "fr"; currency: string;
+  demo_mode: boolean; demo_phone: string; demo_email: string; quiet_hours_off: boolean; quiet_hours_switch: boolean; language: "en" | "fr"; currency: string; industry: "medspa" | "aesthetic";
 };
 
 const RULES: { key: keyof S; label: string; help: string }[] = [
@@ -86,6 +86,15 @@ export default function SettingsPage() {
                 {["USD", "EUR", "GBP", "CHF", "CAD"].map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
               <span className="table__sub">{t("The currency of your prices and sales. Amounts are relabelled, not converted.")}</span>
+            </label>
+            <label className="field">{t("Kind of practice")}
+              <select className="input" disabled={!isOwner} value={f.industry} onChange={(e) => set("industry", e.target.value as S["industry"])}>
+                <option value="medspa">{t("Med spa")}</option>
+                <option value="aesthetic">{t("Aesthetic practice")}</option>
+              </select>
+              <span className="table__sub" style={{ textTransform: "none", letterSpacing: 0, display: "block", marginTop: 4 }}>
+                {t("Sets the starting assumptions of the estimated recovery value on Dormant patients, such as how often patients usually come back. Your own results replace them over time.")}
+              </span>
             </label>
             <label className="field">{t("Message language")}
               <select className="input" disabled={!isOwner} value={f.language} onChange={(e) => set("language", e.target.value as S["language"])}>
