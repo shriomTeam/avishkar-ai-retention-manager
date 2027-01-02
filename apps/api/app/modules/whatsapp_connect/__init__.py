@@ -4,6 +4,7 @@ Only the connection lives here (account, token, status, account webhooks). whats
 Public interface: the account model, the connect/disconnect functions and the two routers.
 """
 
+from app.modules.whatsapp_connect import routing
 from app.modules.whatsapp_connect.meta import check_config, mode, server_keys
 from app.modules.whatsapp_connect.models import WhatsAppAccount, WhatsAppWebhookSeen
 from app.modules.whatsapp_connect.service import (
@@ -33,6 +34,7 @@ __all__ = [
     "live",
     "mode",
     "retry",
+    "routing",
     "server_keys",
     "state",
     "token_refused",

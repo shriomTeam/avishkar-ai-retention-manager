@@ -283,6 +283,21 @@ def mark_whatsapp(db: Session, patient_id: uuid.UUID, *, opted_in: bool, source:
         consent.opt_out(db, p.tenant_id, "whatsapp", p.phone, source, p)
 
 
+def whatsapp_offers_stopped(db: Session, patient: Patient) -> datetime | None:
+    """Since when this person gets no WhatsApp marketing, or None."""
+    entry = consent.listed(db, patient.tenant_id, consent.WA_OFFERS, patient.phone)
+    return entry.created_at if entry else None
+
+
+def stop_whatsapp_offers(db: Session, patient_id: uuid.UUID, source: str) -> bool:
+    p = db.get(Patient, patient_id)
+    return consent.stop_offers(db, p, source) if p else False
+
+
+def allow_whatsapp_offers(db: Session, patient: Patient, source: str) -> bool:
+    return consent.allow_offers(db, patient, source)
+
+
 def record_whatsapp_consent(db: Session, patient: Patient, source: str) -> bool:
     """Staff write down that the patient agreed to WhatsApp messages. False when the patient has said stop there."""
     return consent.agree(db, patient, "whatsapp", source)

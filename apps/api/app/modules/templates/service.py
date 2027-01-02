@@ -210,6 +210,8 @@ def select_template(db: Session, c: _Context, channel: str, exclude: Collection[
     if channel == "whatsapp" and pool:
         gw = whatsapp_send.gateway(db, c.tenant)
         pool = [t for t in pool if whatsapp_send.usable(gw, t.wa_account)]
+        if pool and patients.whatsapp_offers_stopped(db, c.patient):  # only what is not marketing
+            pool = [t for t in pool if t.wa_category == "utility"]
     pool = [t for t in pool if t.id not in exclude and segments.fits(c.visit.traits, t.level, t.segment_key) and all(c.values.get(s) for s in t.required_slots)
             and (c.purpose in REPEATABLE or channel == "call" or t.family_id not in c.recent)]
     if not pool:
@@ -608,7 +610,7 @@ def refresh_whatsapp(db: Session, limit: int = 10) -> list[uuid.UUID]:
             m.wa_sid.is_not(None) & or_(
                 (account != "mock") & (account != func.coalesce(m.wa_account, "")),
                 m.wa_status.in_(("pending", "paused")) & (m.wa_checked_at < now - timedelta(minutes=10)),
-                (m.wa_status == "approved") & (m.wa_checked_at < now - timedelta(days=1)))))
+                (m.wa_status == "approved") & (m.wa_checked_at < now - timedelta(hours=6)))))
         .order_by(m.wa_checked_at).limit(limit).with_for_update(skip_locked=True)).all()
     ids: list[uuid.UUID] = []
     for t in due:

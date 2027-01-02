@@ -8,7 +8,7 @@ region         = "us-east1"
 # cell's web address to its authorized JavaScript origins.
 google_client_id = "287171356403-u3jh8c76tmocjqc9eldi9viq15aepn23.apps.googleusercontent.com"
 
-platform_admin_emails = ["vishnu.arredhula@avishkar.app", "shriom.tyagi@avishkar.app", "shriomtyagi1998@gmail.com", "skkaushik212@gmail.com", "sarthakkaushik1999@gmail.com"]
+platform_admin_emails = ["vishnu.arredhula@avishkar.app", "shriom.tyagi@avishkar.app", "shriomtyagi1998@gmail.com", "skkaushik212@gmail.com", "sarthakkaushik1999@gmail.com", "ayushtripathi218@gmail.com"]
 
 sms_provider        = "twilio"
 email_provider      = "sendgrid"

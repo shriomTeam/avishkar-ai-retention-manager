@@ -30,7 +30,7 @@ const TITLES: Record<string, string> = {
   anonymised: T("Patient anonymised"),
 };
 const CHANNELS: Record<string, string> = {
-  sms: T("Text message"), email: T("Email"), call: T("Call"), whatsapp: "WhatsApp", in_person: T("In person"),
+  sms: T("Text message"), email: T("Email"), call: T("Call"), whatsapp: "WhatsApp", wa_promo: T("WhatsApp offers"), in_person: T("In person"),
 };
 const BOOKING_CHANNELS: Record<string, string> = {
   whatsapp: "WhatsApp", telephone: T("Telephone"), planity: "Planity", unknown: T("Unknown"),

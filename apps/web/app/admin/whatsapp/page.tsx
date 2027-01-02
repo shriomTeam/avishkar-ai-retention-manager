@@ -114,7 +114,7 @@ function Webhook({ data, app }: { data: Overview; app: MetaApp }) {
   );
   return (
     <div style={{ maxWidth: 560 }}>
-      <p style={small}>Enter these in the Meta app: WhatsApp &gt; Configuration &gt; Webhook. Without them, patient replies, STOP and delivery receipts do not arrive.</p>
+      <p style={small}>The Meta app has one callback URL, for all sites: enter the US site&apos;s in WhatsApp &gt; Configuration &gt; Webhook. Each site then points the accounts it connects at itself, so replies, STOP and receipts stay in its region.</p>
       {!data.webhook_public && <p style={{ fontSize: 13, color: "var(--badge-critical)" }} role="alert">This server has no public https address, so Meta cannot reach it. Sending works; replies, STOP and receipts do not.</p>}
       {line("Callback URL", data.webhook_url)}
       {app.verify_token ? line("Verify token", app.verify_token) : <p style={small}>The verify token is META_WEBHOOK_VERIFY_TOKEN in the server&apos;s settings.</p>}
@@ -125,7 +125,7 @@ function Webhook({ data, app }: { data: Overview; app: MetaApp }) {
 
 function ClinicModal({ clinic, hasApp, scopes, onClose, onDone }: { clinic: Clinic; hasApp: boolean; scopes: string[]; onClose: () => void; onDone: (text: string) => void }) {
   const [provider, setProvider] = useState<Provider>(clinic.provider);
-  const [f, setF] = useState({ account_ref: clinic.meta?.account_ref ?? "", sender_ref: clinic.meta?.sender_ref ?? "", token: "" });
+  const [f, setF] = useState({ account_ref: clinic.meta?.account_ref ?? "", sender_ref: clinic.meta?.sender_ref ?? "", token: "", pin: "" });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const path = `/admin/whatsapp/clinics/${clinic.id}`;
@@ -162,6 +162,10 @@ function ClinicModal({ clinic, hasApp, scopes, onClose, onDone }: { clinic: Clin
             required={!clinic.meta?.token_saved} placeholder={clinic.meta?.token_saved ? "Saved. Leave empty to keep it" : ""} maxLength={2000} />
             <span className="table__sub" style={{ textTransform: "none", letterSpacing: 0, display: "block", marginTop: 4 }}>
               Needs {scopes.join(" and ")}. The token on the API Setup page ends within a day; a system user token lasts.</span></label>
+          <label className="field">Two-step verification PIN (optional)<input className="input" inputMode="numeric" autoComplete="off" pattern="\d{6}" maxLength={6} value={f.pin}
+            onChange={(e) => setF({ ...f, pin: e.target.value.replace(/\D/g, "") })} />
+            <span className="table__sub" style={{ textTransform: "none", letterSpacing: 0, display: "block", marginTop: 4 }}>
+              Only for a number that is not registered for the Cloud API yet: six digits, which become its PIN.</span></label>
         </> : <p style={small}>Save the Meta app first.</p>)}
         {provider === "twilio" && <p style={small}>Uses the Twilio account of this server. The owner then enters the clinic&apos;s WhatsApp number in Settings &gt; Connections.</p>}
         {moving && <p style={small}>The clinic&apos;s messages are sent to Meta for approval again for the new account. Until then cards do not offer WhatsApp.{clinic.meta && provider !== "meta" && " The Meta keys stay saved, so you can move back."}</p>}

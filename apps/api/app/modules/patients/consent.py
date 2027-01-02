@@ -17,6 +17,9 @@ from app.modules.patients.models import ConsentEvent, OptOut, Patient
 # channel: (where the address is, the permission flag, when the person opted out)
 FIELDS = {"sms": ("phone", "sms_opt_in", "sms_opted_out_at"), "email": ("email", "email_opt_in", "email_opted_out_at"),
           "whatsapp": ("phone", "whatsapp_opt_in", "whatsapp_opted_out_at")}
+# WhatsApp marketing only, switched off by the person inside WhatsApp (Meta 131050). Not a channel of its own: it has no
+# flag on the patient, only an entry on the opt-out list under the phone number, so utility messages still go out.
+WA_OFFERS = "wa_promo"
 
 
 def listed(db: Session, tenant_id: uuid.UUID, channel: str, address: str | None) -> OptOut | None:
@@ -101,6 +104,8 @@ def opt_in(db: Session, patient: Patient, channel: str, source: str) -> None:
     address_field, flag, out_at = FIELDS[channel]
     address = getattr(patient, address_field)
     lift(db, patient.tenant_id, channel, address)
+    if channel == "whatsapp":  # START asks for messages again, offers included
+        allow_offers(db, patient, source)
     if getattr(patient, out_at) is not None:  # the timeline shows a change, not a repeat
         audit.history(db, patient.tenant_id, patient.id, "opt_in", meta={"channel": channel})
     for p in _sharing(db, patient.tenant_id, channel, address):
@@ -111,6 +116,32 @@ def opt_in(db: Session, patient: Patient, channel: str, source: str) -> None:
     setattr(patient, flag, True)
     record(db, patient.tenant_id, patient.id, channel, True, source)
     db.flush()
+
+
+def stop_offers(db: Session, patient: Patient, source: str) -> bool:
+    """The person wants no more WhatsApp marketing. Returns whether that is new."""
+    if not patient.phone or listed(db, patient.tenant_id, WA_OFFERS, patient.phone):
+        return False
+    db.execute(insert(OptOut).values(tenant_id=patient.tenant_id, channel=WA_OFFERS,
+                                     fingerprint=fingerprint(WA_OFFERS, patient.phone), source=source,
+                                     created_at=datetime.now(timezone.utc))
+               .on_conflict_do_nothing(index_elements=["tenant_id", "channel", "fingerprint"],
+                                       index_where=OptOut.lifted_at.is_(None)))
+    record(db, patient.tenant_id, patient.id, WA_OFFERS, False, source)
+    audit.history(db, patient.tenant_id, patient.id, "opt_out", meta={"channel": WA_OFFERS})
+    db.flush()
+    return True
+
+
+def allow_offers(db: Session, patient: Patient, source: str) -> bool:
+    """The person asked for offers again. Returns whether they were stopped. A STOP is not touched."""
+    if not listed(db, patient.tenant_id, WA_OFFERS, patient.phone):
+        return False
+    lift(db, patient.tenant_id, WA_OFFERS, patient.phone)
+    record(db, patient.tenant_id, patient.id, WA_OFFERS, True, source)
+    audit.history(db, patient.tenant_id, patient.id, "opt_in", meta={"channel": WA_OFFERS})
+    db.flush()
+    return True
 
 
 def sync_record(db: Session, patient: Patient, before: dict[str, bool | None]) -> None:

@@ -10,16 +10,17 @@ import logging
 import re
 import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from cryptography.fernet import InvalidToken
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.events import emit
 from app.core.security import decrypt_secret, encrypt_secret
-from app.modules import tenancy, whatsapp_connect
-from app.modules.whatsapp_connect import WhatsAppAccount
+from app.modules import audit, tenancy, whatsapp_connect
+from app.modules.whatsapp_connect import WhatsAppAccount, routing
 from app.modules.whatsapp_send import meta
 from app.modules.whatsapp_send.base import Gateway, SetupError
 from app.modules.whatsapp_send.meta import MetaGateway
@@ -178,9 +179,15 @@ def save_meta_app(db: Session, app_id: str, app_secret: str, by: str) -> WhatsAp
 
 # ---------- one clinic ----------
 
-def connect_meta(db: Session, tenant: tenancy.Tenant, *, account_ref: str, sender_ref: str, token: str, by: str) -> WhatsAppAccount:
-    """Try the keys at Meta, then save them. `token` may be empty: the saved one is used again."""
-    app_id, app_secret, _ = meta_keys(db)
+def webhook_url() -> str:
+    return routing.callback_url(get_settings().public_base_url)
+
+
+def connect_meta(db: Session, tenant: tenancy.Tenant, *, account_ref: str, sender_ref: str, token: str, by: str,
+                 pin: str = "") -> WhatsAppAccount:
+    """Try the keys at Meta, then save them. `token` may be empty: the saved one is used again. `pin` registers the
+    number for the Cloud API."""
+    app_id, app_secret, verify = meta_keys(db)
     if not app_secret:
         raise SetupError("Save the Meta app first")
     waba_id, phone_id = account_ref.strip(), sender_ref.strip()
@@ -194,13 +201,32 @@ def connect_meta(db: Session, tenant: tenancy.Tenant, *, account_ref: str, sende
             WhatsAppAccount.status != "disconnected", WhatsAppAccount.tenant_id != tenant.id,
             (WhatsAppAccount.waba_id == waba_id) | (WhatsAppAccount.phone_number_id == phone_id)).limit(1)):
         raise SetupError("This number or WhatsApp account is already used by another clinic")
-    found = meta.check_account(app_id, app_secret, token, waba_id, phone_id)
+    # This clinic's messages from this account already arrive here: a refused change must leave that alone.
+    working = a is not None and a.waba_id == waba_id and a.webhook_subscribed_at is not None
+    try:
+        found = meta.check_account(app_id, app_secret, token, waba_id, phone_id, url=webhook_url(), verify_token=verify,
+                                   pin=pin, keep=working)
+    except meta.WebhookError as exc:
+        temporary = getattr(exc.__cause__, "temporary", False)
+        if temporary and working and getattr(exc.__cause__, "arrives", True):
+            raise SetupError("Meta is not answering right now. Nothing was changed, and messages still arrive here. "
+                             "Try again in a few minutes") from exc
+        if a is not None and a.waba_id == waba_id:  # saved before, and not confirmed now: it is not connected
+            a.webhook_subscribed_at = None
+            a.status, a.failed_step = "needs_attention", "subscribe"
+            a.last_error = "webhook_retry" if temporary and a.connected_at else "webhook_failed"
+            if temporary:
+                a.checked_at = _soon()
+            db.commit()  # stays, although the request answers with an error
+        raise
     try:
         number = tenancy.normalize_sms_number(found["number"])
         if not number:
             raise SetupError("Meta did not say which phone number this is")
         tenancy.set_whatsapp_number(db, tenant, number)
-    except ValueError as exc:
+    except (ValueError, SetupError) as exc:
+        if not working:
+            routing.withdraw(meta.caller(token, app_secret), waba_id, phone_id, webhook_url())
         raise SetupError(str(exc)) from None
     now = _now()
     if a is None:
@@ -211,7 +237,9 @@ def connect_meta(db: Session, tenant: tenancy.Tenant, *, account_ref: str, sende
     a.display_number, a.verified_name = number, found["verified_name"][:200] or None
     a.quality, a.token_expires_at = found["quality"][:16] or None, found["token_expires_at"]
     a.status, a.failed_step, a.last_error = "connected", None, None
-    a.token_verified_at = a.webhook_subscribed_at = a.connected_at = now
+    a.token_verified_at = a.webhook_subscribed_at = a.registered_at = a.connected_at = a.checked_at = now
+    if pin:
+        a.pin_enc = encrypt_secret(pin)
     a.connected_by = f"platform admin {by}"[:200]
     db.add(a)
     db.flush()
@@ -294,6 +322,9 @@ WORDS = {
     "access_removed": "Meta disconnected this number. Connect it again",
     "invalid_token": "The access token does not work any more. Enter a new one",
     "account_restricted": "Meta restricted this WhatsApp account. Check it in WhatsApp Manager",
+    "webhook_failed": "Meta did not confirm that messages come to this site. Save the keys again",
+    "webhook_elsewhere": "Meta sends this account's messages to another site. Save the keys again to move them here",
+    "webhook_retry": "Meta is not answering. We try again every few minutes, and queued WhatsApp messages wait",
 }
 
 
@@ -301,6 +332,19 @@ def needs_reconnect(db: Session, tenant: tenancy.Tenant) -> bool:
     """Meta does not take the clinic's access token any more: nothing can go out until somebody connects again."""
     provider, a = choice(db, tenant.id)
     return provider == "meta" and whatsapp_connect.state(a) == "needs_reconnect"
+
+
+def not_routed(db: Session, tenant: tenancy.Tenant) -> bool:
+    """Meta has not confirmed that this clinic's messages come here: a patient's answer or STOP would not reach us, so
+    nothing is sent."""
+    provider, a = choice(db, tenant.id)
+    return provider == "meta" and not _is_mock(a) and a.webhook_subscribed_at is None
+
+
+def passing_fault(db: Session, tenant: tenancy.Tenant) -> bool:
+    """not_routed only because Meta does not answer for now: a queued message waits."""
+    provider, a = choice(db, tenant.id)
+    return provider == "meta" and a.last_error == "webhook_retry"
 
 
 def problem(db: Session, tenant: tenancy.Tenant) -> str | None:
@@ -311,3 +355,108 @@ def problem(db: Session, tenant: tenancy.Tenant) -> str | None:
     if a.status != "connected":
         return WORDS.get(a.last_error or "", "The connection to Meta is not finished")
     return "The access token has expired" if whatsapp_connect.state(a) == "needs_reconnect" else None
+
+
+# ---------- the regular check ----------
+# Account events (removed, restricted) come to the Meta app's one callback URL, not to a webhook override. So a site
+# whose clinics are not at that URL learns nothing from them. Each site asks Meta itself.
+
+CHECK_EVERY = timedelta(hours=6)
+RETRY_SOON = timedelta(minutes=4)  # after a passing fault at Meta. The scheduler calls every 5 minutes
+# What this check may set, and may also take back once Meta is fine again
+_PASSING = ("account_restricted", "webhook_failed", "webhook_elsewhere", "webhook_retry", "subscribe_failed",
+            "check_failed")
+NO_PERMISSION = (10, 200)  # the clinic took our app's access away
+UNCLEAR = 100  # "invalid parameter", and perhaps also: the account is out of this token's reach
+
+
+def _soon() -> datetime:
+    """The checked_at that makes the regular check look again after RETRY_SOON."""
+    return _now() - CHECK_EVERY + RETRY_SOON
+
+
+def check_connections(db: Session, limit: int = 10) -> int:
+    """Ask Meta about connected numbers not looked at for a while. Returns how many changed status. Commits per clinic."""
+    app_id, app_secret, verify = meta_keys(db)
+    if not app_secret:
+        return 0
+    changed = 0
+    for _ in range(limit):
+        a = db.scalars(select(WhatsAppAccount).where(
+            WhatsAppAccount.status.in_(("connected", "needs_attention")), WhatsAppAccount.token_enc.is_not(None),
+            ~WhatsAppAccount.waba_id.startswith("mock-"),
+            or_(WhatsAppAccount.checked_at.is_(None), WhatsAppAccount.checked_at < _now() - CHECK_EVERY))
+            .order_by(WhatsAppAccount.checked_at.asc().nulls_first()).limit(1).with_for_update(skip_locked=True)).first()
+        if a is None:
+            break
+        a.checked_at, before = _now(), a.status
+        if token := _open(a.token_enc):
+            try:
+                error = _check(a, meta.caller(token, app_secret), verify, app_id)
+            except meta.GraphError as exc:
+                error = exc
+            if error:
+                _after_error(a, error, app_id, app_secret, token)
+        if a.status != before:
+            changed += 1
+            emit("whatsapp_reconnected" if a.status == "connected" else "whatsapp_disconnected", severity="WARNING",
+                 tenant_id=a.tenant_id)
+            audit.record(db, a.tenant_id, "whatsapp_status", "WhatsApp connection changed status", actor_type="system")
+        db.commit()
+    return changed
+
+
+def _after_error(a: WhatsAppAccount, error: meta.GraphError, app_id: str, app_secret: str, token: str) -> None:
+    lost = None
+    if error.code in meta.TOKEN_REFUSED:
+        lost = "invalid_token"
+    elif error.code in NO_PERMISSION:
+        lost = "access_removed"
+    elif error.code == UNCLEAR:
+        try:
+            lost = meta.lost_access(app_id, app_secret, token, a.waba_id)
+        except meta.GraphError as exc:
+            error = exc
+    if lost:
+        a.status, a.last_error, a.failed_step = "needs_reconnect", lost, None
+        return
+    log.warning("could not check a WhatsApp connection: Meta %s", error.code)
+    if error.temporary:
+        a.checked_at = _soon()
+
+
+def _check(a: WhatsAppAccount, call: routing.Call, verify: str, app_id: str) -> meta.GraphError | None:
+    """Look at one connection and write down what is found. Returns Meta's error when it stopped us putting the
+    webhook back; any other error is raised."""
+    url = webhook_url()
+    may_change = a.status == "connected" or a.last_error in _PASSING
+    override, app_url = routing.read(call, a.phone_number_id)
+    in_use = override or app_url  # where Meta sends this number's messages now
+    trouble, error = None, None
+    if override and override != url:
+        trouble = "webhook_elsewhere"  # another of our sites claimed it: do not take it back by ourselves
+    else:
+        try:
+            routing.point_here(call, a.waba_id, a.phone_number_id, url, verify, app_id)
+        except routing.WebhookNotOurs:
+            trouble = "webhook_failed"
+        except meta.GraphError as exc:
+            if exc.temporary and getattr(exc, "arrives", in_use == url):
+                raise  # messages still arrive here: nothing is known to be wrong
+            trouble, error = "webhook_retry" if exc.temporary else "webhook_failed", exc
+    if trouble:
+        a.webhook_subscribed_at = None
+        if may_change or trouble == "webhook_elsewhere":  # always noted: taking the number back needs a yes
+            a.status, a.failed_step, a.last_error = "needs_attention", "subscribe", trouble
+        return error
+    a.webhook_subscribed_at = a.webhook_subscribed_at or _now()
+    info = call("GET", a.phone_number_id, params={"fields": "health_status,quality_rating"})
+    a.quality = str(info.get("quality_rating") or "")[:16] or a.quality
+    health = (info.get("health_status") or {}).get("can_send_message")
+    if health == "BLOCKED" and may_change:
+        a.status, a.failed_step, a.last_error = "needs_attention", "check", "account_restricted"
+    # Back to "connected" only for a number that was connected before: the first connection has more steps.
+    elif (health in ("AVAILABLE", "LIMITED") and a.last_error in _PASSING and a.connected_at is not None
+          and (a.registered_at is not None or a.coexistence)):
+        a.status, a.failed_step, a.last_error = "connected", None, None
+    return None

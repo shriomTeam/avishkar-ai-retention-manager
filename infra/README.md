@@ -96,7 +96,7 @@ The GCP project `avishkar-market-intelligence` already runs the prod app. This s
    ```
 8. Google sign-in: create an OAuth client (Web). Add the web URL (`terraform output web_url`) as an authorized JavaScript origin. Put the client id in `terraform.tfvars` as `google_client_id`. Merge the change.
 9. Twilio and SendGrid (when ready): add the GitHub secrets above. Then set `sms_provider = "twilio"` and `email_provider = "sendgrid"` in `terraform.tfvars`. Set the clinic's Twilio number in the app (Connections page). Replies and webhooks are not part of this version.
-   WhatsApp through Meta needs nothing here: its keys are entered in `/admin/whatsapp`. WhatsApp through Twilio uses the same Twilio secrets: set `whatsapp_provider = "twilio"` only after the clinic's number is a WhatsApp sender in Twilio **and** its incoming-message URL is the `twilio_inbound_webhook` output. Without that URL a patient's STOP on WhatsApp does not reach the app.
+   WhatsApp through Meta: set the GitHub variables `META_APP_ID` and `META_ES_CONFIG_ID` and the secrets `META_APP_SECRET` and `META_WEBHOOK_VERIFY_TOKEN` (see `docs/whatsapp-connect.md`). WhatsApp through Twilio uses the same Twilio secrets: set `whatsapp_provider = "twilio"` only after the clinic's number is a WhatsApp sender in Twilio **and** its incoming-message URL is the `twilio_inbound_webhook` output. Without that URL a patient's STOP on WhatsApp does not reach the app.
 
 ## Releases
 
@@ -105,6 +105,7 @@ The GCP project `avishkar-market-intelligence` already runs the prod app. This s
 | Open a pull request | `ci.yml` checks the code, `pr-title.yml` the title, `terraform-plan.yml` posts the dev plan if `infra/` changed |
 | Merge to `main` | `release.yml`: checks, images, dev plan, **your approval**, dev apply and deploy, tag `vX.Y.Z-rc.N` |
 | Run "Prod release" | `prod-release.yml`: both prod plans, **your approval**, prod US, then prod EU, tag `vX.Y.Z` and a GitHub release with `release.json` |
+| Run "Prod release" with nothing new | Both prod plans, **your approval**, then the released version is applied again with today's secrets and variables. No new tag |
 | Run "Rollback" | `rollback.yml`: **your approval**, then an earlier version's images on one cell |
 
 **Version numbers** come from the pull request titles since the last prod release: `feat!:` or `fix!:` major, `feat:` minor, anything else patch. Nobody types a number. The `rc` number counts the dev releases of that version.
@@ -121,7 +122,7 @@ for e in dev-approval prod-approval; do gh api -X PUT "repos/OWNER/NAME/environm
 
 **Rollback** does not undo database or Terraform changes. Keep database changes additive: remove or rename a column only in a later release, after no version that uses it is needed. The rollback summary lists newer database changes before you approve. For Terraform, revert the pull request. Versions from before this pipeline have no tag.
 
-A release stops if a plan deletes or replaces a resource. If that is intended, apply by hand ("Terraform apply" or "Terraform prod"), then run the release again.
+A release does **not** stop when a plan deletes or replaces a resource. Read the plan before you approve. A changed secret shows as a replaced secret version, which is expected. The prod databases have deletion protection.
 
 Terraform sets up each Cloud Run service with a placeholder image. After that, the release workflows own the image tag. Terraform ignores image changes, so `terraform apply` never rolls back a deploy.
 

@@ -202,7 +202,7 @@ def logout(response: Response):
 
 @app.get("/api/me")
 def me(email: str = user):
-    return {"email": email, "env": get_settings().env}
+    return {"email": email, "env": get_settings().cell or get_settings().env}
 
 
 @app.get("/api/overview")

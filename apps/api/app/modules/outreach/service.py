@@ -40,6 +40,7 @@ TEXT_CHANNELS = ("sms", "whatsapp")  # both reach the patient's phone, and patie
 CHANNEL_LABEL = {"sms": "SMS", "whatsapp": "WhatsApp", "email": "EMAIL"}
 PHONE_APP = "whatsapp_phone"  # Message.provider of what the clinic typed in the WhatsApp app on its own phone
 ANSWER = "service"  # Message.wa_category of our free answers. A wording Meta approved has the category Meta gave it
+MARKETING_STOPPED = "Meta 131050"  # the person switched off this business's marketing messages inside WhatsApp
 SENDING_FOR = timedelta(minutes=1)  # a call to a provider ends well before this (see the timeouts of the providers)
 WHATSAPP_WINDOW = timedelta(hours=24)  # after a patient writes, we may answer in our own words for this long
 
@@ -147,6 +148,8 @@ def check_eligibility(db: Session, tenant: Tenant, patient, channel: str, now: d
             return "no_whatsapp_consent"
         if whatsapp_send.needs_reconnect(db, tenant):
             return "whatsapp_needs_reconnect"
+        if whatsapp_send.not_routed(db, tenant):
+            return "whatsapp_not_connected"
         if conversational:  # the patient wrote first, so there is nothing to agree to: only a STOP and Meta's 24 hours count
             if patient.whatsapp_opted_out_at is not None:
                 return "no_whatsapp_consent"
@@ -228,6 +231,9 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
                          status="queued", patient_id=patient.id, action_id=action.id)
             templates.write_action(db, action.id, now)
             return "picked_again"
+    if reason == "whatsapp_not_connected" and whatsapp_send.passing_fault(db, tenant):
+        actions.reschedule_send(db, action, now + whatsapp_send.RETRY_SOON)  # it stays approved, and is checked again
+        return "held"
     if reason:
         actions.mark_blocked(db, action, reason)
         return f"blocked:{reason}"
@@ -252,6 +258,10 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
     if action.channel == "whatsapp" and content is None and action.kind != "reply":
         actions.mark_blocked(db, action, "no_approved_template")
         return "blocked:no_approved_template"
+    # Marketing stopped in WhatsApp: a utility message and an answer still go out, an offer does not.
+    if content and category != "utility" and patients.whatsapp_offers_stopped(db, patient):
+        actions.mark_blocked(db, action, "whatsapp_offers_stopped")
+        return "blocked:whatsapp_offers_stopped"
     provider = whatsapp_send.gateway(db, tenant) if action.channel == "whatsapp" else get_sms_provider() if action.channel == "sms" else get_email_provider()
     body = ("" if content else demo_label) + (action.draft_body or "")
     subject = demo_label + (action.draft_subject or (f"Un message de {tenant.name}" if tenant_lang(tenant) == "fr" else f"A note from {tenant.name}"))
@@ -306,6 +316,8 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
         if action.channel == "whatsapp" and whatsapp_send.needs_reconnect(db, tenant):  # the token was refused just now
             actions.mark_blocked(db, action, "whatsapp_needs_reconnect")
             return "blocked:whatsapp_needs_reconnect"
+        if str(exc) == MARKETING_STOPPED:
+            _marketing_stopped(db, msg)
         actions.mark_failed(db, action, str(exc))
         return "failed"
 
@@ -369,7 +381,7 @@ def record_inbound_whatsapp(db: Session, to_number: str, from_number: str, body:
 
 def record_whatsapp_event(db: Session, e: whatsapp_send.Event, provider: str) -> str:
     """Something a WhatsApp provider told us about a clinic's number: a patient's message, one the clinic typed on its own
-    phone, a delivery receipt, or a patient who switched marketing messages off in WhatsApp. Safe to repeat."""
+    phone, or a delivery receipt. Safe to repeat."""
     if e.kind == "status":
         return "status" if update_delivery(db, e.message_id, e.status, e.detail, e.ref) else "unknown_message"
     tenant = whatsapp_send.tenant_by_sender(db, e.sender_ref)
@@ -379,16 +391,7 @@ def record_whatsapp_event(db: Session, e: whatsapp_send.Event, provider: str) ->
         return _record_inbound(db, tenant, "whatsapp", e.phone, e.text, e.message_id, provider, e.at)
     patient = patients.find_patient_by_phone(db, tenant.id, e.phone)
     if patient is None:
-        if e.kind == "choice" and e.status == "stop":
-            patients.opt_out(db, tenant.id, "whatsapp", e.phone, "wa_setting")  # covers a record imported later
-        elif e.kind == "choice":
-            patients.lift_opt_out(db, tenant.id, "whatsapp", e.phone)
         return "unknown_patient"  # the clinic's phone also holds chats that are not about patients: nothing of them is kept
-    if e.kind == "choice":
-        patients.mark_whatsapp(db, patient.id, opted_in=e.status == "start", source="wa_setting")
-        audit.record(db, tenant.id, "reply_received", f"turned marketing messages {'on' if e.status == 'start' else 'off'} in WhatsApp",
-                     status="replied", actor_type="patient", patient_id=patient.id)
-        return "opted_in" if e.status == "start" else "opted_out"
     if db.scalar(select(Message.id).where(Message.provider_message_id == e.message_id)):
         return "duplicate"
     db.add(Message(tenant_id=tenant.id, patient_id=patient.id, channel="whatsapp", direction="out", body=e.text[:2000],
@@ -714,6 +717,9 @@ def update_delivery(db: Session, provider_message_id: str, status: str, error: s
         return True
     if msg.status == "unconfirmed":
         actions.confirm_sent(db, msg.action_id)
+    # Only the first time: Meta repeats receipts, and the patient may have sent START since.
+    if status == "failed" and msg.status != "failed" and msg.channel == "whatsapp" and error == MARKETING_STOPPED:
+        _marketing_stopped(db, msg)
     msg.status, msg.error, msg.updated_at = status, (error or None), datetime.now(timezone.utc)
     if status == "delivered":
         if msg.provider != PHONE_APP:  # typed on the clinic's own phone: Meta does not charge for it
@@ -725,6 +731,15 @@ def update_delivery(db: Session, provider_message_id: str, status: str, error: s
         audit.record(db, msg.tenant_id, "delivery_failed", "Message could not be delivered", status="escalated",
                      patient_id=msg.patient_id, action_id=msg.action_id)
     return True
+
+
+def _marketing_stopped(db: Session, msg: Message) -> None:
+    """Meta refused a marketing message because the person stopped them in WhatsApp. Only marketing is blocked."""
+    if demo_mode(get_tenant(db, msg.tenant_id))["enabled"]:
+        return  # it went to the demo phone, not to this patient
+    if patients.stop_whatsapp_offers(db, msg.patient_id, "wa_setting"):
+        audit.record(db, msg.tenant_id, "reply_received", "turned marketing messages off in WhatsApp",
+                     status="replied", actor_type="patient", patient_id=msg.patient_id)
 
 
 SENTIMENTS = ("positive", "neutral", "negative")

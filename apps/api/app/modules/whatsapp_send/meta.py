@@ -15,6 +15,7 @@ import httpx
 
 from app.core.config import get_settings
 from app.core.errors import ProviderError
+from app.modules.whatsapp_connect import routing
 from app.modules.whatsapp_send.base import (
     STATUSES,
     Answer,
@@ -28,9 +29,8 @@ from app.modules.whatsapp_send.base import (
 log = logging.getLogger(__name__)
 SCOPES = ("whatsapp_business_messaging", "whatsapp_business_management")
 # What the app must be subscribed to in Meta (the admin page shows this list).
-WEBHOOK_FIELDS = ("messages", "smb_message_echoes", "message_template_status_update", "user_preferences", "account_update")
-# Worth another try: too many calls, or Meta is down. Everything else fails the same way again.
-TEMPORARY = {1, 2, 4, 80007, 130429, 131000, 131016, 131056, 131057, 131064, 133004, 133015, 2494100}
+WEBHOOK_FIELDS = ("messages", "smb_message_echoes", "message_template_status_update", "account_update")
+TEMPORARY = routing.TEMPORARY  # worth another try. Everything else fails the same way again.
 TOKEN_REFUSED = (0, 190)  # the access token ended, was taken back, or is not valid
 WORDS = {  # what an admin can do about it
     0: "The access token does not work any more. Enter a new one.",
@@ -44,7 +44,9 @@ WORDS = {  # what an admin can do about it
     131047: "More than 24 hours since this person wrote. Only an approved message may be sent.",
     131049: "Meta did not deliver this marketing message, to protect the person from too many.",
     131050: "This person turned off marketing messages from this business in WhatsApp.",
+    133005: "The two-step verification PIN is not this number's PIN.",
     133010: "This number is not registered for the Cloud API yet.",
+    133016: "Too many registration tries for this number. Wait 72 hours.",
 }
 _ANSWER = {"APPROVED": "approved", "REINSTATED": "approved", "REJECTED": "rejected", "PAUSED": "paused", "DISABLED": "disabled",
            "DELETED": "disabled", "PENDING_DELETION": "disabled", "LOCKED": "disabled", "ARCHIVED": "disabled",
@@ -220,8 +222,20 @@ def check_app(app_id: str, app_secret: str) -> str:
                          "Meta does not accept this app ID and app secret. Copy them from the Meta app: App settings > Basic.") from exc
 
 
-def check_account(app_id: str, app_secret: str, token: str, waba: str, sender: str) -> dict:
-    """Try a clinic's keys before they are saved, and let Meta send us what happens on this WhatsApp account."""
+class WebhookError(SetupError):
+    """Meta did not confirm that this account's messages come to this site."""
+
+
+def caller(token: str, app_secret: str) -> routing.Call:
+    return lambda method, path, params=None, body=None: call(
+        method, path, token, app_secret=app_secret, params=params, body=body)
+
+
+def check_account(app_id: str, app_secret: str, token: str, waba: str, sender: str, *, url: str, verify_token: str,
+                  pin: str = "", keep: bool = False) -> dict:
+    """Try a clinic's keys before they are saved, have Meta send this account's messages here, register the number when
+    its PIN is given, and ask Meta whether it may send. A refusal removes our app from the account again, unless `keep`:
+    a working connection uses that subscription."""
     try:
         info = call("GET", "debug_token", f"{app_id}|{app_secret}", params={"input_token": token}).get("data") or {}
         if not info.get("is_valid"):
@@ -235,13 +249,47 @@ def check_account(app_id: str, app_secret: str, token: str, waba: str, sender: s
         row = next((n for n in rows if str(n.get("id")) == sender), None)
         if row is None:
             raise SetupError("This phone number ID is not in this WhatsApp Business Account")
-        call("POST", f"{waba}/subscribed_apps", token, app_secret=app_secret)
+        client = caller(token, app_secret)
+        try:
+            routing.point_here(client, waba, sender, url, verify_token, app_id)
+        except (routing.WebhookNotOurs, GraphError) as exc:
+            why = exc.words() if isinstance(exc, GraphError) else str(exc)
+            raise WebhookError(f"Not connected. Meta did not confirm that messages come to this site: {why}") from exc
+        try:
+            if pin:
+                call("POST", f"{sender}/register", token, app_secret=app_secret,
+                     body={"messaging_product": "whatsapp", "pin": pin})
+            health = client("GET", sender, params={"fields": "health_status"}).get("health_status") or {}
+            if health.get("can_send_message") not in ("AVAILABLE", "LIMITED"):
+                raise SetupError("Meta says this number cannot send messages. Check it in WhatsApp Manager, or enter "
+                                 "its two-step verification PIN here to register it")
+        except (SetupError, GraphError):
+            if not keep:
+                routing.withdraw(client, waba, sender, url)
+            raise
     except GraphError as exc:
         raise SetupError(exc.words()) from exc
     ends = info.get("expires_at") or 0  # 0: never
     return {"number": plus(row.get("display_phone_number")), "verified_name": row.get("verified_name") or "",
             "quality": row.get("quality_rating") or "",
             "token_expires_at": datetime.fromtimestamp(ends, timezone.utc) if ends else None}
+
+
+def lost_access(app_id: str, app_secret: str, token: str, waba: str) -> str | None:
+    """After an error that could mean many things: does Meta itself say this token no longer reaches this account?
+    "invalid_token", "access_removed", or None when Meta does not say so."""
+    info = call("GET", "debug_token", f"{app_id}|{app_secret}", params={"input_token": token}).get("data") or {}
+    if info.get("is_valid") is False:
+        return "invalid_token"
+    if info.get("is_valid") is not True:
+        return None
+    if isinstance(scopes := info.get("scopes"), list) and not set(SCOPES) <= set(scopes):
+        return "access_removed"
+    for part in info.get("granular_scopes") or []:
+        ids = part.get("target_ids")  # left out: the permission counts for every account
+        if part.get("scope") in SCOPES and ids is not None and waba not in [str(i) for i in ids]:
+            return "access_removed"
+    return None
 
 
 # ---------- webhook ----------
@@ -305,11 +353,6 @@ def events(payload: dict) -> list[Event]:
                     text = _text(m)
                     if text is not None and m.get("to"):
                         out.append(Event("phone_message", sender, waba, plus(m["to"]), str(m.get("id") or ""), text, _at(m.get("timestamp"))))
-            elif field == "user_preferences":
-                for c in v.get("user_preferences") or []:
-                    if c.get("category") == "marketing_messages" and c.get("value") in ("stop", "resume") and c.get("wa_id"):
-                        out.append(Event("choice", sender, waba, plus(c["wa_id"]), at=_at(c.get("timestamp")),
-                                         status="stop" if c["value"] == "stop" else "start"))
             elif field == "message_template_status_update":
                 status = _ANSWER.get(str(v.get("event")).upper())
                 if status in STATUSES:

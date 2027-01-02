@@ -68,14 +68,14 @@ class Gateway(Protocol):
 class Event:
     """Something a provider told us through its webhook, in our own words."""
 
-    kind: Literal["message", "status", "phone_message", "choice", "wording"]
+    kind: Literal["message", "status", "phone_message", "wording"]
     sender_ref: str = ""  # the provider's id of the clinic's number
     account_ref: str = ""  # the provider's id of the clinic's WhatsApp account
     phone: str = ""  # the patient's number, +33612345678
     message_id: str = ""
     text: str = ""
     at: datetime | None = None
-    status: str = ""  # status: sent | delivered | failed. choice: stop | start. wording: see STATUSES
+    status: str = ""  # status: sent | delivered | failed. wording: see STATUSES
     detail: str | None = None  # an error code or a reason
     ref: str = ""  # wording: which one. status: our own id of the message, when it was sent with one
 

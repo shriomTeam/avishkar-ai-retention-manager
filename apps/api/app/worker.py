@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 from app.core.config import get_settings
 from app.core.db import SessionLocal
-from app.modules import actions, outreach, templates
+from app.modules import actions, outreach, templates, whatsapp_send
 from app.orchestration import run_rules_job, run_sync_job
 
 log = logging.getLogger(__name__)
@@ -78,7 +78,7 @@ def outbox_dispatch():
     with SessionLocal() as db:
         n = actions.dispatch_outbox(db)
         db.commit()
-    return {"dispatched": n, "whatsapp_checked": whatsapp_answers()}
+    return {"dispatched": n, "whatsapp_checked": whatsapp_answers(), "whatsapp_changed": whatsapp_connections()}
 
 
 def whatsapp_answers() -> int:
@@ -91,6 +91,16 @@ def whatsapp_answers() -> int:
         return len(ids)
     except Exception:
         log.exception("could not read WhatsApp approvals")
+        return 0
+
+
+def whatsapp_connections() -> int:
+    """Does Meta still accept each clinic's connection, and send its messages here? A problem never stops the rest."""
+    try:
+        with SessionLocal() as db:
+            return whatsapp_send.check_connections(db)
+    except Exception:
+        log.exception("could not check WhatsApp connections")
         return 0
 
 

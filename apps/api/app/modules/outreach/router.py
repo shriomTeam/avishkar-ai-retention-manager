@@ -440,7 +440,8 @@ def consent(patient_id: uuid.UUID, p: Principal = Depends(require(perm.PATIENTS_
         # None: the clinic does not use WhatsApp. `basis`: the patient's own yes, or texts (their consent to texts covers it).
         "whatsapp": state("whatsapp", patient.phone, whatsapp_ok, patient.whatsapp_opted_out_at)
         | {"basis": None if not whatsapp_ok else "own" if patient.whatsapp_opt_in else "texts",
-           "refused": patient.whatsapp_opt_in is False} if tenant.whatsapp_from_number else None,
+           "refused": patient.whatsapp_opt_in is False,
+           "offers_stopped_at": patients.whatsapp_offers_stopped(db, patient)} if tenant.whatsapp_from_number else None,
         "do_not_contact": patients.suppression(db, patient.id),
         "history": [{"at": e.created_at, "channel": e.channel, "granted": e.granted, "source": e.source, "by": e.actor}
                     for e in patients.consent_history(db, p.tenant_id, patient.id)],
@@ -464,6 +465,20 @@ def opt_out_patient(patient_id: uuid.UUID, body: OptOutBody, p: Principal = Depe
 
 class WhatsAppOptInBody(BaseModel):
     how: Literal["in_person", "form", "phone", "online"]  # where the patient said yes
+
+
+@router.post("/patients/{patient_id}/whatsapp-offers")
+def allow_whatsapp_offers(patient_id: uuid.UUID, body: WhatsAppOptInBody, p: Principal = Depends(require(perm.MESSAGES_SEND)),
+                          db: Session = Depends(get_db)):
+    """The patient asks for offers again after switching them off in WhatsApp. It never undoes a STOP."""
+    patient, tenant = _patient(db, p, patient_id), get_tenant(db, p.tenant_id)
+    if patient.whatsapp_opted_out_at is not None or patients.opted_out(db, p.tenant_id, "whatsapp", patient.phone):
+        raise HTTPException(409, "This patient stopped WhatsApp messages. Only they can turn them on again, by sending START there")
+    if patients.allow_whatsapp_offers(db, patient, f"staff_{body.how}"):
+        audit.record(db, p.tenant_id, "whatsapp_opt_in", f"{p.email} recorded that the patient asked for WhatsApp offers again",
+                     actor_type="user", actor_id=str(p.user_id), patient_id=patient.id, meta={"how": body.how})
+        templates.add_whatsapp(db, tenant)  # waiting cards may offer it again
+    return {"ok": True}
 
 
 @router.post("/patients/{patient_id}/whatsapp-opt-in")
