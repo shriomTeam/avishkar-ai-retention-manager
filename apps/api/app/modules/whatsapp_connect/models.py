@@ -37,6 +37,13 @@ class WhatsAppAccount(Base):
     # connecting | connected | needs_attention | needs_reconnect | disconnected
     status: Mapped[str] = mapped_column(String(20), default="connecting")
     coexistence: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Coexistence only: when the clinic came through Meta's flow, and the two syncs Meta wants within 24 hours of it.
+    # pending | sending | requested | failed | unconfirmed | expired, and for history also: declined
+    onboarded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    contacts_sync_state: Mapped[str | None] = mapped_column(String(12))
+    contacts_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # the last try
+    history_sync_state: Mapped[str | None] = mapped_column(String(12))
+    history_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     token_enc: Mapped[str | None] = mapped_column(Text)
     pin_enc: Mapped[str | None] = mapped_column(Text)
     # One timestamp per finished step, so a retry skips what is done.

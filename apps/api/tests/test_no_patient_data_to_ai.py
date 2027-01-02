@@ -17,7 +17,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.core.config import Settings, get_settings
-from app.modules import actions, ai_agent, brand, nurture, outreach, patients, templates
+from app.modules import actions, ai_agent, brand, nurture, outreach, patients, templates, whatsapp_send
 from app.modules.actions.service import KIND_LABELS
 from app.modules.ai_agent import TemplateSpec
 from app.modules.ai_agent import service as ai_service
@@ -25,6 +25,7 @@ from app.modules.templates import segments
 from app.modules.templates import service as pool
 from app.modules.tenancy import merge_settings
 from app.modules.translation import translate_for_display
+from app.modules.whatsapp_connect import coexistence
 from app.orchestration import import_client_file
 
 APP = Path(__file__).resolve().parents[1] / "app"
@@ -95,6 +96,18 @@ def test_a_call_with_patient_data_is_stopped_before_the_client(ai_spy):
 # ---------- the prompt of a template ----------
 
 SPEC = dict(purpose="reactivation", channel="sms", language="fr", slots=("first_name", "clinic_name"), max_characters=220, count=2)
+
+
+def test_nothing_from_a_whatsapp_sync_reaches_the_ai(db, tenant, someone, ai_spy):
+    """Coexistence: old chats and the phone's contacts are dropped before anything could read them."""
+    chat = {"metadata": {"phone_number_id": "1"}, "history": [{"threads": [{"id": SECRET["phone"][1:], "messages": [
+        {"from": SECRET["phone"][1:], "id": "wamid.old", "type": "text", "text": {"body": SECRET["first_name"]}}]}]}]}
+    contacts = {"metadata": {"phone_number_id": "1"}, "state_sync": [{"contact": {"full_name": SECRET["last_name"]}}]}
+    payload = {"entry": [{"id": "1", "changes": [{"field": "history", "value": chat},
+                                                 {"field": "smb_app_state_sync", "value": contacts}]}]}
+    assert whatsapp_send.events(payload) == []
+    assert coexistence.history_declined(db, payload) == 0
+    assert ai_spy == []
 
 
 def test_a_template_prompt_has_no_field_that_takes_free_text():

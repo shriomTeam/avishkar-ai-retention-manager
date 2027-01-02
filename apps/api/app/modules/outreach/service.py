@@ -30,6 +30,7 @@ from app.modules.tenancy import (
     tenant_lang,
     tenant_setting,
 )
+from app.modules.whatsapp_connect import hold_message_id, remember_revoked, was_revoked
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +41,7 @@ TEXT_CHANNELS = ("sms", "whatsapp")  # both reach the patient's phone, and patie
 CHANNEL_LABEL = {"sms": "SMS", "whatsapp": "WhatsApp", "email": "EMAIL"}
 PHONE_APP = "whatsapp_phone"  # Message.provider of what the clinic typed in the WhatsApp app on its own phone
 ANSWER = "service"  # Message.wa_category of our free answers. A wording Meta approved has the category Meta gave it
+DELETED_ON_PHONE = "Message deleted on the clinic's phone"
 MARKETING_STOPPED = "Meta 131050"  # the person switched off this business's marketing messages inside WhatsApp
 SENDING_FOR = timedelta(minutes=1)  # a call to a provider ends well before this (see the timeouts of the providers)
 WHATSAPP_WINDOW = timedelta(hours=24)  # after a patient writes, we may answer in our own words for this long
@@ -389,12 +391,24 @@ def record_whatsapp_event(db: Session, e: whatsapp_send.Event, provider: str) ->
         return "unknown_number"
     if e.kind == "message":
         return _record_inbound(db, tenant, "whatsapp", e.phone, e.text, e.message_id, provider, e.at)
+    if e.kind == "phone_revoke":  # only our copy of something the clinic typed itself
+        hold_message_id(db, tenant.id, e.message_id)
+        remember_revoked(db, tenant.id, e.message_id)  # the message itself may come later
+        msg = db.scalar(select(Message).where(Message.tenant_id == tenant.id, Message.provider == PHONE_APP,
+                                              Message.provider_message_id == e.message_id))
+        if msg is None:
+            return "remembered"
+        msg.body = DELETED_ON_PHONE
+        db.flush()
+        return "deleted"
     patient = patients.find_patient_by_phone(db, tenant.id, e.phone)
     if patient is None:
         return "unknown_patient"  # the clinic's phone also holds chats that are not about patients: nothing of them is kept
+    hold_message_id(db, tenant.id, e.message_id)
     if db.scalar(select(Message.id).where(Message.provider_message_id == e.message_id)):
         return "duplicate"
-    db.add(Message(tenant_id=tenant.id, patient_id=patient.id, channel="whatsapp", direction="out", body=e.text[:2000],
+    body = DELETED_ON_PHONE if was_revoked(db, tenant.id, e.message_id) else e.text[:2000]
+    db.add(Message(tenant_id=tenant.id, patient_id=patient.id, channel="whatsapp", direction="out", body=body,
                    provider=PHONE_APP, provider_message_id=e.message_id, status="sent", created_at=e.at or datetime.now(timezone.utc)))
     db.flush()
     if not waiting_inbound(db, tenant.id, patient.id):  # the patient may have written again since
