@@ -34,6 +34,7 @@ jobs:
         env:
           RC: ${{ inputs.rc }}
         run: |
+          set -o pipefail
           python3 .github/scripts/version.py release "$RC" | tee -a "$GITHUB_OUTPUT"
       - name: Show what runs in prod now
         env:
