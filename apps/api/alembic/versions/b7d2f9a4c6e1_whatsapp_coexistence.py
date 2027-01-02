@@ -1,14 +1,14 @@
 """WhatsApp coexistence: when the clinic was onboarded, and the state of its two syncs
 
 Revision ID: b7d2f9a4c6e1
-Revises: a2c6e9d4b7f1
+Revises: b4d7e1a9c3f6
 """
 
 import sqlalchemy as sa
 from alembic import op
 
 revision = "b7d2f9a4c6e1"
-down_revision = "a2c6e9d4b7f1"
+down_revision = "b4d7e1a9c3f6"
 branch_labels = None
 depends_on = None
 
