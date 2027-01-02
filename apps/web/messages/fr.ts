@@ -1727,7 +1727,7 @@ export const fr: Record<string, string> = {
   "Could not load Meta's sign-in. Check your connection and try again.": "Impossible de charger la connexion Meta. Vérifiez votre connexion et réessayez.",
   "Could not retry": "Impossible de réessayer",
   "WhatsApp Business": "WhatsApp Business",
-  "Connect your clinic's own WhatsApp number through Meta. Avishkar never sees your WhatsApp password.": "Connectez le numéro WhatsApp de votre clinique via Meta. Avishkar ne voit jamais votre mot de passe WhatsApp.",
+  "Connect the phone number your clinic will use for WhatsApp. It must not be in use on WhatsApp or the WhatsApp Business app. It needs to receive a code by SMS or phone call. Avishkar never sees your WhatsApp password.": "Connectez le numéro de téléphone que votre clinique utilisera pour WhatsApp. Il ne doit pas être utilisé sur WhatsApp ni sur l'application WhatsApp Business. Il doit pouvoir recevoir un code par SMS ou par appel. Avishkar ne voit jamais votre mot de passe WhatsApp.",
   "WhatsApp is not available yet. Your Avishkar administrator has not turned it on.": "WhatsApp n'est pas encore disponible. Votre administrateur Avishkar ne l'a pas encore activé.",
   "Test mode: Meta is simulated. Nothing leaves this computer.": "Mode test : Meta est simulé. Rien ne quitte cet ordinateur.",
   "Number": "Numéro",

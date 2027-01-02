@@ -187,7 +187,7 @@ export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: bool
   const offer = !!c?.available && (!s || s.state === "not_connected" || s.state === "unavailable" || s.state === "needs_reconnect" || !!s.reconnect_by);
 
   return (
-    <Modal title={t("WhatsApp Business")} sub={t("Connect your clinic's own WhatsApp number through Meta. Avishkar never sees your WhatsApp password.")} onClose={onClose}>
+    <Modal title={t("WhatsApp Business")} sub={t("Connect the phone number your clinic will use for WhatsApp. It must not be in use on WhatsApp or the WhatsApp Business app. It needs to receive a code by SMS or phone call. Avishkar never sees your WhatsApp password.")} onClose={onClose}>
       {(cfg.loading || st.loading) && !s ? <div style={{ marginTop: 16 }}><Loading rows={1} height={60} /></div> : (
         <>
           {notAvailable && <p style={{ fontSize: 14 }} role="status">{t("WhatsApp is not available yet. Your Avishkar administrator has not turned it on.")}</p>}
