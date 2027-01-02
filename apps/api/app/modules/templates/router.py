@@ -244,6 +244,21 @@ def starters(p: Scope = Depends(scope), db: Session = Depends(get_db)):
     return {"added": n}
 
 
+@router.get("/treatments")
+def treatment_messages(p: Scope = Depends(scope), db: Session = Depends(get_db)):
+    """What "messages by treatment" would make, for the page to show before it starts."""
+    return service.treatment_plan(db, p.tenant_id)
+
+
+@router.post("/treatments")
+def add_treatment_criteria(p: Scope = Depends(scope), db: Session = Depends(get_db)):
+    """Make the criteria by kind of treatment. The page then asks for each missing draft through the usual two steps."""
+    plan = service.treatment_plan(db, p.tenant_id, p.email)
+    if plan["kinds"]:
+        _log(db, p, f"set up message criteria for {len(plan['kinds'])} kinds of treatment")
+    return plan
+
+
 @router.post("/{template_id}/approve")
 def approve(template_id: uuid.UUID, p: Scope = Depends(scope), db: Session = Depends(get_db)):
     ids = _do(service.approve, db, p.tenant_id, template_id, service.ADMIN + p.email)

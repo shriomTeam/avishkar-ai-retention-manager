@@ -1049,3 +1049,29 @@ def test_a_late_client_is_not_told_that_the_visit_is_coming_up_soon(db, visited)
 
     early = {"service": "Facial", "due_on": (NOW + timedelta(days=5)).date().isoformat()}
     assert card(db, visited((20, "Facial")), kind="nurture_reminder", meta=early).template_id == soon.id
+
+
+def test_messages_by_treatment_make_one_criteria_per_reason_and_kind(client, db, visited, monkeypatch):
+    visited((40, "HydraFacial"), (200, "Korean facial"), (300, "Botox"), (400, "CoolSculpting"), (500, "Semaglutide"))
+    monkeypatch.setattr(pool.ai_agent, "draft_templates",
+                        lambda spec: pytest.fail("making the criteria must not call the AI"))
+
+    everyone = pool.list_criteria(db, db.info["clinic"])  # a clinic may start with criteria for everyone
+    plan = client.get(f"{at(db)}/treatments").json()
+    # two facials are one kind; an unknown service and a treatment we do not write about have none
+    assert plan["kinds"] == ["antiwrinkle", "facial"]
+    assert plan["criteria"] == 12 and len(plan["missing"]) == 24 and plan["left_today"] == pool.AI_REQUESTS_A_DAY
+    assert pool.list_criteria(db, db.info["clinic"]) == everyone  # looking changes nothing
+
+    made = client.post(f"{at(db)}/treatments").json()
+    rows = [c for c in pool.list_criteria(db, db.info["clinic"]) if c not in everyone]
+    assert len(rows) == 12 and {c.segment_key for c in rows} == {"facial|any|any", "antiwrinkle|any|any"}
+    assert {m["criteria_id"] for m in made["missing"]} == {str(c.id) for c in rows}
+    client.post(f"{at(db)}/treatments")
+    assert len(pool.list_criteria(db, db.info["clinic"])) == 12 + len(everyone)
+
+
+def test_messages_by_treatment_ask_only_for_what_is_missing(client, db, visited):
+    visited((40, "HydraFacial"))
+    add(db, 2, "facial|any|any", "Hi {first_name}, your skin may like some care. {clinic_name} is here.", approve=False)
+    assert len(client.get(f"{at(db)}/treatments").json()["missing"]) == 11

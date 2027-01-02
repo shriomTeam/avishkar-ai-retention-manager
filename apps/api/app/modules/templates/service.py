@@ -925,6 +925,32 @@ def create_criteria(db: Session, tenant_id: uuid.UUID, *, purpose: str, name: st
     return c
 
 
+TREATMENT_CHANNELS = ("sms", "email")  # what is drafted for each reason and kind of treatment
+
+
+def treatment_plan(db: Session, tenant_id: uuid.UUID, by: str | None = None) -> dict:
+    """Criteria for every reason to write and every kind of treatment among the clinic's services, and the messages they
+    still miss. With `by`, the criteria that do not exist are made first. Nothing is sent to the AI here."""
+    sold = {s["code"] for s in own_names(db, tenant_id).services.values()}
+    kinds = [code for code, info in segments.TREATMENTS.items() if code in sold and info.outreach and code != "other"]
+    language = tenant_lang(get_tenant(db, tenant_id))
+    purposes = tuple(dict.fromkeys(PURPOSES.values()))
+    missing = []
+    for purpose in purposes:
+        for code in kinds:
+            level, key = segments.segment(code)
+            criteria = None
+            if by:
+                _ensure_criteria(db, tenant_id, purpose, level, key, by)
+                criteria = str(find_criteria(db, tenant_id, purpose, key).id)
+            missing += [{"criteria_id": criteria, "channel": channel} for channel in TREATMENT_CHANNELS
+                        if not _siblings(db, tenant_id, purpose, channel, language, level, key)]
+    today = db.scalar(select(func.count()).select_from(TemplateJob).where(
+        TemplateJob.tenant_id == tenant_id, TemplateJob.created_at >= _now() - timedelta(days=1)))
+    return {"kinds": kinds, "criteria": len(purposes) * len(kinds), "missing": missing,
+            "left_today": max(AI_REQUESTS_A_DAY - today, 0), "ai_on": ai_agent.ai_on(patient_data=False)}
+
+
 def get_criteria(db: Session, tenant_id: uuid.UUID, criteria_id: uuid.UUID) -> TemplateCriteria:
     c = db.get(TemplateCriteria, criteria_id)
     if c is None or c.tenant_id != tenant_id or c.archived_at is not None:
