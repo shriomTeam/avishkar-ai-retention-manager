@@ -5,7 +5,8 @@ Business Account it connects at itself (a "webhook override"). Without one, Meta
 the other region's site for some of our clinics. So a connection only counts once Meta confirms the override, and when
 it cannot, our subscription is removed: no webhooks at all is better than patient messages in the wrong region.
 
-Only some webhook fields follow an override (messages and smb_message_echoes do; template and account events do not):
+Only some webhook fields follow an override (messages, smb_message_echoes, history and
+smb_app_state_sync do; template and account events do not):
 https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/override/
 
 `call(method, path, params=None, body=None)` makes one Graph API call with the clinic's token.

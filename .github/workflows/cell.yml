@@ -38,6 +38,7 @@ jobs:
       TF_VAR_sendgrid_webhook_public_key: ${{ secrets.SENDGRID_WEBHOOK_PUBLIC_KEY }}
       TF_VAR_meta_app_id: ${{ vars.META_APP_ID }}
       TF_VAR_meta_es_config_id: ${{ vars.META_ES_CONFIG_ID }}
+      TF_VAR_whatsapp_coexistence: ${{ vars.WHATSAPP_COEXISTENCE || 'false' }}
       TF_VAR_meta_app_secret: ${{ secrets.META_APP_SECRET }}
       TF_VAR_meta_webhook_verify_token: ${{ secrets.META_WEBHOOK_VERIFY_TOKEN }}
       TF_VAR_identity_api_key: ${{ secrets.IDENTITY_API_KEY }}

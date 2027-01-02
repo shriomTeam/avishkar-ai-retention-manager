@@ -4,7 +4,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.orm import Session
 
 from app.core import permissions as perm
@@ -26,8 +26,14 @@ ID = r"^[A-Za-z0-9_-]{1,40}$"
 class ConnectBody(BaseModel):
     code: str = Field(min_length=1, max_length=2048)
     waba_id: str = Field(pattern=ID)
-    phone_number_id: str = Field(pattern=ID)
+    phone_number_id: str | None = Field(default=None, pattern=ID)  # may be left out for a number on the Business app
     coexistence: bool = False
+
+    @model_validator(mode="after")
+    def _number_given(self):
+        if self.phone_number_id is None and not self.coexistence:
+            raise ValueError("phone_number_id is needed")
+        return self
 
 
 class RetryBody(BaseModel):
@@ -68,8 +74,6 @@ def get_status(p: Principal = Depends(current_principal), db: Session = Depends(
 def connect(
     body: ConnectBody, p: Principal = Depends(require(perm.TEAM_MANAGE)), db: Session = Depends(get_db)
 ):
-    if body.coexistence and meta.mode() == "meta":  # Meta wants a contacts and history sync we do not do yet
-        raise HTTPException(400, "Keeping the number in the WhatsApp Business app is not available yet")
     a = _run(
         lambda: service.connect(
             db, p.tenant_id, p.email, body.code, body.waba_id, body.phone_number_id, body.coexistence

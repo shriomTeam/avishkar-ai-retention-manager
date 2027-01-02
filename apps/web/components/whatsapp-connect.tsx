@@ -10,9 +10,11 @@ import { locale, useT } from "@/lib/i18n";
    The browser only opens Meta's window and passes on what it returns. The server checks every id with Meta. */
 
 export type WaState = "unavailable" | "not_connected" | "connecting" | "connected" | "needs_attention" | "needs_reconnect";
-type Cfg = { available: boolean; mode: "meta" | "mock" | "off"; app_id: string; config_id: string; graph_version: string };
+type Cfg = { available: boolean; mode: "meta" | "mock" | "off"; app_id: string; config_id: string; graph_version: string; coexistence?: boolean };
+type SyncState = "pending" | "sending" | "requested" | "failed" | "unconfirmed" | "expired" | "declined";
 type Status = {
   state: WaState; display_number?: string | null; verified_name?: string | null; coexistence?: boolean;
+  sync?: { contacts: SyncState; history: SyncState; deadline: string } | null;  // a number that stays in the Business app
   failed_step?: string | null; error?: string | null; needs_pin?: boolean; reconnect_by?: string | null;  // set when Meta's access ends soon
 };
 type Phase = "idle" | "waiting" | "saving" | "cancelled" | "error";
@@ -50,6 +52,52 @@ const MOCK = [
   ["mock-pin-needed", "The number has its own PIN (123456)"], ["mock-expired", "The code expired"], ["mock-no-access", "No access to the account"],
   ["mock-wrong-account", "The number is not on the account"], ["mock-revoked", "Meta refuses the token"], ["cancel", "Close the window"],
 ] as const;
+
+/** The same for a number that stays in the WhatsApp Business app. */
+const MOCK_APP = [
+  ["mock-coex", "Everything works"], ["mock-coex-sync-fails", "Meta refuses each sync once"], ["mock-coex-sync-timeout", "Meta does not answer a sync"],
+  ["mock-coex-sync-down", "Meta refuses every sync"], ["cancel", "Close the window"],
+] as const;
+
+/** What a clinic has to know before it keeps its number in the WhatsApp Business app. */
+function BeforeYouKeep() {
+  const { t } = useT();
+  return (
+    <div style={{ fontSize: 13, marginTop: 8 }}>
+      <div className="state__title">{t("Before you continue")}</div>
+      <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
+        <li>{t("Update WhatsApp Business to version 2.24.17 or later.")}</li>
+        <li>{t("You can no longer create broadcast lists. Existing ones become read-only.")}</li>
+        <li>{t("Linked devices are signed out. You can link them again, except WhatsApp for Windows and Wear OS.")}</li>
+        <li>{t("Disappearing messages, view-once and live location turn off in one-to-one chats.")}</li>
+        <li>{t("Open the app on your phone regularly, or Meta may disconnect it (after about 14 days).")}</li>
+        <li>{t("New messages on this number pass through Avishkar. We keep only those with your patients.")}</li>
+        <li>{t("When WhatsApp asks about sharing chat history, you can say no. Avishkar does not keep old chats.")}</li>
+      </ul>
+    </div>
+  );
+}
+
+/** The two syncs Meta wants within 24 hours. Nothing they bring is kept. */
+function Syncs({ sync }: { sync: NonNullable<Status["sync"]> }) {
+  const { t } = useT();
+  const words: Record<SyncState, string> = {
+    pending: t("Waiting to be sent"), sending: t("Sending…"), requested: t("Requested from Meta"), failed: t("Refused by Meta, we try again"),
+    unconfirmed: t("Not confirmed by Meta"), expired: t("Not done in time"), declined: t("Not shared"),
+  };
+  const states = [sync.contacts, sync.history];
+  return (
+    <>
+      <div className="breakdown" style={{ marginTop: 12 }}>
+        <div className="breakdown__row"><span className="breakdown__label">{t("Contacts sync")}</span><span className="breakdown__value">{words[sync.contacts]}</span></div>
+        <div className="breakdown__row"><span className="breakdown__label">{t("Chat history sync")}</span><span className="breakdown__value">{words[sync.history]}</span></div>
+      </div>
+      {states.some((x) => x === "pending" || x === "failed") && <p style={{ fontSize: 13 }} role="status">{t("Meta wants this done by {date}.", { date: new Date(sync.deadline).toLocaleString(locale(), { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) })}</p>}
+      {states.includes("unconfirmed") && <p style={{ fontSize: 13 }} role="alert">{t("Meta did not answer, so we do not know if the request arrived. It is not sent a second time.")}</p>}
+      {states.includes("expired") && <p style={{ fontSize: 13, color: "var(--badge-critical)" }} role="alert">{t("The 24 hours have passed. Disconnect here and in the WhatsApp Business app, then connect again.")}</p>}
+    </>
+  );
+}
 
 /** After the connection: how many messages can go out, and what the clinic's consent covers. */
 function Sending({ canEdit }: { canEdit: boolean }) {
@@ -91,20 +139,26 @@ export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: bool
   const [confirmOff, setConfirmOff] = useState(false);
   const [confirmMove, setConfirmMove] = useState(false);
   const [busy, setBusy] = useState(false);
-  const got = useRef<{ code?: string; waba?: string; phone?: string }>({});
+  const [keep, setKeep] = useState(false);  // the number stays in the WhatsApp Business app
+  const keepRef = useRef(false);
+  const got = useRef<{ code?: string; waba?: string; phone?: string; app?: boolean }>({});
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bad = (m: string) => { setErr(m); setPhase("error"); };
+
+  const choose = useCallback((v: boolean) => { setKeep(v); keepRef.current = v; setScenario(v ? "mock-coex" : "mock-ok"); }, []);
+  // A clinic that reconnects a number it keeps in the app starts with that choice.
+  useEffect(() => { if (cfg.data?.coexistence && st.data?.coexistence) choose(true); }, [cfg.data?.coexistence, st.data?.coexistence, choose]);
 
   const stop = useCallback(() => { if (timer.current) clearTimeout(timer.current); timer.current = null; }, []);
   useEffect(() => stop, [stop]);
 
   const save = useCallback(async () => {
     const g = got.current;
-    if (!g.code || !g.waba || !g.phone) return;
+    if (!g.code || !g.waba || (!g.phone && !g.app)) return;
     stop(); setPhase("saving"); setErr(null);
     got.current = {};
     try {
-      const r = await post<Status>("/whatsapp/connect", { code: g.code, waba_id: g.waba, phone_number_id: g.phone, coexistence: false });
+      const r = await post<Status>("/whatsapp/connect", { code: g.code, waba_id: g.waba, coexistence: !!g.app, ...(g.phone ? { phone_number_id: g.phone } : {}) });
       setPhase("idle"); st.reload(); onDone();
       if (r.state === "connected") toast(t("WhatsApp connected."));
     } catch (e) { bad(e instanceof Error ? e.message : t("Could not connect WhatsApp")); }
@@ -116,8 +170,8 @@ export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: bool
     if (got.current.waba) void save();
     else { stop(); timer.current = setTimeout(() => bad(t("Meta did not finish the sign-in. Try again.")), 20000); }
   };
-  const gotIds = (waba: string, phoneId: string) => {
-    got.current.waba = waba; got.current.phone = phoneId;
+  const gotIds = (waba: string, phoneId?: string, app = false) => {
+    got.current.waba = waba; got.current.phone = phoneId; got.current.app = app;
     if (got.current.code) void save();
   };
   const cancelled = () => { stop(); got.current = {}; setPhase("cancelled"); };
@@ -136,8 +190,13 @@ export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: bool
         if (waba && phoneId) gotIds(String(waba), String(phoneId));
         else bad(t("Meta did not return the WhatsApp account. Try again."));
       } else if (d.event === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING") {
-        stop(); got.current = {};
-        bad(t("Keeping the number in the WhatsApp Business app is not available yet. Use a number that is not in that app."));
+        // Meta may leave out the number's id here. The server then asks Meta which number it is.
+        const waba = d.data?.waba_id ?? d.data?.messaging_account_ids?.[0], phoneId = d.data?.phone_number_id;
+        const problem = !cfg.data?.coexistence ? t("Keeping the number in the WhatsApp Business app is not available yet. Use a number that is not in that app.")
+          : !keepRef.current ? t("This number is in the WhatsApp Business app. Choose to keep it in the app, then try again.")
+          : !waba ? t("Meta did not return the WhatsApp account. Try again.") : null;
+        if (problem) { stop(); got.current = {}; bad(problem); }
+        else gotIds(String(waba), phoneId ? String(phoneId) : undefined, true);
       } else if (d.event === "CANCEL") cancelled();
       else if (d.event === "ERROR") bad(t("Meta reported a problem. Try again."));
     };
@@ -151,7 +210,7 @@ export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: bool
     setErr(null); got.current = {}; setPhase("waiting");
     if (cfg.data.mode === "mock") {
       if (scenario === "cancel") return cancelled();
-      gotIds("mock-waba-1", "mock-phone-1");
+      gotIds("mock-waba-1", "mock-phone-1", keep);
       gotCode(scenario);
       return;
     }
@@ -164,7 +223,7 @@ export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: bool
       else if (!got.current.waba) cancelled();
     }, {
       config_id: cfg.data.config_id, response_type: "code", override_default_response_type: true,
-      extras: { setup: business ? { business } : {}, sessionInfoVersion: "3" },
+      extras: { setup: business ? { business } : {}, sessionInfoVersion: "3", ...(keep ? { featureType: "whatsapp_business_app_onboarding" } : {}) },
     });
   };
 
@@ -186,8 +245,15 @@ export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: bool
   const notAvailable = c && !c.available && (!s || s.state === "unavailable" || s.state === "not_connected");
   const offer = !!c?.available && (!s || s.state === "not_connected" || s.state === "unavailable" || s.state === "needs_reconnect" || !!s.reconnect_by);
 
+  // Which number may be connected depends on whether this site offers coexistence. Say nothing of it until we know.
+  const intro = !c || (c.coexistence && !(owner && offer))
+    ? t("Connect your clinic's own WhatsApp number through Meta. Avishkar never sees your WhatsApp password.")
+    : c.coexistence
+      ? t("Connect the phone number your clinic will use for WhatsApp. If it is in the WhatsApp Business app today, choose “Keep my number in the WhatsApp Business app” below. If it is not, choose “A number that is not in the WhatsApp Business app”: it must not be in use on WhatsApp, and it needs to receive a code by SMS or phone call. Avishkar never sees your WhatsApp password.")
+      : t("Connect the phone number your clinic will use for WhatsApp. It must not be in use on WhatsApp or the WhatsApp Business app. It needs to receive a code by SMS or phone call. Avishkar never sees your WhatsApp password.");
+
   return (
-    <Modal title={t("WhatsApp Business")} sub={t("Connect the phone number your clinic will use for WhatsApp. It must not be in use on WhatsApp or the WhatsApp Business app. It needs to receive a code by SMS or phone call. Avishkar never sees your WhatsApp password.")} onClose={onClose}>
+    <Modal title={t("WhatsApp Business")} sub={intro} onClose={onClose}>
       {(cfg.loading || st.loading) && !s ? <div style={{ marginTop: 16 }}><Loading rows={1} height={60} /></div> : (
         <>
           {notAvailable && <p style={{ fontSize: 14 }} role="status">{t("WhatsApp is not available yet. Your Avishkar administrator has not turned it on.")}</p>}
@@ -200,6 +266,7 @@ export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: bool
                 <div className="breakdown__row"><span className="breakdown__label">{t("Name shown to patients")}</span><span className="breakdown__value">{s.verified_name ?? "—"}</span></div>
                 <div className="breakdown__row"><span className="breakdown__label">{t("Also in the WhatsApp Business app")}</span><span className="breakdown__value">{s.coexistence ? t("Yes") : t("No")}</span></div>
               </div>
+              {s.sync && <Syncs sync={s.sync} />}
               {s.reconnect_by && <p style={{ fontSize: 13, color: "var(--badge-critical)" }} role="alert">{t("Meta's access ends on {date}. Sign in with Meta again before then, or WhatsApp messages stop.", { date: new Date(s.reconnect_by).toLocaleDateString(locale(), { day: "numeric", month: "long" }) })}</p>}
               <p style={{ fontSize: 13 }}>
                 {t("Meta bills your clinic for WhatsApp messages. Add a payment method in WhatsApp Manager (Overview, then Add payment method), or messages stop.")}{" "}
@@ -211,6 +278,7 @@ export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: bool
                 <div className="state" style={{ marginTop: 12, textAlign: "left" }} role="alertdialog" aria-label={t("Disconnect WhatsApp")}>
                   <div className="state__title">{t("Disconnect WhatsApp?")}</div>
                   <div>{t("Cards no longer offer WhatsApp, and messages that are approved but not sent yet are stopped. Your number and chats stay with you at Meta.")}</div>
+                  {s.coexistence && <div style={{ marginTop: 8 }}>{t("To finish, also open WhatsApp Business on your phone: Settings > Account > Business Platform > Disconnect Account.")}</div>}
                   <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
                     <button className="conn__btn" disabled={busy} onClick={() => setConfirmOff(false)}>{t("Cancel")}</button>
                     <button className="conn__btn conn__btn--primary" disabled={busy} onClick={disconnect}>{busy ? t("Saving…") : t("Disconnect")}</button>
@@ -227,6 +295,9 @@ export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: bool
                 ? t("This number already has a two-step verification PIN. Enter it to finish.")
                 : s.error === "webhook_elsewhere" ? t("This WhatsApp number is connected to another Avishkar site. Patients' messages go there, and nothing is sent from here.")
                 : s.error === "webhook_retry" ? t("Meta is not answering right now. We try again every few minutes, and nothing you approved is lost.")
+                : s.error === "on_business_app" ? (c?.coexistence
+                  ? t("This number is in the WhatsApp Business app, so it was not registered. Disconnect, then connect again and choose to keep it in the app.")
+                  : t("This number is in the WhatsApp Business app, so it was not registered. Disconnect, then connect a number that is not in that app."))
                 : s.error === "account_restricted" ? t("Meta has limited this WhatsApp account. Check it in WhatsApp Manager, then try again.")
                 : s.failed_step === "check" ? t("We could not check this WhatsApp account with Meta. Try again in a minute.")
                 : s.failed_step === "subscribe" ? t("Meta did not confirm the connection. Nothing is connected yet.")
@@ -267,10 +338,18 @@ export function WhatsAppModal({ owner, canEdit, onClose, onDone }: { owner: bool
 
           {owner && offer && (
             <>
+              {c?.coexistence && (
+                <fieldset disabled={connecting} style={{ border: 0, padding: 0, margin: "12px 0", fontSize: 14 }}>
+                  <legend className="table__sub" style={{ textTransform: "none", letterSpacing: 0 }}>{t("Which number do you want to connect?")}</legend>
+                  <label style={{ display: "block", marginTop: 6 }}><input type="radio" name="wa-number" checked={!keep} onChange={() => choose(false)} /> {t("A number that is not in the WhatsApp Business app")}</label>
+                  <label style={{ display: "block", marginTop: 6 }}><input type="radio" name="wa-number" checked={keep} onChange={() => choose(true)} /> {t("Keep my number in the WhatsApp Business app")}</label>
+                </fieldset>
+              )}
+              {c?.coexistence && keep && <BeforeYouKeep />}
               {c?.mode === "mock" ? (
                 <label className="field">{t("What should the pretend Meta window do?")}
                   <select className="input" value={scenario} onChange={(e) => setScenario(e.target.value)} disabled={connecting}>
-                    {MOCK.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+                    {(keep ? MOCK_APP : MOCK).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
                   </select>
                 </label>
               ) : (

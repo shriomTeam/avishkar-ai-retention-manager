@@ -68,6 +68,7 @@ locals {
     META_APP_ID           = var.meta_app_id
     META_ES_CONFIG_ID     = var.meta_es_config_id
     META_GRAPH_VERSION    = var.meta_graph_version
+    WHATSAPP_COEXISTENCE  = tostring(var.whatsapp_coexistence)
   }
 
   vpc        = { network = module.network.vpc_id, subnet = module.network.subnet_id }

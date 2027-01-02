@@ -82,6 +82,12 @@ variable "meta_es_config_id" {
   default = ""
 }
 
+variable "whatsapp_coexistence" {
+  description = "Lets a clinic keep its number in the WhatsApp Business app. Set per environment."
+  type        = bool
+  default     = false
+}
+
 variable "meta_graph_version" {
   type    = string
   default = "v27.0"

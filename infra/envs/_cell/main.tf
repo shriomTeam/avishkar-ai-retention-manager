@@ -41,6 +41,7 @@ module "stack" {
   meta_app_id               = var.meta_app_id
   meta_es_config_id         = var.meta_es_config_id
   meta_graph_version        = var.meta_graph_version
+  whatsapp_coexistence      = var.whatsapp_coexistence
   meta_app_secret           = var.meta_app_secret
   meta_webhook_verify_token = var.meta_webhook_verify_token
 
