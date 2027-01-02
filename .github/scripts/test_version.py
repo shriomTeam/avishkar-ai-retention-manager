@@ -56,10 +56,27 @@ class VersionTest(unittest.TestCase):
         self.git("tag", "v1.0.0-rc.1")
         got = version.release("")
         self.assertEqual((got["tag"], got["rc"], got["previous"]), ("v1.0.0", "v1.0.0-rc.1", ""))
+        self.assertEqual(got["reapply"], "false")
         self.git("tag", "v1.0.0")
-        for bad in ("v1.0.0-rc.1", "v9.9.9-rc.1", "main; rm -rf /"):
+        for bad in ("v9.9.9-rc.1", "v9.9.9", "main; rm -rf /"):
             with self.assertRaises(SystemExit):
                 version.release(bad)
+
+    def test_the_released_version_can_be_applied_again(self):
+        self.git("tag", "v1.0.0-rc.1")
+        self.merge("fix: a")
+        self.git("tag", "v1.0.0-rc.2")
+        self.git("tag", "v1.0.0")
+        released = version.release("")
+        for wanted in ("", "v1.0.0", "v1.0.0-rc.2"):
+            got = version.release(wanted)
+            self.assertEqual((got["tag"], got["sha"], got["reapply"]), ("v1.0.0", released["sha"], "true"))
+        with self.assertRaises(SystemExit):  # an older commit of the same version: that is a rollback
+            version.release("v1.0.0-rc.1")
+        self.merge("fix: b")  # something new wins over applying again
+        self.git("tag", "v1.0.1-rc.1")
+        self.assertEqual(version.release("")["reapply"], "false")
+        self.assertEqual(version.release("v1.0.0")["reapply"], "true")
 
     def test_release_json_lists_the_changes(self):
         self.git("tag", "v1.0.0")

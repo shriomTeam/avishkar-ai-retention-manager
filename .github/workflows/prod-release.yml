@@ -2,11 +2,12 @@ name: Prod release
 
 # Manual. Takes a release candidate that passed in dev, shows both prod plans, waits for your approval, releases prod
 # US and then prod EU with the same images, and records the final version with release.json.
+# With nothing new to release, it applies the released version again, so that changed secrets and variables reach prod.
 on:
   workflow_dispatch:
     inputs:
       rc:
-        description: "Release candidate, for example v1.2.0-rc.1. Empty takes the newest."
+        description: "Release candidate, e.g. v1.2.0-rc.1. Empty takes the newest. The released version applies it again."
         required: false
         type: string
 
@@ -26,6 +27,7 @@ jobs:
       tag: ${{ steps.v.outputs.tag }}
       rc: ${{ steps.v.outputs.rc }}
       sha: ${{ steps.v.outputs.sha }}
+      reapply: ${{ steps.v.outputs.reapply }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,11 +42,13 @@ jobs:
         env:
           RC: ${{ steps.v.outputs.rc }}
           SHA: ${{ steps.v.outputs.sha }}
+          TAG: ${{ steps.v.outputs.tag }}
+          REAPPLY: ${{ steps.v.outputs.reapply }}
         run: |
           last=$(git tag --list 'v*' --sort=-v:refname | grep -vm1 -- -rc || true)
           [ -z "$last" ] || python3 .github/scripts/version.py risky "$last" "$SHA"
           {
-            echo "### Release ${RC}"
+            if [ "$REAPPLY" = "true" ]; then echo "### Apply ${TAG} again (nothing new to release)"; else echo "### Release ${RC}"; fi
             echo "| Cell | Runs now |"
             echo "|---|---|"
             for url in prod/us=retention-prod-web-287171356403.us-east1 prod/eu=retention-prod-eu-web-287171356403.europe-west9; do
@@ -82,18 +86,19 @@ jobs:
   us:
     needs: [prepare, approve]
     uses: ./.github/workflows/cell.yml
-    with: { environment: prod, dir: prod/us, prefix: retention-prod, sha: "${{ needs.prepare.outputs.sha }}", action: release }
+    with: { environment: prod, dir: prod/us, prefix: retention-prod, sha: "${{ needs.prepare.outputs.sha }}", action: release, redeploy: "${{ needs.prepare.outputs.reapply == 'true' && format('{0}-{1}', github.run_id, github.run_attempt) || '' }}" }
     secrets: inherit
 
   eu:
     needs: [prepare, us]
     uses: ./.github/workflows/cell.yml
-    with: { environment: prod-eu, dir: prod/eu, prefix: retention-prod-eu, sha: "${{ needs.prepare.outputs.sha }}", action: release }
+    with: { environment: prod-eu, dir: prod/eu, prefix: retention-prod-eu, sha: "${{ needs.prepare.outputs.sha }}", action: release, redeploy: "${{ needs.prepare.outputs.reapply == 'true' && format('{0}-{1}', github.run_id, github.run_attempt) || '' }}" }
     secrets: inherit
 
   publish:
     name: Record the release
     needs: [prepare, eu]
+    if: ${{ needs.prepare.outputs.reapply != 'true' }} # the tag and the release exist
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
