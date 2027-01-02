@@ -1009,7 +1009,7 @@ def run_set(db: Session, tenant_id: uuid.UUID, batch_id: uuid.UUID) -> list[Temp
         log.warning("template drafts failed: %s", type(exc).__name__)
         emit("ai_failed", severity="WARNING", ref=batch_id, error=exc)
         answers = [[] for _ in jobs]
-    for job, spec, drafts in zip(jobs, specs, answers):
+    for job, spec, drafts in zip(jobs, specs, answers, strict=True):
         if drafts:
             _keep(db, job, spec, drafts)
         else:
