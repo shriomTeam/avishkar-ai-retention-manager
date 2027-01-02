@@ -6,13 +6,14 @@ import { useToast } from "@/components/toast";
 import { Loading } from "@/components/ui";
 import { useT } from "@/lib/i18n";
 
-type Channel = "email" | "sms";
+type Channel = "email" | "sms" | "whatsapp";
+type WaMessage = { id: string; body: string };
 type Row = { id: string; name: string; email: string; phone: string; can: Channel[]; last_visit: string | null; days: number | null; spend: number; excluded: string | null };
-type Page = { total: number; eligible: number; excluded: Record<string, number>; rows: Row[] };
+type Page = { total: number; eligible: number; excluded: Record<string, number>; rows: Row[]; whatsapp: { connected: boolean; messages: WaMessage[] } };
 type Preview = {
   recipients: number; excluded: Record<string, number>; selected: number; errors: string[]; setup_problem: string | null; max_recipients: number;
   by_channel: Record<string, { recipients: number; excluded: Record<string, number> }>;
-  sample: { patient: { id: string; name: string; email: string; phone: string | null; excluded: string | null }; subject: string | null; text: string | null; html: string | null; sms: string | null } | null;
+  sample: { patient: { id: string; name: string; email: string; phone: string | null; excluded: string | null }; subject: string | null; text: string | null; html: string | null; sms: string | null; whatsapp: { name: string; phone: string; text: string } | null } | null;
 };
 type Status = { id: string; recipients: number; excluded: Record<string, number>; waiting: number; sent: number; failed: number; blocked: number; total: number;
   blocked_reasons: Record<string, number>; failed_reasons: Record<string, number>; next_send_at: string | null; finished: boolean };
@@ -25,10 +26,12 @@ export function CampaignWizard({ onClose, onDone }: { onClose: () => void; onDon
   const toast = useToast();
   const { guard: askMedicine, dialog: medicineDialog } = useMedicineGuard();
   const [step, setStep] = useState<Step>("who");
-  // How the campaign goes out: by email, by text message, or both. At least one stays ticked.
+  // How the campaign goes out: email, text message, WhatsApp or several. At least one stays ticked.
   const [useEmail, setUseEmail] = useState(true);
   const [useSms, setUseSms] = useState(false);
-  const channels: Channel[] = [...(useEmail ? ["email" as const] : []), ...(useSms ? ["sms" as const] : [])];
+  const [useWa, setUseWa] = useState(false);
+  const [waId, setWaId] = useState<string | null>(null); // an approved message: WhatsApp takes no other words
+  const channels: Channel[] = [...(useEmail ? ["email" as const] : []), ...(useSms ? ["sms" as const] : []), ...(useWa ? ["whatsapp" as const] : [])];
   const chanKey = channels.join(",");
 
   // ----- who -----
@@ -46,17 +49,29 @@ export function CampaignWizard({ onClose, onDone }: { onClose: () => void; onDon
   useEffect(() => {
     let live = true;
     setErr(null);
-    api<Page>(`/bulk-email/dormant?offset=${offset}&limit=${PAGE}&channels=${chanKey}${q ? `&search=${encodeURIComponent(q)}` : ""}`)
+    api<Page>(`/bulk-email/dormant?offset=${offset}&limit=${PAGE}&channels=${chanKey}${useWa && waId ? `&whatsapp_template_id=${waId}` : ""}${q ? `&search=${encodeURIComponent(q)}` : ""}`)
       .then((d) => live && setPage(d)).catch((e) => live && setErr(e instanceof Error ? e.message : t("Something went wrong")));
     return () => { live = false; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, offset, chanKey]);
+  }, [q, offset, chanKey, waId]);
 
   const reasonLabel = (r: string) => ({
     unsubscribed: t("Unsubscribed"), no_consent: t("Has not opted in to marketing messages"), no_email: t("No valid email address"), no_phone: t("No phone number"),
     skipped: t("Skipped by your team"), future_booking: t("Already has an upcoming booking"), contacted_recently: t("Contacted in the last 7 days"),
     do_not_contact: t("Marked as do not contact"),
+    us_number: t("US number: WhatsApp does not deliver marketing there"), offers_stopped: t("Turned off offers in WhatsApp"),
+    other_group: t("The message is for a different group of patients"), missing_details: t("A detail the message needs is missing"),
+    already_received: t("Already had this message"),
   } as Record<string, string>)[r] ?? r;
+  // Why the send path stopped a message, in the codes it records.
+  const blockedLabel = (r: string) => ({
+    no_whatsapp_consent: t("No WhatsApp consent"), whatsapp_not_connected: t("WhatsApp was not connected"),
+    whatsapp_needs_reconnect: t("WhatsApp has to be connected again"), whatsapp_offers_stopped: t("Turned off offers in WhatsApp"),
+    template_retired: t("The message is no longer approved"), frequency_limit: t("Weekly message limit reached"),
+  } as Record<string, string>)[r] ?? ts(r);
+  const channelName = (c: Channel) => ({ email: t("Emails"), sms: t("Text messages"), whatsapp: "WhatsApp" })[c];
+  const wa = page?.whatsapp;
+  const waMessage = wa?.messages.find((m) => m.id === waId) ?? null;
 
   const isOn = (id: string) => (all ? !off.has(id) : ids.has(id));
   const toggle = (id: string) => {
@@ -82,8 +97,8 @@ export function CampaignWizard({ onClose, onDone }: { onClose: () => void; onDon
   const [prevBusy, setPrevBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [sendErr, setSendErr] = useState<string | null>(null);
-  const template = { subject, body, is_html: isHtml, sms_body: smsBody };
-  const writtenOk = (!useEmail || (subject.trim() && body.trim())) && (!useSms || smsBody.trim());
+  const template = { subject, body, is_html: isHtml, sms_body: smsBody, whatsapp_template_id: useWa ? waId : null };
+  const writtenOk = (!useEmail || (subject.trim() && body.trim())) && (!useSms || smsBody.trim()) && (!useWa || !!waId);
 
   const loadPreview = async (sample = sampleId) => {
     setPrevBusy(true);
@@ -97,7 +112,7 @@ export function CampaignWizard({ onClose, onDone }: { onClose: () => void; onDon
     const h = setTimeout(() => { void loadPreview(); }, 500);
     return () => clearTimeout(h);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step, subject, body, smsBody, isHtml, sampleId, chanKey]);
+  }, [step, subject, body, smsBody, isHtml, sampleId, chanKey, waId]);
 
   const readFile = async (f: File | undefined) => {
     if (!f) return;
@@ -164,12 +179,28 @@ export function CampaignWizard({ onClose, onDone }: { onClose: () => void; onDon
             <fieldset style={{ border: 0, padding: 0, margin: "12px 0 0", display: "flex", gap: 20, alignItems: "center", flexWrap: "wrap" }}>
               <legend style={{ fontSize: 12, fontWeight: 600, textTransform: "uppercase", letterSpacing: ".04em", color: "var(--av-text-muted)", padding: 0, marginBottom: 6 }}>{t("Send by")}</legend>
               <label style={{ display: "flex", gap: 8, alignItems: "center", cursor: "pointer" }}>
-                <input type="checkbox" checked={useEmail} disabled={useEmail && !useSms} onChange={(e) => setUseEmail(e.target.checked)} /> {t("Email")}
+                <input type="checkbox" checked={useEmail} disabled={useEmail && channels.length === 1} onChange={(e) => setUseEmail(e.target.checked)} /> {t("Email")}
               </label>
               <label style={{ display: "flex", gap: 8, alignItems: "center", cursor: "pointer" }}>
-                <input type="checkbox" checked={useSms} disabled={useSms && !useEmail} onChange={(e) => setUseSms(e.target.checked)} /> {t("Text message")}
+                <input type="checkbox" checked={useSms} disabled={useSms && channels.length === 1} onChange={(e) => setUseSms(e.target.checked)} /> {t("Text message")}
               </label>
+              {(useWa || wa?.connected) && (
+                <label style={{ display: "flex", gap: 8, alignItems: "center", cursor: "pointer" }}>
+                  <input type="checkbox" checked={useWa} disabled={useWa ? channels.length === 1 : !wa?.messages.length}
+                    onChange={(e) => { setUseWa(e.target.checked); setWaId(e.target.checked ? wa?.messages[0]?.id ?? null : null); }} /> WhatsApp
+                </label>
+              )}
             </fieldset>
+            {wa?.connected && wa.messages.length === 0 && (
+              <div style={{ fontSize: 13, color: "var(--av-text-muted)", marginTop: 6 }}>{t("WhatsApp: no win-back message has been approved by Meta yet.")}</div>
+            )}
+            {useWa && wa && (
+              <label className="field">{t("WhatsApp message (approved by Meta)")}
+                <select className="input" value={waId ?? ""} onChange={(e) => setWaId(e.target.value)}>
+                  {wa.messages.map((m) => <option key={m.id} value={m.id}>{m.body.length > 110 ? `${m.body.slice(0, 110)}…` : m.body}</option>)}
+                </select>
+              </label>
+            )}
             <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 12 }}>
               <input className="input" style={{ maxWidth: 280, marginTop: 0 }} placeholder={t("Search by name, email or phone")} value={search} onChange={(e) => setSearch(e.target.value)} aria-label={t("Search by name, email or phone")} />
               <button className="conn__btn" onClick={selectAll} disabled={!page || page.total === 0}>{t("Select all {n}", { n: page?.total ?? 0 })}</button>
@@ -185,14 +216,14 @@ export function CampaignWizard({ onClose, onDone }: { onClose: () => void; onDon
             ) : (
               <div className="table-wrap" style={{ maxHeight: "46vh", overflowY: "auto", marginTop: 12 }}>
                 <table className="table">
-                  <thead><tr><th style={{ width: 32 }}></th><th>{t("Patient")}</th>{useEmail && <th>{t("Email")}</th>}{useSms && <th>{t("Phone")}</th>}<th>{t("Last visit")}</th><th>{t("Spend")}</th><th></th></tr></thead>
+                  <thead><tr><th style={{ width: 32 }}></th><th>{t("Patient")}</th>{useEmail && <th>{t("Email")}</th>}{(useSms || useWa) && <th>{t("Phone")}</th>}<th>{t("Last visit")}</th><th>{t("Spend")}</th><th></th></tr></thead>
                   <tbody>
                     {page.rows.map((r) => (
                       <tr key={r.id} style={r.excluded ? { opacity: 0.6 } : undefined}>
                         <td><input type="checkbox" checked={isOn(r.id)} onChange={() => toggle(r.id)} aria-label={r.name} /></td>
                         <td><div className="table__name">{r.name}</div></td>
                         {useEmail && <td style={{ fontSize: 13 }}>{r.email || "–"}</td>}
-                        {useSms && <td style={{ fontSize: 13 }}>{r.phone || "–"}</td>}
+                        {(useSms || useWa) && <td style={{ fontSize: 13 }}>{r.phone || "–"}</td>}
                         <td style={{ color: "var(--av-text-muted)" }}>{r.last_visit ?? "–"}</td>
                         <td>{money(r.spend)}</td>
                         <td style={{ fontSize: 12, color: "var(--av-text-muted)", whiteSpace: "nowrap" }}>{r.excluded ? reasonLabel(r.excluded) : ""}</td>
@@ -241,9 +272,15 @@ export function CampaignWizard({ onClose, onDone }: { onClose: () => void; onDon
                     <span style={{ fontSize: 12, color: "var(--av-text-muted)", textTransform: "none", letterSpacing: 0 }}>{smsBody.length} / 400 · {t("The line asking patients to reply STOP to opt out is added for you.")}</span>
                   </label>
                 )}
-                <p style={{ fontSize: 12, color: "var(--av-text-muted)" }}>
+                {useWa && (
+                  <div className="field">{t("WhatsApp message (approved by Meta)")}
+                    <pre style={{ whiteSpace: "pre-wrap", font: "inherit", fontSize: 13, margin: "6px 0 0", textTransform: "none", letterSpacing: 0 }}>{waMessage?.body}</pre>
+                    <span style={{ fontSize: 12, color: "var(--av-text-muted)", textTransform: "none", letterSpacing: 0 }}>{t("WhatsApp only allows the wording Meta approved, so it cannot be changed here. Go back to choose another.")}</span>
+                  </div>
+                )}
+                {(useEmail || useSms) && <p style={{ fontSize: 12, color: "var(--av-text-muted)" }}>
                   {t("You can use {first_name} and {clinic_name}. Nothing else in curly braces is allowed. If a patient has no first name, the greeting is neutral. The unsubscribe link and your clinic address are added to every email for you.")}
-                </p>
+                </p>}
               </div>
               <div>
                 <div style={{ fontSize: 12, fontWeight: 600, textTransform: "uppercase", letterSpacing: ".04em", color: "var(--av-text-muted)" }}>{t("Preview")}</div>
@@ -264,6 +301,12 @@ export function CampaignWizard({ onClose, onDone }: { onClose: () => void; onDon
                       <div style={{ border: "1px solid var(--av-border)", borderRadius: 8, padding: 12 }}>
                         <div style={{ fontSize: 12, color: "var(--av-text-muted)" }}>{t("Text to: {name}", { name: prev.sample.patient.name })} · {prev.sample.patient.phone || t("no phone")}</div>
                         <pre style={{ whiteSpace: "pre-wrap", font: "inherit", fontSize: 13, margin: "6px 0 0" }}>{prev.sample.sms}</pre>
+                      </div>
+                    )}
+                    {prev.sample.whatsapp && (
+                      <div style={{ border: "1px solid var(--av-border)", borderRadius: 8, padding: 12 }}>
+                        <div style={{ fontSize: 12, color: "var(--av-text-muted)" }}>{t("WhatsApp to: {name}", { name: prev.sample.whatsapp.name })} · {prev.sample.whatsapp.phone}</div>
+                        <pre style={{ whiteSpace: "pre-wrap", font: "inherit", fontSize: 13, margin: "6px 0 0" }}>{prev.sample.whatsapp.text}</pre>
                       </div>
                     )}
                   </div>
@@ -287,7 +330,13 @@ export function CampaignWizard({ onClose, onDone }: { onClose: () => void; onDon
             <div className="breakdown" style={{ marginTop: 12 }}>
               <div className="breakdown__row"><span className="breakdown__label">{t("Patients who will be contacted")}</span><span className="breakdown__value"><strong>{prev.recipients}</strong></span></div>
               {channels.map((c) => (
-                <div className="breakdown__row" key={`c${c}`}><span className="breakdown__label" style={{ paddingLeft: 12 }}>{c === "email" ? t("Emails") : t("Text messages")}</span><span className="breakdown__value">{prev.by_channel?.[c]?.recipients ?? 0}</span></div>
+                <div key={`c${c}`}>
+                  <div className="breakdown__row"><span className="breakdown__label" style={{ paddingLeft: 12 }}>{channelName(c)}</span><span className="breakdown__value">{prev.by_channel?.[c]?.recipients ?? 0}</span></div>
+                  {/* Someone reached on one channel can still be skipped on another: say so for each. */}
+                  {channels.length > 1 && Object.entries(prev.by_channel?.[c]?.excluded ?? {}).map(([r, n]) => (
+                    <div className="breakdown__row" key={r}><span className="breakdown__label" style={{ paddingLeft: 24 }}>{t("Skipped: {reason}", { reason: reasonLabel(r) })}</span><span className="breakdown__value">{n}</span></div>
+                  ))}
+                </div>
               ))}
               <div className="breakdown__row"><span className="breakdown__label">{t("Left out")}</span><span className="breakdown__value">{excludedTotal(prev.excluded)}</span></div>
               {Object.entries(prev.excluded).map(([r, n]) => (
@@ -316,7 +365,7 @@ export function CampaignWizard({ onClose, onDone }: { onClose: () => void; onDon
               <div className="breakdown__row"><span className="breakdown__label">{t("Failed")}</span><span className="breakdown__value">{status.failed}</span></div>
               <div className="breakdown__row"><span className="breakdown__label">{t("Blocked")}</span><span className="breakdown__value">{status.blocked}</span></div>
               {Object.entries(status.blocked_reasons).map(([r, n]) => (
-                <div className="breakdown__row" key={`b${r}`}><span className="breakdown__label" style={{ paddingLeft: 12 }}>{ts(r)}</span><span className="breakdown__value">{n}</span></div>
+                <div className="breakdown__row" key={`b${r}`}><span className="breakdown__label" style={{ paddingLeft: 12 }}>{blockedLabel(r)}</span><span className="breakdown__value">{n}</span></div>
               ))}
               {Object.entries(status.failed_reasons).map(([r, n]) => (
                 <div className="breakdown__row" key={`f${r}`}><span className="breakdown__label" style={{ paddingLeft: 12 }}>{ts(r)}</span><span className="breakdown__value">{n}</span></div>

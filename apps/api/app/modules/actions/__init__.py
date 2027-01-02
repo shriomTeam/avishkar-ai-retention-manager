@@ -62,6 +62,7 @@ from app.modules.actions.service import (
     today_state,
     urgency,
     use_draft,
+    uses_template,
     whatsapp_block,
     whatsapp_needs_own_consent,
     withdraw,
@@ -78,7 +79,7 @@ __all__ = [
     "patients_waiting_for_staff", "positive_kinds_waiting", "record_staff_message", "close_reply_cards", "request_analysis", "reschedule_send",
     "resolve_followup", "restore", "selected_channels", "send_card", "set_channels", "skip", "skipped_patients",
     "switch_channel", "today_state", "urgency", "use_draft", "withdraw", "withdraw_untouched_legacy",
-    "EMAIL_LIMIT", "MESSAGE_LIMIT", "TEMPLATE_POOL", "TEMPLATE_SOURCES", "back_to_review", "has_draft", "how_made", "needs_template", "withdraw_open",
+    "EMAIL_LIMIT", "MESSAGE_LIMIT", "TEMPLATE_POOL", "TEMPLATE_SOURCES", "back_to_review", "has_draft", "how_made", "needs_template", "uses_template", "withdraw_open",
     "MessageFeedback", "feedback_counts", "record_feedback", "takes_feedback", "whatsapp_block", "whatsapp_needs_own_consent",
     "hold", "hold_approved", "PAUSED",
 ]

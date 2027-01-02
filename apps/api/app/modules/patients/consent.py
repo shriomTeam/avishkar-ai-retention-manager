@@ -29,6 +29,17 @@ def listed(db: Session, tenant_id: uuid.UUID, channel: str, address: str | None)
                                           OptOut.fingerprint == fingerprint(channel, address), OptOut.lifted_at.is_(None)))
 
 
+def listed_among(db: Session, tenant_id: uuid.UUID, channel: str, addresses) -> set[str]:
+    """Which of these numbers or addresses are on the opt-out list, in one query. For a whole list of patients."""
+    prints = {a: fingerprint(channel, a) for a in addresses if a}
+    if not prints:
+        return set()
+    found = set(db.scalars(select(OptOut.fingerprint).where(
+        OptOut.tenant_id == tenant_id, OptOut.channel == channel, OptOut.lifted_at.is_(None),
+        OptOut.fingerprint.in_(prints.values()))))
+    return {a for a, f in prints.items() if f in found}
+
+
 def record(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID | None, channel: str, granted: bool, source: str) -> None:
     db.add(ConsentEvent(tenant_id=tenant_id, patient_id=patient_id, channel=channel, granted=granted, source=source[:32],
                         actor=db.info.get("actor", "")))

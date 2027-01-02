@@ -20,7 +20,7 @@ class PreviewBody(BaseModel):
     template: Template
     selection: Selection
     sample_patient_id: uuid.UUID | None = None
-    channels: list[str] = Field(default_factory=lambda: ["email"])  # "email", "sms" or both
+    channels: list[str] = Field(default_factory=lambda: ["email"])  # any of "email", "sms", "whatsapp"
 
 
 class SendBody(BaseModel):
@@ -38,10 +38,12 @@ def _fail(exc: CampaignError):
 
 @router.get("/dormant")
 def dormant(search: str | None = Query(default=None, max_length=100), offset: int = Query(0, ge=0),
-            limit: int = Query(100, ge=1, le=200), channels: str = Query(default="email", max_length=20),
+            limit: int = Query(100, ge=1, le=200), channels: str = Query(default="email", max_length=30),
+            whatsapp_template_id: uuid.UUID | None = None,
             p: Principal = Depends(require(perm.MESSAGES_BULK_SEND)), db: Session = Depends(get_db)):
     try:
-        return service.dormant_page(db, get_tenant(db, p.tenant_id), search, offset, limit, channels.split(","))
+        return service.dormant_page(db, get_tenant(db, p.tenant_id), search, offset, limit, channels.split(","),
+                                    whatsapp_template_id)
     except CampaignError as exc:
         _fail(exc)
 

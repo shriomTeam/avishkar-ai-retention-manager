@@ -225,7 +225,7 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
         reason = "already_booked"
     if reason is None and msg is None:  # not handed to the provider before
         reason = templates.send_problem(db, action, tenant.name)
-        if reason == "template_retired":  # approved by staff, then the template was taken out: pick again, staff look again
+        if reason == "template_retired" and action.source != "campaign":  # approved by staff, then the template was taken out: pick again, staff look again
             actions.back_to_review(db, action)
             audit.record(db, tenant.id, "template_retired", "message withdrawn, a new one is on the card",
                          status="queued", patient_id=patient.id, action_id=action.id)
@@ -253,7 +253,7 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
             return "rescheduled"
 
     # WhatsApp: the message we start is the wording Meta approved, so not even the demo label can be added to it.
-    wording = templates.whatsapp_message(db, action) if action.channel == "whatsapp" and actions.needs_template(action) else None
+    wording = templates.whatsapp_message(db, action) if action.channel == "whatsapp" and actions.uses_template(action) else None
     content, category = wording or (None, ANSWER)
     if action.channel == "whatsapp" and content is None and action.kind != "reply":
         actions.mark_blocked(db, action, "no_approved_template")

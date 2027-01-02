@@ -154,7 +154,7 @@ def test_double_click_does_not_send_twice_with_two_channels(db, tenant, make_pat
 def test_choosing_no_channel_or_an_unknown_one_is_an_error(db, tenant, make_patient):
     dormant(db, make_patient)
     for bad in ([], ["fax"], ["email", "pigeon"]):
-        with pytest.raises(csvc.CampaignError, match="Choose email, text message or both"):
+        with pytest.raises(csvc.CampaignError, match="Choose email, text message or WhatsApp"):
             run(db, tenant, bad)
 
 

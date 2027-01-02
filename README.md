@@ -265,7 +265,7 @@ Only **sending** is set up. Replies, STOP handling and delivery status webhooks 
   - **Access token.** When Meta refuses the token (error 190) or it ends, the clinic shows "needs reconnect" and nothing more is sent until somebody connects again. From 14 days before the end the owner can renew it in Connections.
   - **US numbers.** Meta does not deliver marketing messages to them (Twilio error 63049), so they are left out, by area code. Canada and the Caribbean are not.
   - **Category.** The thank-you after a visit is sent to Meta as `utility`, everything else as `marketing`. Meta decides; its answer is saved with the message and used for the cost.
-  - Bulk campaigns do not use WhatsApp.
+  - **Campaigns to dormant patients** can go by WhatsApp. The sender picks one win-back message that Meta approved; there is no free text. It appears only while the number is connected, uses the same consent, STOP, quiet hours, weekly limit and demo mode rules, and the screen says who is skipped on each channel and why. A message that stops being approved while it waits is not sent.
 - **Phone call tasks** have no settings.
 
 ## Nurture (treatment-cycle reminders)
@@ -341,6 +341,6 @@ Health, alerts and the team dashboard are a separate service in `apps/monitor` (
 
 **Compliance notes:** quiet hours use the clinic's time zone (9:00 to 21:00), not the patient's. Every SMS ends with "Reply STOP to opt out." A STOP reply is saved and a PMS sync cannot opt the patient back in. Have counsel review HIPAA (BAA with Google, Twilio, SendGrid) and TCPA before real patients receive messages.
 
-**Not built (deferred in the MVP scope):** WhatsApp in bulk campaigns, automated voice calls, predictive churn models, Growth and Upsell note types, pipes for platforms other than Zenoti (the registry and contracts are ready; Connect shows "coming soon").
+**Not built (deferred in the MVP scope):** automated voice calls, predictive churn models, Growth and Upsell note types, pipes for platforms other than Zenoti (the registry and contracts are ready; Connect shows "coming soon").
 
 **UI notes:** the CSS is copied from your demo file (`apps/web/app/design.css`). Additions for mobile (menu drawer), a Skip button, modals and empty/error states are in `extras.css`.
