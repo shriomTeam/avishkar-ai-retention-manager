@@ -1,9 +1,10 @@
 """Patients module: patient profiles, appointments and packages (the retention data foundation)."""
 
+from app.modules.patients.consent import WA_OFFERS, opt_out
 from app.modules.patients.consent import history as consent_history
 from app.modules.patients.consent import lift as lift_opt_out
 from app.modules.patients.consent import listed as opted_out
-from app.modules.patients.consent import opt_out
+from app.modules.patients.consent import listed_among as opted_out_among
 from app.modules.patients.erased import any_erased, erased_match, name_key, remember_erased
 from app.modules.patients.models import (
     Appointment,
@@ -85,5 +86,5 @@ __all__ = [
     "upsert_package", "upsert_patient", "CatalogService", "InventoryItem", "Sale", "StaffMember",
     "deactivate_record", "find_appointment_by_external", "upsert_inventory", "upsert_sale", "upsert_service",
     "upsert_staff", "Suppression", "lift_suppression", "suppress", "suppressed_patients",
-    "suppression", "mark_whatsapp", "consent_history", "allow_whatsapp_offers", "stop_whatsapp_offers", "whatsapp_offers_stopped", "opted_out", "opt_out", "lift_opt_out", "ConsentEvent", "OptOut",
+    "suppression", "mark_whatsapp", "consent_history", "allow_whatsapp_offers", "stop_whatsapp_offers", "whatsapp_offers_stopped", "opted_out", "opted_out_among", "WA_OFFERS", "opt_out", "lift_opt_out", "ConsentEvent", "OptOut",
 ]

@@ -227,7 +227,7 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
         reason = "already_booked"
     if reason is None and msg is None:  # not handed to the provider before
         reason = templates.send_problem(db, action, tenant.name)
-        if reason == "template_retired":  # approved by staff, then the template was taken out: pick again, staff look again
+        if reason == "template_retired" and action.source != "campaign":  # approved by staff, then the template was taken out: pick again, staff look again
             actions.back_to_review(db, action)
             audit.record(db, tenant.id, "template_retired", "message withdrawn, a new one is on the card",
                          status="queued", patient_id=patient.id, action_id=action.id)
@@ -255,7 +255,7 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
             return "rescheduled"
 
     # WhatsApp: the message we start is the wording Meta approved, so not even the demo label can be added to it.
-    wording = templates.whatsapp_message(db, action) if action.channel == "whatsapp" and actions.needs_template(action) else None
+    wording = templates.whatsapp_message(db, action) if action.channel == "whatsapp" and actions.uses_template(action) else None
     content, category = wording or (None, ANSWER)
     if action.channel == "whatsapp" and content is None and action.kind != "reply":
         actions.mark_blocked(db, action, "no_approved_template")
@@ -328,6 +328,8 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
         msg.status = "sent"
     msg.provider_message_id, msg.updated_at = pid, now
     actions.mark_sent(db, action)
+    if msg.channel == "whatsapp" and msg.status == "failed":  # the receipt was faster than our own answer
+        actions.fail_campaign_send(db, action.id, msg.error or "unknown")
     audit.record(db, tenant.id, "message_sent",
                  f"{CHANNEL_LABEL[action.channel]} sent" + (" to the demo contact (demo mode)" if demo_label else ""),
                  status="sent", actor_type="system", patient_id=patient.id, action_id=action.id,
@@ -741,6 +743,8 @@ def update_delivery(db: Session, provider_message_id: str, status: str, error: s
         audit.history(db, msg.tenant_id, msg.patient_id, "delivered", key=f"delivered:{msg.id}",
                       action_id=msg.action_id, meta={"message_id": str(msg.id)})
     if status == "failed":
+        if msg.channel == "whatsapp":
+            actions.fail_campaign_send(db, msg.action_id, msg.error or "unknown")
         emit("delivery_failed", tenant_id=msg.tenant_id, ref=msg.id, channel=msg.channel, error=error)
         audit.record(db, msg.tenant_id, "delivery_failed", "Message could not be delivered", status="escalated",
                      patient_id=msg.patient_id, action_id=msg.action_id)

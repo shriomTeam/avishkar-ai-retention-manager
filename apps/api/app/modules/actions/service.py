@@ -159,6 +159,11 @@ def needs_template(action: Action) -> bool:
     return action.source in TEMPLATE_SOURCES and action.channel in MESSAGE_CHANNELS
 
 
+def uses_template(action: Action) -> bool:
+    """Does an approved wording go out here? Our own cards, and a WhatsApp campaign: WhatsApp takes no other words."""
+    return needs_template(action) or (action.source == "campaign" and action.channel == "whatsapp")
+
+
 def has_draft(action: Action, channel: str) -> bool:
     """Is there a text for this channel that may go out? A text or email of ours counts only with its template."""
     if action.edited and channel == action.channel and action.draft_body:
@@ -803,6 +808,14 @@ def mark_failed(db: Session, action: Action, reason: str) -> None:
                  patient_id=action.patient_id, action_id=action.id)
 
 
+def fail_campaign_send(db: Session, action_id: uuid.UUID | None, reason: str) -> None:
+    """The provider accepted a campaign message and says later that it did not arrive. It counts as failed, not as sent,
+    so the patient has not received it. Nothing sends it again by itself. One the patient answered stays as it is."""
+    action = db.get(Action, action_id) if action_id else None
+    if action is not None and action.campaign_id and action.status == "sent":
+        action.status, action.block_reason, action.completed_at = "failed", reason[:64], datetime.now(timezone.utc)
+
+
 def mark_replied(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID) -> None:
     """A patient answered. Move the latest sent action to done."""
     a = db.scalar(select(Action).where(Action.tenant_id == tenant_id, Action.patient_id == patient_id,
@@ -915,17 +928,19 @@ def positive_kinds_waiting(db: Session, tenant_id: uuid.UUID) -> set[str]:
 # ---------- bulk email campaigns ----------
 
 def create_campaign_email(db: Session, patient: Patient, campaign_id: uuid.UUID, user_email: str, *, subject: str,
-                          text: str, drafts: dict, run_at: datetime, channel: str = "email") -> Action | None:
-    """One approved card for one patient on one channel (email or text), with its outbox row. The normal send path
+                          text: str, drafts: dict, run_at: datetime, channel: str = "email",
+                          template_id: uuid.UUID | None = None) -> Action | None:
+    """One approved card for one patient on one channel (email, text or WhatsApp), with its outbox row. The normal send path
     does the rest (consent check, weekly limit, quiet hours, demo mode, one send per card). None when the patient
     already has an open campaign message on that channel: nobody gets the same message twice."""
     now = datetime.now(timezone.utc)
     a = Action(tenant_id=patient.tenant_id, patient_id=patient.id, kind="bulk_email", source="campaign",
                badge_type="watch", badge_label="Watch", channel=channel, status="approved", priority=0,
-               context=(f"Campaign email: {subject}" if channel == "email" else f"Campaign text: {text}")[:200],
+               context=(f"Campaign email: {subject}" if channel == "email" else
+                        f"Campaign {'WhatsApp' if channel == 'whatsapp' else 'text'}: {text}")[:200],
                action_text=KIND_LABELS["bulk_email"], draft_subject=subject if channel == "email" else None,
                draft_body=text, drafts={channel: drafts}, channels=[channel], approved_by=user_email, approved_at=now,
-               campaign_id=campaign_id)
+               campaign_id=campaign_id, template_id=template_id, template_level=drafts.get("level") if template_id else None)
     try:
         with db.begin_nested():
             db.add(a)

@@ -8,6 +8,8 @@ from app.modules.templates.service import (
     add_whatsapp,
     another_version,
     approve,
+    campaign_choices,
+    campaign_fit,
     fill_missing,
     refresh_whatsapp,
     register_whatsapp,
@@ -20,6 +22,6 @@ from app.modules.templates.service import (
     write_action,
 )
 
-__all__ = ["MessageTemplate", "TemplateError", "TemplateJob", "add_starters", "another_version", "approve", "fill_missing", "preview_voice",
+__all__ = ["MessageTemplate", "TemplateError", "TemplateJob", "add_starters", "another_version", "approve", "campaign_choices", "campaign_fit", "fill_missing", "preview_voice",
            "reopen_waiting", "send_problem", "totals", "write_action",
            "add_whatsapp", "refresh_whatsapp", "register_whatsapp", "whatsapp_counts", "whatsapp_event", "whatsapp_message"]

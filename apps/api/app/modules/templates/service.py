@@ -307,10 +307,60 @@ def another_version(db: Session, action, now: datetime | None = None) -> str:
     return "no_other" if result == "ok" and before is not None and action.template_id == before else result
 
 
+# ---------------------------------------------------------------------------
+# One WhatsApp message for a whole campaign
+# ---------------------------------------------------------------------------
+
+CAMPAIGN_PURPOSE = "reactivation"  # a campaign goes to dormant patients: nothing else fits them
+
+
+def campaign_choices(db: Session, tenant: Tenant) -> list[MessageTemplate]:
+    """The messages a WhatsApp campaign may use now: win-back messages in the clinic's language that the admin approved
+    and that Meta approved for the account the clinic sends from."""
+    m = MessageTemplate
+    rows = db.scalars(select(m).where(
+        m.tenant_id == tenant.id, m.channel == "whatsapp", m.purpose == CAMPAIGN_PURPOSE, m.status == "approved",
+        m.language == tenant_lang(tenant), m.wa_status == "approved", m.wa_sid.is_not(None))
+        .order_by(m.level.desc(), m.created_at, m.id)).all()
+    if not rows:
+        return []
+    gw = whatsapp_send.gateway(db, tenant)
+    return [t for t in rows if whatsapp_send.usable(gw, t.wa_account)]
+
+
+def campaign_fit(db: Session, tenant: Tenant, tpl: MessageTemplate, people: list, now: datetime) -> dict[uuid.UUID, tuple[str | None, dict | None]]:
+    """Per patient: (why this message cannot be theirs, None) or (None, the finished draft). The same rules as picking a
+    message for a card: the group it is for, every detail it needs, and not one they already had."""
+    a = actions.Action
+    facts = patients.visit_facts(db, tenant.id, now)
+    when = func.coalesce(a.sent_at, a.approved_at)
+    had = set(db.scalars(select(a.patient_id).join(MessageTemplate, MessageTemplate.id == a.template_id).where(
+        a.tenant_id == tenant.id, MessageTemplate.family_id == tpl.family_id, a.status.in_(("approved", "sent", "done")),
+        when >= now - timedelta(days=NO_REPEAT_DAYS))))
+    stopped = set() if tpl.wa_category == "utility" else patients.opted_out_among(db, tenant.id, patients.WA_OFFERS, [p.phone for p in people])
+    voice = brand.get_voice(db, tenant.id)
+    out: dict = {}
+    for p in people:
+        seen = facts.get(p.id) or patients.visit_facts(db, tenant.id, now, p.id).get(p.id)
+        visit = _visit(seen, tenant, now) if seen else None
+        values = slot_values(tenant, p, visit, now) if visit else {}
+        if p.phone in stopped:
+            out[p.id] = ("offers_stopped", None)
+        elif visit is None or not segments.fits(visit.traits, tpl.level, tpl.segment_key):
+            out[p.id] = ("other_group", None)
+        elif not all(values.get(s) for s in tpl.required_slots):
+            out[p.id] = ("missing_details", None)
+        elif p.id in had:
+            out[p.id] = ("already_received", None)
+        else:
+            out[p.id] = (None, _finish(tpl, _Context(tenant, p, CAMPAIGN_PURPOSE, visit, values, {}), voice))
+    return out
+
+
 def send_problem(db: Session, action, clinic_name: str) -> str | None:
-    """The last check of the text, right before it goes out. None when it may be sent. Campaigns, answers to a patient
-    and texts typed by staff are not template messages and have their own checks."""
-    if not actions.needs_template(action):
+    """The last check of the text, right before it goes out. None when it may be sent. Email and text campaigns, answers to
+    a patient and texts typed by staff are not template messages and have their own checks."""
+    if not actions.uses_template(action):
         return None
     if not action.edited:
         tpl = db.get(MessageTemplate, action.template_id) if action.template_id else None
