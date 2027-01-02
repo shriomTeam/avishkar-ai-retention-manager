@@ -3,6 +3,21 @@ import type { Lang } from "@/lib/i18n";
 /* The API writes some short labels and lines in English (badges, card context, signals, states).
    This turns the known ones into French. Anything it does not know stays as the API sent it. */
 const EXACT: Record<string, string> = {
+  "Rebook after must be a number of days": "Le délai de retour doit être un nombre de jours",
+  "The duration must be a number of minutes": "La durée doit être un nombre de minutes",
+  "The duration must be between 1 minute and 24 hours": "La durée doit être entre 1 minute et 24 heures",
+  "The price must be a number": "Le prix doit être un nombre", "The price must be 0 or more": "Le prix doit être positif ou nul",
+  "The service needs a name": "La prestation doit avoir un nom",
+  "The service name needs at least one letter or digit": "Le nom de la prestation doit contenir au moins une lettre ou un chiffre",
+  "Another service already has this name": "Une autre prestation porte déjà ce nom", "The reminder group needs a name": "Le groupe de rappel doit avoir un nom",
+  "File is larger than 5 MB": "Le fichier dépasse 5 Mo",
+  "The column choices could not be read": "Le choix des colonnes n'a pas pu être lu",
+  "Old Excel files (.xls) are not supported. Save the file as .xlsx or .csv and try again.": "Les anciens fichiers Excel (.xls) ne sont pas pris en charge. Enregistrez le fichier en .xlsx ou .csv et réessayez.",
+  "This file could not be opened as an Excel workbook.": "Ce fichier n'a pas pu être ouvert comme classeur Excel.",
+  "No table with a header row was found in this file.": "Aucun tableau avec une ligne d'en-tête n'a été trouvé dans ce fichier.",
+  "No service name column was found. Name the column 'Service' (or use the template) and try again.": "Aucune colonne de nom de prestation trouvée. Nommez la colonne « Prestation » (ou utilisez le modèle) et réessayez.",
+  "This looks like a client file, not a list of services. Import it in Settings > Data import.": "Ceci ressemble à un fichier clients, pas à une liste de prestations. Importez-le dans Paramètres > Import de données.",
+  "The file has a service column but no service in it.": "Le fichier a une colonne de prestations mais aucune prestation dedans.",
   Critical: "Critique", High: "Élevé", Watch: "À surveiller", Growth: "Croissance", Upsell: "Vente additionnelle",
   "Reach out": "Contact", Reactivation: "Réactivation", "CSV upload": "Import CSV", "Dormant reactivation": "Réactivation des inactifs", "Treatment-cycle recall": "Rappel du cycle de soin", "Package expiration recovery": "Récupération de forfaits expirants", "Service recovery calls": "Appels de rattrapage", "Treatment recall": "Rappel de soin", "Package expiring": "Forfait bientôt expiré",
   "Service recovery": "Rattrapage de service", "Follow up on reply": "Suivi d'une réponse", "Reply to patient": "Réponse au patient",
@@ -147,6 +162,11 @@ const MISSING: [string, string][] = [
   ["invoice id", "numéro de facture"], ["sale date", "date de vente"], ["amount", "montant"],
 ];
 
+const FIELD_FR: Record<string, string> = {
+  "Client name, email or phone": "nom, e-mail ou téléphone du client", Service: "Prestation", "Visit date": "Date de visite",
+  "Consent (SMS, email or WhatsApp)": "Consentement (SMS, e-mail ou WhatsApp)",
+};
+
 const D = String.raw`(\d{4})-(\d{2})-(\d{2})`;
 const frDate = (m: RegExpMatchArray, i: number) => `${m[i + 2]}/${m[i + 1]}/${m[i]}`;
 
@@ -185,6 +205,11 @@ const RULES: [RegExp, (m: RegExpMatchArray) => string][] = [
   [/^row (\d+): date not understood \((.*)\)$/, (m) => `ligne ${m[1]} : date non reconnue (${m[2]})`],
   [/^No column found for: (.+)\. Columns in the file: (.*)$/, (m) =>
     `Colonne introuvable : ${MISSING.reduce((s, [en, fr]) => s.replace(en, fr), m[1])}. Colonnes du fichier : ${m[2]}`],
+  [/^Choose a column for: (.+)$/, (m) => `Choisissez une colonne pour : ${m[1].split(", ").map((x) => FIELD_FR[x] ?? x).join(", ")}`],
+  [/^row (\d+): (.+)$/, (m) => `ligne ${m[1]} : ${serverText("fr", m[2])}`],
+  [/^Rebook after must be between (\d+) and (\d+) days$/, (m) => `Le délai de retour doit être entre ${m[1]} et ${m[2]} jours`],
+  [/^There is already a service called (.+)$/, (m) => `Une prestation s'appelle déjà ${m[1]}`],
+  [/^The (?:sheet '(.+)'|file) has more than ([\d,]+) rows; split it$/, (m) => `${m[1] ? `La feuille « ${m[1]} »` : "Le fichier"} compte plus de ${m[2].replace(/,/g, " ")} lignes ; divisez-le`],
   [/^file has more than ([\d,]+) rows; split it$/, (m) => `Le fichier compte plus de ${m[1].replace(/,/g, " ")} lignes ; divisez-le`],
   // nurture card context lines
   [new RegExp(`^(.+) · visited ${D} · next due ${D}$`), (m) => `${m[1]} · visite le ${frDate(m, 2)} · prochaine séance conseillée le ${frDate(m, 5)}`],

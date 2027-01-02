@@ -11,6 +11,7 @@ import { LangToggle, T, useT } from "@/lib/i18n";
 const NAV: { label?: string; items: { href: string; icon: string; text: string; needs?: Permission }[] }[] = [
   { label: T("Daily"), items: [{ needs: "patients.view", href: "/", icon: "ti-sun", text: T("Today") }, { needs: "patients.view", href: "/nurture", icon: "ti-plant-2", text: T("Nurture") }] },
   { label: T("Conversations"), items: [{ needs: "patients.view", href: "/conversations", icon: "ti-messages", text: T("Messages") }] },
+  { label: T("Clinic"), items: [{ needs: "patients.view", href: "/services", icon: "ti-list-details", text: T("Services") }] },
   {
     label: T("Intelligence"),
     items: [

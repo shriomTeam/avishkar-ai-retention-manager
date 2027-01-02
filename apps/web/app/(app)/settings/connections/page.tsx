@@ -8,7 +8,8 @@ import { WhatsAppModal } from "@/components/whatsapp-connect";
 import { useCan, useMe } from "@/components/me";
 import { T, currentLang, locale, tr, useT } from "@/lib/i18n";
 import { serverText } from "@/lib/servertext";
-import { CsvUpload, UPLOAD_HELP } from "@/components/client-file-upload";
+import { CsvUpload } from "@/components/client-file-upload";
+import { DataImportModal } from "@/components/data-import";
 
 type SyncStats = { guests?: number; appointments?: number; packages?: number; sales?: number; staff?: number; services?: number; inventory?: number; warnings?: string[] };
 type SyncInfo = { state: "never" | "running" | "ok" | "error"; started_at: string | null; last_synced_at: string | null; error: string | null; stats: SyncStats; last_webhook_at: string | null };
@@ -96,9 +97,7 @@ export default function ConnectionsPage() {
       {channel === "whatsapp" && <WhatsAppModal owner={!!can("team.manage")} canEdit={!!isOwner} onClose={() => setChannel(null)} onDone={() => void reload()} />}
       {channel === "email" && <EmailModal owner={!!isOwner} onClose={() => setChannel(null)} onDone={() => { setChannel(null); void reload(); }} />}
       {channel === "whatsapp_number" && <WhatsAppNumberModal owner={!!isOwner} onClose={() => setChannel(null)} onDone={() => { setChannel(null); void reload(); }} />}
-      {csvFor && <Modal title={t("Upload a CSV or Excel export")} sub={t(UPLOAD_HELP)} onClose={() => setCsvFor(null)}>
-        <CsvUpload provider={csvFor.key} entities={csvFor.csv_entities} onDone={() => void reload()} onClose={() => setCsvFor(null)} />
-      </Modal>}
+      {csvFor && <DataImportModal onClose={() => setCsvFor(null)} onDone={() => void reload()} />}
       {modal && <PmsModal pms={modal} owner={!!isOwner} onClose={() => setModal(null)} onDone={(sync) => { setModal(null); if (sync) setPollUntil(Date.now() + 90000); void reload(); }} />}
     </>
   );

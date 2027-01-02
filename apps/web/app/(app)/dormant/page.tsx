@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { post, useApi, money } from "@/lib/api";
 import { useToast } from "@/components/toast";
 import { Crumb, Empty, ErrorState, Loading, MenuChip, Metric } from "@/components/ui";
-import { ClientFileModal } from "@/components/client-file-upload";
+import { DataImportModal } from "@/components/data-import";
 import { useT } from "@/lib/i18n";
 import { PermissionLink } from "@/components/permission";
 import { useCan } from "@/components/me";
@@ -54,7 +54,7 @@ export default function DormantPage() {
           {can("messages.send") && <button className="conn__btn conn__btn--primary" disabled={running} onClick={runRules}>{running ? t("Running…") : t("Run rules")}</button>}
         </div>
       </div>
-      {importing && <ClientFileModal onClose={() => setImporting(false)} onDone={() => { void reload(); }} />}
+      {importing && <DataImportModal onClose={() => setImporting(false)} onDone={() => { void reload(); }} />}
       {emailing && <CampaignWizard onClose={() => setEmailing(false)} onDone={() => { void reload(); }} />}
       <div className="sub">{t("Patients who've already lapsed. Ranked by recovery value.")}</div>
 

@@ -23,10 +23,10 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.modules import actions, ai_agent, audit, patients
+from app.modules import actions, ai_agent, audit, clinic_services, patients
 from app.modules.connectors import AppointmentDTO, CanonicalEvent, GuestDTO
-from app.modules.nurture import importer, intervals
-from app.modules.nurture.models import NurtureImport, NurtureJourney, NurtureService
+from app.modules.nurture import importer
+from app.modules.nurture.models import NurtureImport, NurtureJourney
 from app.modules.sync import Normalizer
 from app.modules.tenancy import Tenant, merge_settings, tenant_lang, tenant_setting
 
@@ -196,12 +196,13 @@ def preview_file(db: Session, tenant: Tenant, data: bytes, filename: str, sheet:
         raise NurtureError(str(exc)) from None
     signature = importer.header_signature(table.headers)
     mapping, source = table.mapping, "rules"
+    ai_columns: list[dict] | None = None  # exactly what the AI was given: header names and a kind, never a cell
     saved = _saved_mapping(db, tenant.id, signature)
     if saved:
         mapping, source = importer.clean_mapping({**{k: h for k, h in table.mapping.items() if k not in saved}, **saved}, table.headers), "saved"
     elif use_ai:
-        columns = importer.column_profile(table)
-        ai = ai_agent.suggest_column_mapping(importer.FIELDS, columns, table.mapping) if columns else None
+        ai_columns = importer.column_profile(table)
+        ai = ai_agent.suggest_column_mapping(importer.FIELDS, ai_columns, table.mapping) if ai_columns else None
         if ai and importer.mapping_score(ai) >= importer.mapping_score(table.mapping) - 20:
             mapping, source = importer.clean_mapping(ai, table.headers), "ai"
     lang = tenant_lang(tenant)
@@ -209,6 +210,8 @@ def preview_file(db: Session, tenant: Tenant, data: bytes, filename: str, sheet:
         "sheet": table.sheet, "sheets": sheets, "header_row": table.header_row + 1, "headers": table.headers,
         "samples": table.samples(5), "rows": len(table.rows), "mapping": mapping, "mapping_source": source,
         "fields": importer.FIELDS, "missing": importer.missing_required(mapping),
+        "contact_keys": list(importer.CONTACT_KEYS), "consent_keys": list(importer.CONSENT_KEYS),
+        "ai_asked": bool(ai_columns) and ai_agent.ai_on(patient_data=False), "ai_columns": ai_columns or [],
         "date_order": importer.date_order(table.column(mapping.get("visit_date")), lang),
     }
 
@@ -288,6 +291,8 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
         skey = importer.norm(service)[:200]
         s = services.setdefault(skey, {"name": service[:300], "category": get(row, "category")[:300] or None, "visits": 0})
         s["visits"] += 1
+        s["duration_minutes"] = s.get("duration_minutes") or importer.parse_minutes(get(row, "duration"))
+        s["price"] = s.get("price") if s.get("price") is not None else importer.parse_money(get(row, "price"))
 
     if not visits:
         raise NurtureError("No row could be read. Check the date and service columns." +
@@ -310,10 +315,18 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
     norm.record_history()
     patients.recompute_stats(db, tenant.id, now=now, patient_ids=norm.touched)
 
-    new_services = learn_services(db, tenant, services)
+    learned: dict = {}
+    new_services = clinic_services.learn(db, tenant, services, report=learned)
     journeys = refresh_journeys(db, tenant, now)
-    stats = {"rows": len(table.rows), "clients": len(clients), "visits": len(visits), "skipped": len(skipped),
-             "services": len(services), "new_services": new_services, "journeys": journeys}
+    new_clients = sum(1 for k in clients if k not in stored)
+    stats = {"rows": len(table.rows), "clients": len(clients), "new_clients": new_clients,
+             "updated_clients": len(clients) - new_clients, "visits": len(visits), "skipped": len(skipped),
+             "services": len(services), "new_services": new_services, "ai_intervals": learned.get("ai_intervals", 0), "journeys": journeys,
+             "with_email": sum(1 for c in clients.values() if c.email), "with_phone": sum(1 for c in clients.values() if c.phone),
+             # what the file's consent columns said (None: the file has no such column, or the cell was empty)
+             "consent": {ch: {"yes": sum(1 for c in clients.values() if getattr(c, attr) is True),
+                              "no": sum(1 for c in clients.values() if getattr(c, attr) is False)}
+                         for ch, attr in (("sms", "sms"), ("email", "email_ok"), ("whatsapp", "whatsapp"))}}
     stats.update({k: norm.stats[k] for k in ("anonymised_skipped", "do_not_contact") if norm.stats[k]})
     db.add(NurtureImport(tenant_id=tenant.id, filename=filename[:200], sheet=table.sheet[:200],
                          signature=importer.header_signature(table.headers), mapping=mapping,
@@ -322,7 +335,8 @@ def import_file(db: Session, tenant: Tenant, data: bytes, filename: str, *, shee
                  f"Nurture import ({filename[:80]}): {len(clients)} clients, {len(visits)} visits, {len(skipped)} rows skipped"
                  + (" · clients' consent to messages confirmed by staff" if consent else ""),
                  status="sent", actor_type="user", actor_id=user_email, meta=stats)
-    return {"stats": stats, "skipped": skipped[:20]}
+    return {"stats": stats, "skipped": skipped[:50],
+            "table": {"sheet": table.sheet, "header_row": table.header_row + 1, "headers": table.headers}}
 
 
 def sync_from_visits(db: Session, tenant: Tenant, *, filename: str = "", stats: dict | None = None,
@@ -340,98 +354,13 @@ def sync_from_visits(db: Session, tenant: Tenant, *, filename: str = "", stats: 
         s = seen.setdefault(importer.norm(name)[:200], {"name": name[:300], "category": None, "visits": 0})
         s["category"] = s["category"] or category  # the export's category names the treatment (most visits first)
         s["visits"] += n
-    new_services = learn_services(db, tenant, seen, recount=True)
+    learned: dict = {}
+    new_services = clinic_services.learn(db, tenant, seen, recount=True, report=learned)
     journeys = refresh_journeys(db, tenant, now)
-    out = {"services": len(seen), "new_services": new_services, "journeys": journeys}
+    out = {"services": len(seen), "new_services": new_services, "ai_intervals": learned.get("ai_intervals", 0), "journeys": journeys}
     db.add(NurtureImport(tenant_id=tenant.id, filename=filename[:200], sheet="", signature="", mapping={},
                          options={"consent": consent}, stats={**(stats or {}), **out}, created_by=user_email))
     return out
-
-
-# ---------------------------------------------------------------------------
-# Services and intervals
-# ---------------------------------------------------------------------------
-
-def learn_services(db: Session, tenant: Tenant, seen: dict[str, dict], recount: bool = False) -> int:
-    """Add services we have not seen, with the AI's interval (or the rule's). Count visits for all (added to the
-    count, or replacing it when `recount` gives totals). Returns how many are new."""
-    existing = {s.key: s for s in db.scalars(select(NurtureService).where(NurtureService.tenant_id == tenant.id))}
-    new = []
-    for key, s in seen.items():
-        if key in existing:
-            existing[key].visits = s["visits"] if recount else (existing[key].visits or 0) + s["visits"]
-            if not existing[key].category and s.get("category"):
-                existing[key].category = s["category"]
-            continue
-        days, why = intervals.rule_interval(s["name"], s.get("category"))
-        row = NurtureService(tenant_id=tenant.id, key=key, name=s["name"], category=s.get("category"),
-                             family=intervals.family_for(s["name"], s.get("category")), interval_days=days,
-                             is_addon=intervals.is_addon(s["name"]), source="rule", reason=why, visits=s["visits"])
-        db.add(row)
-        new.append(row)
-    db.flush()
-    if new:
-        _apply_ai(new, tenant_lang(tenant))
-    return len(new)
-
-
-def _apply_ai(rows: list[NurtureService], lang: str) -> int:
-    advice = ai_agent.suggest_service_intervals([{"name": r.name, "category": r.category} for r in rows], lang)
-    if not advice:
-        return 0
-    by_name = {a["name"]: a for a in advice}
-    n = 0
-    for r in rows:
-        a = by_name.get(r.name)
-        if a is None or r.source == "staff":
-            continue
-        r.interval_days, r.is_addon, r.family = a["interval_days"], a["is_addon"], a["family"] or r.family
-        r.reason, r.source = a["reason"], "ai"
-        if r.is_addon:
-            r.interval_days = None
-        n += 1
-    return n
-
-
-def suggest_again(db: Session, tenant: Tenant, now: datetime | None = None) -> dict:
-    """Ask the AI again for every service staff did not change by hand."""
-    rows = list(db.scalars(select(NurtureService).where(NurtureService.tenant_id == tenant.id,
-                                                        NurtureService.source != "staff")))
-    n = _apply_ai(rows, tenant_lang(tenant))
-    db.flush()
-    refresh_journeys(db, tenant, now)
-    return {"updated": n, "ai": n > 0}
-
-
-def list_services(db: Session, tenant_id: uuid.UUID) -> list[dict]:
-    rows = db.scalars(select(NurtureService).where(NurtureService.tenant_id == tenant_id)
-                      .order_by(NurtureService.family, NurtureService.visits.desc()))
-    return [{"id": str(s.id), "name": s.name, "category": s.category, "family": s.family, "interval_days": s.interval_days,
-             "is_addon": s.is_addon, "enabled": s.enabled, "source": s.source, "reason": s.reason, "visits": s.visits}
-            for s in rows]
-
-
-def update_service(db: Session, tenant: Tenant, service_id: uuid.UUID, values: dict) -> dict:
-    s = db.get(NurtureService, service_id)
-    if s is None or s.tenant_id != tenant.id:
-        raise LookupError("service not found")
-    if "interval_days" in values:
-        v = values["interval_days"]
-        if v is not None and not (isinstance(v, int) and 1 <= v <= 730):
-            raise NurtureError("The interval must be between 1 and 730 days")
-        s.interval_days = v
-    if "family" in values:
-        fam = (values["family"] or "").strip()[:200]
-        if not fam:
-            raise NurtureError("The family needs a name")
-        s.family = fam
-    for k in ("is_addon", "enabled"):
-        if k in values and values[k] is not None:
-            setattr(s, k, bool(values[k]))
-    s.source = "staff"
-    db.flush()
-    refresh_journeys(db, tenant)
-    return next(x for x in list_services(db, tenant.id) if x["id"] == str(s.id))
 
 
 # ---------------------------------------------------------------------------
@@ -491,7 +420,7 @@ def refresh_journeys(db: Session, tenant: Tenant, now: datetime | None = None) -
     tz = ZoneInfo(tenant.timezone or "UTC")
     today = now.astimezone(tz).date()
     cfg = workflow(tenant)
-    svc = {s.key: s for s in db.scalars(select(NurtureService).where(NurtureService.tenant_id == tenant.id))}
+    svc = clinic_services.by_key(db, tenant.id)
     last: dict[tuple, tuple] = {}  # (patient, family) -> (start, service name, interval)
     next_appt: dict[uuid.UUID, datetime] = {}
     for a in db.scalars(select(patients.Appointment).where(patients.Appointment.tenant_id == tenant.id,
