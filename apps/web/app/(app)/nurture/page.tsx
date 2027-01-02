@@ -5,7 +5,7 @@ import { api, post, useApi } from "@/lib/api";
 import { useCan } from "@/components/me";
 import { useToast } from "@/components/toast";
 import { Crumb, Empty, ErrorState, Loading, Metric, Modal } from "@/components/ui";
-import { ClientFileModal } from "@/components/client-file-upload";
+import { DataImportModal } from "@/components/data-import";
 import { EditWhy, NOTHING_SAID, type Said, saidBody } from "@/components/edit-why";
 import { HowMade, type Made } from "@/components/how-made";
 import { locale, T, useT } from "@/lib/i18n";
@@ -25,7 +25,6 @@ type Page = {
   counts: Record<string, number>; rows: Row[]; workflow: Workflow; plan: PlanStep[];
   last_import: { filename: string; at: string; stats: Record<string, number> } | null;
 };
-type Service = { id: string; name: string; category: string | null; family: string; interval_days: number | null; is_addon: boolean; enabled: boolean; source: string; reason: string; visits: number };
 
 const STAGE_LABEL: Record<string, string> = {
   thanks: T("Just visited"), waiting: T("Waiting"), due_soon: T("Due soon"), due: T("Due now"), overdue: T("Overdue"),
@@ -61,7 +60,7 @@ export default function NurturePage() {
   const can = useCan();
   const owner = can("templates.manage");
   const canImport = can("data.import");
-  const [tab, setTab] = useState<"clients" | "services" | "workflow">("clients");
+  const [tab, setTab] = useState<"clients" | "workflow">("clients");
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>("today");
   const { data, error, loading, reload } = useApi<Page>(`/nurture${filter === "all" ? "" : `?stage=${filter}`}`);
   const [importing, setImporting] = useState(false);
@@ -118,16 +117,17 @@ export default function NurturePage() {
           <i className="ti ti-file-spreadsheet" aria-hidden="true" />
           <div>
             <div className="card__title">{t("Start with your client file")}</div>
-            <p>{t("Export your appointments from your booking software (Planity, Fresha, Zenoti or a spreadsheet) as Excel or CSV, in French or English. The same upload fills Dormant patients and Nurture, and is also in Settings > Connections.")}</p>
+            <p>{t("Export your appointments from your booking software (Planity, Fresha, Zenoti or a spreadsheet) as Excel or CSV, in French or English. The same upload fills Dormant patients and Nurture, and is also in Settings > Data import.")}</p>
             {canImport ? <button className="table__btn" onClick={() => setImporting(true)}>{t("Import client file")}</button> : <p>{t("Ask the account owner to import it.")}</p>}
           </div>
         </div>
       ) : (
         <>
           <div className="chips" role="tablist" style={{ marginBottom: "1rem" }}>
-            {([["clients", t("Clients")], ["services", t("Services & intervals")], ["workflow", t("Workflow")]] as const).map(([k, label]) => (
+            {([["clients", t("Clients")], ["workflow", t("Workflow")]] as const).map(([k, label]) => (
               <button key={k} role="tab" aria-selected={tab === k} className={`chip${tab === k ? " chip--active" : ""}`} onClick={() => setTab(k)}>{label}</button>
             ))}
+            <Link href="/services" className="chip"><i className="ti ti-list-details" aria-hidden="true" /> {t("Services & intervals")}</Link>
           </div>
           {tab === "clients" && (
             <>
@@ -143,11 +143,10 @@ export default function NurturePage() {
               )}
             </>
           )}
-          {tab === "services" && <Services owner={owner} onChange={reload} />}
           {tab === "workflow" && data && <WorkflowEditor owner={owner} value={data.workflow} onSaved={reload} />}
         </>
       )}
-      {importing && <ClientFileModal onClose={() => setImporting(false)} onDone={() => { void reload(); }} />}
+      {importing && <DataImportModal onClose={() => setImporting(false)} onDone={() => { void reload(); }} />}
     </section>
   );
 }
@@ -352,74 +351,6 @@ function PauseButton({ id, paused, onDone }: { id: string; paused: boolean; onDo
 }
 
 // ---------------------------------------------------------------------------
-
-function Services({ owner, onChange }: { owner: boolean; onChange: () => void }) {
-  const { t, mt } = useT();
-  const toast = useToast();
-  const { data, error, loading, reload } = useApi<{ services: Service[] }>("/nurture/services");
-  const [busy, setBusy] = useState(false);
-  const save = async (s: Service, body: Record<string, unknown>) => {
-    try {
-      await api(`/nurture/services/${s.id}`, { method: "PUT", body: JSON.stringify(body) });
-      await reload(); onChange();
-    } catch (e) { toast(e instanceof Error ? e.message : t("Could not save"), true); }
-  };
-  const again = async () => {
-    setBusy(true);
-    try {
-      const r = await post<{ updated: number; ai: boolean }>("/nurture/services/suggest");
-      toast(r.ai ? t("The AI updated {n} services. Services you changed by hand were kept.", { n: r.updated }) : t("The AI is not available right now. The intervals were not changed."), !r.ai);
-      await reload(); onChange();
-    } finally { setBusy(false); }
-  };
-  if (error) return <ErrorState message={error} onRetry={reload} />;
-  if (loading && !data) return <Loading rows={3} height={48} />;
-  const rows = data?.services ?? [];
-  if (!rows.length) return <Empty title={t("No services yet")} text={t("Services appear here after your first import.")} />;
-  return (
-    <>
-      <div className="nurture__bar">
-        <div className="sub" style={{ margin: 0 }}>{t("How many days until a client should come back after each service. Services in the same group share one reminder. Add-ons never get a reminder of their own.")} {t("When the AI suggests the days, it gets the service names and categories only, never anything about a client.")}</div>
-        {owner && <button className="table__btn table__btn--ghost" disabled={busy} onClick={again}><i className="ti ti-sparkles" /> {busy ? t("Asking the AI…") : t("Ask the AI again")}</button>}
-      </div>
-      <div className="table-wrap">
-        <table className="table nurture__table">
-          <thead><tr><th>{t("Service")}</th><th>{t("Visits")}</th><th>{t("Group")}</th><th>{t("Come back after")}</th><th>{t("Add-on")}</th><th>{t("On")}</th></tr></thead>
-          <tbody>
-            {rows.map((s) => (
-              <tr key={s.id} className={s.enabled ? undefined : "nurture__off"}>
-                <td>
-                  <div className="table__name nurture__clip" title={s.name}>{s.name}</div>
-                  <div className="table__sub nurture__reason">
-                    <span className={`nurture__src nurture__src--${s.source}`}>{s.source === "ai" ? t("AI") : s.source === "staff" ? t("Set by you") : t("Rule")}</span> {mt(s.reason)}
-                  </div>
-                </td>
-                <td>{s.visits}</td>
-                <td><input className="input nurture__input nurture__input--wide" defaultValue={s.family} disabled={!owner} key={s.family}
-                  onBlur={(e) => e.target.value.trim() && e.target.value !== s.family && save(s, { family: e.target.value })} aria-label={t("Group")} /></td>
-                <td>
-                  {s.is_addon ? <span className="table__sub">{t("No reminder")}</span> : (
-                    <div className="nurture__days">
-                      <input className="input nurture__input" type="number" min={1} max={730} defaultValue={s.interval_days ?? ""} key={String(s.interval_days)} disabled={!owner}
-                        placeholder="–" aria-label={t("Days")}
-                        onBlur={(e) => {
-                          const v = e.target.value === "" ? null : Number(e.target.value);
-                          if (v !== s.interval_days) void save(s, v === null ? { no_reminder: true } : { interval_days: v });
-                        }} />
-                      <span className="table__sub">{t("days")}</span>
-                    </div>
-                  )}
-                </td>
-                <td><input type="checkbox" checked={s.is_addon} disabled={!owner} onChange={(e) => save(s, { is_addon: e.target.checked })} aria-label={t("Add-on")} /></td>
-                <td><input type="checkbox" checked={s.enabled} disabled={!owner} onChange={(e) => save(s, { enabled: e.target.checked })} aria-label={t("On")} /></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </>
-  );
-}
 
 // ---------------------------------------------------------------------------
 

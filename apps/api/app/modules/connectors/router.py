@@ -1,3 +1,4 @@
+import time
 import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -9,7 +10,7 @@ from app.core import permissions as perm
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.security import Principal, current_principal, require
-from app.modules import actions, audit, outreach, patients, reports, sync, templates, whatsapp_send
+from app.modules import actions, audit, imports, outreach, patients, reports, sync, templates, whatsapp_send
 from app.modules import whatsapp_connect as whatsapp
 from app.modules.connectors import service
 from app.modules.connectors.http import ConnectorError
@@ -166,7 +167,8 @@ def replay_webhooks(connection_id: uuid.UUID, p: Principal = Depends(require(per
 
 @router.post("/csv/{provider}")
 async def upload_csv(provider: str, entity: str = Form("auto"), file: UploadFile = File(...), consent: bool = Form(False),
-                     p: Principal = Depends(require(perm.DATA_IMPORT)), db: Session = Depends(get_db)):
+                     page: str = Form("connections"), p: Principal = Depends(require(perm.DATA_IMPORT)),
+                     db: Session = Depends(get_db)):
     """Import an export file: the one upload for Settings, Dormant patients and Nurture. `provider` = the platform the
     file came from (or `csv` for any other file). `consent`: the owner confirmed the clients agreed to messages."""
     from app.orchestration import (
@@ -182,11 +184,26 @@ async def upload_csv(provider: str, entity: str = Form("auto"), file: UploadFile
         raise HTTPException(400, "The file is empty")
     tenant = get_tenant(db, p.tenant_id)
     conn = service.get_connection_by_provider(db, p.tenant_id, provider)
+    name, started = file.filename or "", time.monotonic()
+    # a client list sent from Settings > Data import comes here too: its columns are found by their names
+    log = {"page": page if page in ("connections", "data_import") else "connections", "filename": name, "file_bytes": len(data), "consent_confirmed": consent, "created_by": p.email,
+           "mapping_source": "preset" if provider != "csv" else "rules"}
+    kind = "platform" if provider != "csv" else "clients"
     try:
-        result = import_client_file(db, tenant, provider, entity, data, filename=file.filename or "", consent=consent,
-                                    user_email=p.email, connection_id=conn.id if conn else None)
+        with db.begin_nested():  # a file that fails half way leaves nothing behind, but its log row is kept
+            result = import_client_file(db, tenant, provider, entity, data, filename=name, consent=consent,
+                                        user_email=p.email, connection_id=conn.id if conn else None)
     except ValueError as exc:
+        imports.record(db, p.tenant_id, kind, status="failed", error=str(exc),
+                       duration_ms=int((time.monotonic() - started) * 1000), **log)
+        db.commit()
         raise HTTPException(400, str(exc)) from None
+    stats = {**result.get("stats", {}), **{f"nurture_{k}": v for k, v in (result.get("nurture") or {}).items()},
+             **{k: v for k, v in (result.get("segments") or {}).items() if k in ("dormant", "at_risk")},
+             "today": result.get("today", 0), "provider": provider, "entity": entity}
+    imports.record(db, p.tenant_id, kind, rows_read=sum(v for k, v in result.get("stats", {}).items() if isinstance(v, int) and k != "skipped"),
+                   stats=stats, skipped=result.get("skipped") or [], ai_asked=bool(result.get("ai_helped")),
+                   duration_ms=int((time.monotonic() - started) * 1000), **log)
     new_ids = result.pop("new_action_ids", [])
     db.commit()  # the drafts for Today are written after the commit, so the worker sees the rows
     actions.request_analysis(new_ids)

@@ -173,3 +173,12 @@ def test_role_changes_are_in_the_activity_log(owner):
     owner.delete(f"/api/roles/{role['id']}")
     kinds = [e["event_type"] for e in owner.get("/api/audit").json()]
     assert "role_created" in kinds and "role_deleted" in kinds
+
+
+def test_editing_services_needs_the_templates_permission(owner, client_for):
+    """Services were edited with templates.manage before they had their own page: custom roles keep that access."""
+    writer, _ = _member(owner, client_for, role="custom", role_id=_role(owner, "Writer", perm.TEMPLATES_MANAGE)["id"])
+    assert writer.post("/api/services", json={"name": "Hydrafacial"}).status_code == 201
+    desk, _ = _member(owner, client_for)
+    assert desk.get("/api/services").status_code == 200
+    assert desk.post("/api/services", json={"name": "Peel"}).status_code == 403

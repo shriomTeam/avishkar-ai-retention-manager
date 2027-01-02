@@ -7,7 +7,8 @@ from sqlalchemy import func, select
 
 from app import orchestration
 from app.modules import actions, patients
-from app.modules.nurture import NurtureJourney, NurtureService
+from app.modules.clinic_services import ClinicService
+from app.modules.nurture import NurtureJourney
 
 
 def day(n: int) -> str:
@@ -34,7 +35,7 @@ def test_one_file_fills_dormant_nurture_and_today(db, tenant):
     assert r["read_by"] == "columns" and r["stats"]["appointments"] == 2
     assert r["segments"].get("dormant") == 1  # Paul: 400 days, labelled at once, no rules run needed
     assert _by_email(db, tenant, "paul@example.com").segment == "dormant"
-    services = {s.name for s in db.scalars(select(NurtureService).where(NurtureService.tenant_id == tenant.id))}
+    services = {s.name for s in db.scalars(select(ClinicService).where(ClinicService.tenant_id == tenant.id))}
     assert services == {"Soin visage hydratant", "Épilation laser jambes"}
     assert r["nurture"]["journeys"] == 2
     assert db.scalar(select(func.count()).select_from(NurtureJourney).where(NurtureJourney.tenant_id == tenant.id)) == 2
@@ -81,8 +82,8 @@ def test_the_consent_box_applies_to_new_clients_only(db, tenant):
 def test_the_same_file_twice_counts_visits_once(db, tenant):
     _upload(db, tenant)
     _upload(db, tenant)
-    svc = db.scalar(select(NurtureService).where(NurtureService.tenant_id == tenant.id,
-                                                 NurtureService.name == "Soin visage hydratant"))
+    svc = db.scalar(select(ClinicService).where(ClinicService.tenant_id == tenant.id,
+                                                 ClinicService.name == "Soin visage hydratant"))
     assert svc.visits == 1
 
 

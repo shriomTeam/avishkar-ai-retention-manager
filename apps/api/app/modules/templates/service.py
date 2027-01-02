@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.events import emit
 from app.core.message_rules import OPT_OUT_LINES, has_unfilled_slot, medicine_named
-from app.modules import actions, ai_agent, brand, patients, whatsapp_send
+from app.modules import actions, ai_agent, brand, clinic_services, patients, whatsapp_send
 from app.modules.templates import checks, segments
 from app.modules.templates.local_text import local_draft
 from app.modules.templates.models import MessageTemplate, TemplateCriteria, TemplateJob
@@ -871,10 +871,13 @@ class OwnNames:
 
 
 def own_names(db: Session, tenant_id: uuid.UUID) -> OwnNames:
-    """What this clinic sells and who works there, from its visits and price list. Add-ons and treatments we do not write
-    about are left out."""
+    """What this clinic sells and who works there: its visits, its price list and its Services page. Add-ons and
+    treatments we do not write about are left out."""
     out = OwnNames({}, {}, {})
-    for name, category in patients.services_sold(db, tenant_id):
+    off = clinic_services.switched_off(db, tenant_id)  # staff switched them off: never offered, even with past visits
+    for name, category in (*patients.services_sold(db, tenant_id), *clinic_services.sold(db, tenant_id)):
+        if clinic_services.key_for(name) in off:
+            continue
         code, key, group = segments.treatment_code(name, category), segments.own_id(name), segments.own_id(category)
         if not key or code is None or not segments.TREATMENTS[code].outreach:
             continue
