@@ -33,6 +33,7 @@ class FakeMeta:
         self.override, self.phone_override, self.subscribed = None, None, False
         self.override_fails, self.override_ignored, self.health = False, False, "AVAILABLE"
         self.app_url = APP_URL  # the app's own callback URL
+        self.on_app = False  # is the number on the WhatsApp Business app
         self.errors, self.granular = {}, None  # {(method, path): (http status, code)}, debug_token's granular_scopes
 
     def request(self, method, url, params=None, json=None, headers=None, timeout=None):
@@ -71,6 +72,8 @@ class FakeMeta:
         if path == SENDER_ID and params.get("fields") == "webhook_configuration":
             found = {"application": self.app_url, "whatsapp_business_account": self.override, "phone_number": self.phone_override}
             return 200, {"webhook_configuration": {k: v for k, v in found.items() if v}}
+        if path == SENDER_ID and params.get("fields") == "is_on_biz_app,platform_type":
+            return 200, {"is_on_biz_app": self.on_app, "platform_type": "CLOUD_API"}
         if path == SENDER_ID:
             return 200, {"health_status": {"can_send_message": self.health}, "quality_rating": "YELLOW"}
         if path == f"{SENDER_ID}/register":

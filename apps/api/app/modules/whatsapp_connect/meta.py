@@ -18,8 +18,9 @@ MOCK_PIN = "123456"  # in mock mode only, the "PIN the number already has"
 class MetaError(Exception):
     """A failed call to Meta. `code` is one of: expired_code, invalid_code, invalid_token, pin_required, failed."""
 
-    def __init__(self, code: str, temporary: bool = False):
+    def __init__(self, code: str, temporary: bool = False, unclear: bool = False):
         super().__init__(code)
+        self.unclear = unclear  # Meta may have done what we asked: the answer got lost
         self.code = code
         self.temporary = temporary  # worth another try: Meta is down or was called too often
 
@@ -111,6 +112,14 @@ class MetaClient:
         """Meta's own word on whether this number may send now: AVAILABLE, LIMITED or BLOCKED."""
         ...
 
+    def app_status(self, token: str, phone_number_id: str) -> tuple[bool, str]:
+        """(does Meta say the number is on the WhatsApp Business app, its platform type)."""
+        ...
+
+    def request_sync(self, token: str, phone_number_id: str, sync_type: str) -> None:
+        """Ask Meta once to sync a coexistence number. `unclear` on the error: Meta may have taken the request."""
+        ...
+
 
 def _digits(v: str) -> str:
     return "".join(c for c in v if c.isdigit())
@@ -141,8 +150,9 @@ class GraphClient(MetaClient):
             r = httpx.request(
                 method, f"{self.base}/{path}", params=params, json=json, headers=headers, timeout=15
             )
-        except httpx.HTTPError:
-            raise MetaError("failed", temporary=True) from None
+        except httpx.HTTPError as exc:  # without a connection nothing reached Meta; after that we cannot know
+            never_left = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+            raise MetaError("failed", temporary=True, unclear=not never_left) from None
         try:
             body = r.json()
         except ValueError:
@@ -153,6 +163,7 @@ class GraphClient(MetaClient):
         raise MetaError(
             self._code(err, r.status_code),
             temporary=r.status_code >= 500 or err.get("code") in routing.TEMPORARY,
+            unclear=r.status_code >= 500 and err.get("code") not in routing.TEMPORARY,
         )
 
     @staticmethod
@@ -271,6 +282,20 @@ class GraphClient(MetaClient):
             raise MetaError("failed")  # an answer we cannot read is not a yes
         return status
 
+    def app_status(self, token: str, phone_number_id: str) -> tuple[bool, str]:
+        body = self._call("GET", phone_number_id, token=token, params={"fields": "is_on_biz_app,platform_type"})
+        return body.get("is_on_biz_app") is True, str(body.get("platform_type") or "")
+
+    def request_sync(self, token: str, phone_number_id: str, sync_type: str) -> None:
+        body = self._call(
+            "POST",
+            f"{phone_number_id}/smb_app_data",
+            token=token,
+            json={"messaging_product": "whatsapp", "sync_type": sync_type},
+        )
+        if not body.get("request_id"):
+            raise MetaError("failed", unclear=True)
+
 
 class MockClient(MetaClient):
     """A pretend Meta for a laptop. The code decides what happens:
@@ -279,6 +304,8 @@ class MockClient(MetaClient):
     (number is not on the account) · mock-subscribe-fails · mock-register-fails (these two fail once, then work)
     · mock-pin-needed (the number has its own PIN: register works only with 123456)
     · mock-blocked (Meta says the number cannot send, so it is never shown as connected).
+    A number that is on the WhatsApp Business app: mock-coex · mock-coex-sync-fails (each sync is refused once)
+    · mock-coex-sync-timeout (no answer to a sync) · mock-coex-sync-down (every sync is refused).
     """
 
     _failed: set[str] = set()
@@ -340,6 +367,17 @@ class MockClient(MetaClient):
 
     def can_send(self, token: str, phone_number_id: str) -> str:
         return "BLOCKED" if self._scenario(token) == "mock-blocked" else "AVAILABLE"
+
+    def app_status(self, token: str, phone_number_id: str) -> tuple[bool, str]:
+        return self._scenario(token).startswith("mock-coex"), "CLOUD_API"
+
+    def request_sync(self, token: str, phone_number_id: str, sync_type: str) -> None:
+        scenario = self._scenario(token)
+        if scenario == "mock-coex-sync-timeout":
+            raise MetaError("failed", temporary=True, unclear=True)
+        if scenario == "mock-coex-sync-down":
+            raise MetaError("failed", temporary=True)
+        self._once(token, sync_type, "mock-coex-sync-fails")
 
 
 _override: MetaClient | None = None

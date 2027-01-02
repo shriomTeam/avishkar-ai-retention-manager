@@ -68,7 +68,7 @@ class Gateway(Protocol):
 class Event:
     """Something a provider told us through its webhook, in our own words."""
 
-    kind: Literal["message", "status", "phone_message", "wording"]
+    kind: Literal["message", "status", "phone_message", "phone_revoke", "wording"]
     sender_ref: str = ""  # the provider's id of the clinic's number
     account_ref: str = ""  # the provider's id of the clinic's WhatsApp account
     phone: str = ""  # the patient's number, +33612345678

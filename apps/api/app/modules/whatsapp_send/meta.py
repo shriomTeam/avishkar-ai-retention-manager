@@ -30,6 +30,7 @@ log = logging.getLogger(__name__)
 SCOPES = ("whatsapp_business_messaging", "whatsapp_business_management")
 # What the app must be subscribed to in Meta (the admin page shows this list).
 WEBHOOK_FIELDS = ("messages", "smb_message_echoes", "message_template_status_update", "account_update")
+DISCARDED_FIELDS = ("history", "smb_app_state_sync")  # old chats and the phone's contacts (coexistence)
 TEMPORARY = routing.TEMPORARY  # worth another try. Everything else fails the same way again.
 TOKEN_REFUSED = (0, 190)  # the access token ended, was taken back, or is not valid
 WORDS = {  # what an admin can do about it
@@ -232,7 +233,7 @@ def caller(token: str, app_secret: str) -> routing.Call:
 
 
 def check_account(app_id: str, app_secret: str, token: str, waba: str, sender: str, *, url: str, verify_token: str,
-                  pin: str = "", keep: bool = False) -> dict:
+                  pin: str = "", keep: bool = False, coexistence: bool = False) -> dict:
     """Try a clinic's keys before they are saved, have Meta send this account's messages here, register the number when
     its PIN is given, and ask Meta whether it may send. A refusal removes our app from the account again, unless `keep`:
     a working connection uses that subscription."""
@@ -250,6 +251,17 @@ def check_account(app_id: str, app_secret: str, token: str, waba: str, sender: s
         if row is None:
             raise SetupError("This phone number ID is not in this WhatsApp Business Account")
         client = caller(token, app_secret)
+        # Asked before anything is changed: a number on the WhatsApp Business app is never registered. A site without
+        # coexistence asks only when a PIN was given, as nothing else here registers.
+        status = client("GET", sender, params={"fields": "is_on_biz_app,platform_type"}) if coexistence or pin else {}
+        on_app = status.get("is_on_biz_app") is True
+        if on_app:
+            if not coexistence:
+                raise SetupError("This number is in the WhatsApp Business app, and that is not available on this site yet")
+            if status.get("platform_type") != "CLOUD_API":
+                raise SetupError("Meta has not finished adding this number to the Cloud API. Try again in a few minutes")
+            if pin:
+                raise SetupError("This number is in the WhatsApp Business app, so it is not registered. Leave the PIN empty")
         try:
             routing.point_here(client, waba, sender, url, verify_token, app_id)
         except (routing.WebhookNotOurs, GraphError) as exc:
@@ -270,7 +282,7 @@ def check_account(app_id: str, app_secret: str, token: str, waba: str, sender: s
     except GraphError as exc:
         raise SetupError(exc.words()) from exc
     ends = info.get("expires_at") or 0  # 0: never
-    return {"number": plus(row.get("display_phone_number")), "verified_name": row.get("verified_name") or "",
+    return {"on_app": on_app, "number": plus(row.get("display_phone_number")), "verified_name": row.get("verified_name") or "",
             "quality": row.get("quality_rating") or "",
             "token_expires_at": datetime.fromtimestamp(ends, timezone.utc) if ends else None}
 
@@ -331,6 +343,8 @@ def events(payload: dict) -> list[Event]:
     for entry in payload.get("entry") or []:
         waba = str(entry.get("id") or "")
         for change in entry.get("changes") or []:
+            if change.get("field") in DISCARDED_FIELDS:
+                continue  # dropped unread, whether or not the Meta app is subscribed to them
             field, v = change.get("field"), change.get("value") or {}
             sender = str((v.get("metadata") or {}).get("phone_number_id") or "")
             if field == "messages":
@@ -350,6 +364,11 @@ def events(payload: dict) -> list[Event]:
                                          detail=f"Meta {code}" if code else None, ref=str(s.get("biz_opaque_callback_data") or "")))
             elif field == "smb_message_echoes":  # typed on the clinic's own phone
                 for m in v.get("message_echoes") or []:
+                    if m.get("type") == "revoke":  # the clinic deleted a message on its phone
+                        original = str((m.get("revoke") or {}).get("original_message_id") or "")
+                        if original:
+                            out.append(Event("phone_revoke", sender, waba, message_id=original))
+                        continue
                     text = _text(m)
                     if text is not None and m.get("to"):
                         out.append(Event("phone_message", sender, waba, plus(m["to"]), str(m.get("id") or ""), text, _at(m.get("timestamp"))))

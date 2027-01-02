@@ -62,6 +62,10 @@ class CriteriaBody(Choices):
     name: str = Field("", max_length=80)  # for the admin's own use: never sent to the AI or to a patient
 
 
+class GroupBody(BaseModel):
+    group: str = Field(max_length=160)
+
+
 class NameBody(BaseModel):
     name: str = Field("", max_length=80)
 
@@ -242,6 +246,36 @@ def starters(p: Scope = Depends(scope), db: Session = Depends(get_db)):
     if n:
         _log(db, p, f"added {n} starter messages")
     return {"added": n}
+
+
+@router.get("/treatments")
+def treatment_messages(p: Scope = Depends(scope), db: Session = Depends(get_db)):
+    """What "messages by treatment" would make, for the page to show before it starts."""
+    return service.treatment_plan(db, p.tenant_id)
+
+
+@router.post("/treatments")
+def add_treatment_criteria(p: Scope = Depends(scope), db: Session = Depends(get_db)):
+    """Make the criteria by kind of treatment. The page then asks for the drafts of one group at a time."""
+    plan = service.treatment_plan(db, p.tenant_id, p.email)
+    if plan["kinds"]:
+        _log(db, p, f"set up message criteria for {len(plan['kinds'])} kinds of treatment")
+    return plan
+
+
+@router.post("/treatments/requests")
+def prepare_treatment_set(body: GroupBody, p: Scope = Depends(scope), db: Session = Depends(get_db)):
+    """What one AI call will be asked for a group of treatments: only fixed choices. Nothing is sent yet."""
+    return {"id": str(_do(service.prepare_set, db, p.tenant_id, body.group, p.email))}
+
+
+@router.post("/treatments/requests/{batch_id}/run")
+def run_treatment_set(batch_id: uuid.UUID, p: Scope = Depends(scope), db: Session = Depends(get_db)):
+    jobs = _do(service.run_set, db, p.tenant_id, batch_id)
+    kept = sum(j.kept for j in jobs)
+    _log(db, p, f"asked the AI for message drafts ({service.readable(db, p.tenant_id, jobs[0].segment_key)}): "
+                f"{kept} kept, {sum(len(j.dropped) for j in jobs)} dropped")
+    return {"kept": kept, "status": "failed" if all(j.status == "failed" for j in jobs) else "done"}
 
 
 @router.post("/{template_id}/approve")

@@ -592,6 +592,11 @@ def practitioners(db: Session, tenant_id: uuid.UUID) -> list[str]:
                            .group_by(Appointment.provider_name).order_by(func.count().desc(), Appointment.provider_name)))
 
 
+def has_packages(db: Session, tenant_id: uuid.UUID) -> bool:
+    """Whether the clinic has sold a series package or a membership."""
+    return db.scalar(select(PatientPackage.id).where(PatientPackage.tenant_id == tenant_id).limit(1)) is not None
+
+
 def genders_known(db: Session, tenant_id: uuid.UUID) -> bool:
     return db.scalar(select(Patient.id).where(Patient.tenant_id == tenant_id, Patient.gender.is_not(None)).limit(1)) is not None
 

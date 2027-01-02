@@ -722,6 +722,7 @@ def retire(db: Session, tenant_id: uuid.UUID, template_id: uuid.UUID) -> list[uu
 
 WANTED = {1: 3, 2: 3, 3: 1, 4: 1, 5: 1}  # versions a segment should have: A/B/C at the specific levels, one elsewhere
 AI_REQUESTS_A_DAY = 50  # for one clinic
+ASKED_TOO_OFTEN = "The AI was asked many times today. Try again tomorrow, or write the message yourself"
 MAX_VERSIONS = 6  # live versions of one message. More than that and nobody can tell which one works
 
 
@@ -761,6 +762,12 @@ def build_spec(*, purpose: str, channel: str, language: str, level: int, key: st
         max_characters={"sms": 220, "whatsapp": 500, "call": 600}.get(channel, 900), count=count)
 
 
+def _asked_today(db: Session, tenant_id: uuid.UUID) -> int:
+    """AI calls in the last 24 hours."""
+    return db.scalar(select(func.count(func.distinct(func.coalesce(TemplateJob.batch_id, TemplateJob.id)))).where(
+        TemplateJob.tenant_id == tenant_id, TemplateJob.created_at >= _now() - timedelta(days=1)))
+
+
 def prepare_job(db: Session, tenant_id: uuid.UUID, *, purpose: str, channel: str, language: str, level: int, key: str, by: str,
                 booking_link: bool = False, count: int | None = None) -> TemplateJob:
     """Write down what the AI will be asked: `count` versions, or those this segment still misses. Nothing is sent yet,
@@ -773,10 +780,8 @@ def prepare_job(db: Session, tenant_id: uuid.UUID, *, purpose: str, channel: str
                       booking_link=booking_link, own=own_names(db, tenant_id))
     if not ai_agent.ai_on(patient_data=False):
         raise TemplateError("The AI is off here. Write the message by hand instead")
-    today = db.scalar(select(func.count()).select_from(TemplateJob).where(
-        TemplateJob.tenant_id == tenant_id, TemplateJob.created_at >= _now() - timedelta(days=1)))
-    if today >= AI_REQUESTS_A_DAY:
-        raise TemplateError("The AI was asked many times today. Try again tomorrow, or write the message yourself")
+    if _asked_today(db, tenant_id) >= AI_REQUESTS_A_DAY:
+        raise TemplateError(ASKED_TOO_OFTEN)
     job = TemplateJob(tenant_id=tenant_id, level=level, segment_key=key, prompt=spec.model_dump(mode="json"), model=get_settings().gemini_model,
                       created_by=by, dropped=[], status="ready")
     db.add(job)
@@ -789,12 +794,11 @@ def run_job(db: Session, tenant_id: uuid.UUID, job_id: uuid.UUID) -> TemplateJob
     job = db.scalar(select(TemplateJob).where(TemplateJob.id == job_id, TemplateJob.tenant_id == tenant_id).with_for_update())
     if job is None:
         raise LookupError("job not found")
-    if job.status != "ready":
+    if job.status != "ready" or job.batch_id:
         raise TemplateError("This request was sent already")
     if not ai_agent.ai_on(patient_data=False):
         raise TemplateError("The AI is off here. Write the message by hand instead")
     spec = ai_agent.TemplateSpec(**job.prompt)  # what was shown is what is sent
-    purpose, channel, language, level, key, by = spec.purpose, spec.channel, spec.language, job.level, job.segment_key, job.created_by
     try:
         drafts = ai_agent.draft_templates(spec)
     except Exception as exc:
@@ -802,6 +806,13 @@ def run_job(db: Session, tenant_id: uuid.UUID, job_id: uuid.UUID) -> TemplateJob
         emit("ai_failed", severity="WARNING", ref=job.id, error=exc)
         job.status = "failed"
         return job
+    return _keep(db, job, spec, drafts)
+
+
+def _keep(db: Session, job: TemplateJob, spec: ai_agent.TemplateSpec, drafts: list) -> TemplateJob:
+    """Check the AI's drafts for one request: the ones that pass wait for review."""
+    purpose, channel, language, tenant_id = spec.purpose, spec.channel, spec.language, job.tenant_id
+    level, key, by = job.level, job.segment_key, job.created_by
     dropped = []
     for d in drafts:
         subject = d.subject if channel == "email" else None
@@ -926,6 +937,87 @@ def create_criteria(db: Session, tenant_id: uuid.UUID, *, purpose: str, name: st
     c.name = " ".join(name.split())[:80]
     db.flush()
     return c
+
+
+TREATMENT_CHANNELS = ("sms", "email")  # what is drafted for each reason and group of treatments
+
+
+def _treatment_group(code: str) -> tuple[int, str]:
+    """The segment a kind of treatment is drafted for. Every injectable is sensitive, so the AI would get the same request
+    for each kind: they share one set of messages."""
+    category = segments.TREATMENTS[code].category
+    return segments.segment(category=category) if category == "injectables" else segments.segment(code)
+
+
+def treatment_plan(db: Session, tenant_id: uuid.UUID, by: str | None = None) -> dict:
+    """Criteria for every reason to write and every group of treatments among the clinic's services, and the messages they
+    still miss. Criteria the admin archived stay archived. With `by`, the criteria that do not exist are made first.
+    Nothing is sent to the AI here."""
+    sold = {s["code"] for s in own_names(db, tenant_id).services.values()}
+    kinds = [code for code, info in segments.TREATMENTS.items() if code in sold and info.outreach and code != "other"]
+    language = tenant_lang(get_tenant(db, tenant_id))
+    purposes = [p for p in dict.fromkeys(PURPOSES.values()) if p != "package" or patients.has_packages(db, tenant_id)]
+    archived = set(db.execute(select(TemplateCriteria.purpose, TemplateCriteria.segment_key).where(
+        TemplateCriteria.tenant_id == tenant_id, TemplateCriteria.archived_at.is_not(None))).tuples())
+    criteria, groups = 0, []
+    for level, key in dict.fromkeys(map(_treatment_group, kinds)):
+        missing = []
+        for purpose in purposes:
+            if (purpose, key) in archived:
+                continue
+            criteria += 1
+            if by:
+                _ensure_criteria(db, tenant_id, purpose, level, key, by)
+            missing += [(purpose, channel) for channel in TREATMENT_CHANNELS
+                        if not _siblings(db, tenant_id, purpose, channel, language, level, key)]
+        groups.append({"key": key, "level": level, "missing": missing})
+    return {"kinds": kinds, "criteria": criteria, "groups": groups, "left_today": max(AI_REQUESTS_A_DAY - _asked_today(db, tenant_id), 0),
+            "ai_on": ai_agent.ai_on(patient_data=False)}
+
+
+def prepare_set(db: Session, tenant_id: uuid.UUID, key: str, by: str) -> uuid.UUID:
+    """Write down what one AI call will be asked: the messages one group still misses. Nothing is sent yet."""
+    plan = treatment_plan(db, tenant_id)
+    group = next((g for g in plan["groups"] if g["key"] == key and g["missing"]), None)
+    if group is None:
+        raise TemplateError("There is nothing to draft for this group")
+    if not plan["ai_on"]:
+        raise TemplateError("The AI is off here. Write the message by hand instead")
+    if not plan["left_today"]:
+        raise TemplateError(ASKED_TOO_OFTEN)
+    batch, own, language = uuid.uuid4(), own_names(db, tenant_id), tenant_lang(get_tenant(db, tenant_id))
+    for purpose, channel in group["missing"][:ai_agent.SET_SIZE]:
+        spec = build_spec(purpose=purpose, channel=channel, language=language, level=group["level"], key=key, count=1,
+                          booking_link=False, own=own)
+        db.add(TemplateJob(tenant_id=tenant_id, level=group["level"], segment_key=key, prompt=spec.model_dump(mode="json"),
+                           model=get_settings().gemini_model, created_by=by, dropped=[], status="ready", batch_id=batch))
+    db.flush()
+    return batch
+
+
+def run_set(db: Session, tenant_id: uuid.UUID, batch_id: uuid.UUID) -> list[TemplateJob]:
+    """Send a prepared set in one AI call, once. Each draft is checked like any other."""
+    jobs = list(db.scalars(select(TemplateJob).where(TemplateJob.batch_id == batch_id, TemplateJob.tenant_id == tenant_id)
+                           .with_for_update()))
+    if not jobs:
+        raise LookupError("request not found")
+    if any(j.status != "ready" for j in jobs):
+        raise TemplateError("This request was sent already")
+    if not ai_agent.ai_on(patient_data=False):
+        raise TemplateError("The AI is off here. Write the message by hand instead")
+    specs = [ai_agent.TemplateSpec(**j.prompt) for j in jobs]
+    try:
+        answers = ai_agent.draft_template_set(specs)
+    except Exception as exc:
+        log.warning("template drafts failed: %s", type(exc).__name__)
+        emit("ai_failed", severity="WARNING", ref=batch_id, error=exc)
+        answers = [[] for _ in jobs]
+    for job, spec, drafts in zip(jobs, specs, answers, strict=True):
+        if drafts:
+            _keep(db, job, spec, drafts)
+        else:
+            job.status = "failed"
+    return jobs
 
 
 def get_criteria(db: Session, tenant_id: uuid.UUID, criteria_id: uuid.UUID) -> TemplateCriteria:
