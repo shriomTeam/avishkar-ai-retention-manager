@@ -164,6 +164,29 @@ def test_the_clinics_own_names_and_patient_groups_stay_with_us(db, tenant, someo
     assert sent["treatment"] is None and sent["sensitive"] is True and "treatment_name" not in sent["slots"]
 
 
+def test_asking_for_a_whole_group_sends_fixed_choices_and_nothing_else(db, tenant, someone, ai_spy):
+    """"Messages by treatment": several requests in one call."""
+    patients.upsert_appointment(db, tenant.id, "test", "v2", patient_id=someone.id, service_name="Soin visage Zephyrine Glow",
+                                provider_name="Dr Ravenscroft", start_at=NOW - timedelta(days=100), status="closed")
+    plan = pool.treatment_plan(db, tenant.id, "a@x.com")
+    assert [g["key"] for g in plan["groups"]] == ["injectables", "facial|any|any"]
+    for group in plan["groups"]:
+        jobs = pool.run_set(db, tenant.id, pool.prepare_set(db, tenant.id, group["key"], "a@x.com"))
+        assert {j.status for j in jobs} == {"failed"}  # the provider is down in this test
+        sent = json.loads(ai_spy[-1].split("\n")[-1])["requests"]
+        assert [{k: v for k, v in r.items() if k != "item"} for r in sent] == [j.prompt for j in jobs]  # what we keep is what was sent
+    assert len(ai_spy) == 2
+    _nothing_private(ai_spy, tenant, "Glow")
+    assert "antiwrinkle" not in ai_spy[0] and "otox" not in ai_spy[0].split("\n")[-1]
+
+
+def test_only_specs_can_be_sent_as_a_set(ai_spy):
+    for wrong in ([], [SPEC], [SimpleNamespace(**SPEC)], [TemplateSpec(**SPEC)] * 13):
+        with pytest.raises(TypeError):
+            ai_agent.draft_template_set(wrong)
+    assert ai_spy == []
+
+
 # ---------- whole flows, with the AI on ----------
 
 def _nothing_private(sent: list[str], tenant, *more: str) -> None:

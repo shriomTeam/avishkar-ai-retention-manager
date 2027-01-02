@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { post, useApi } from "@/lib/api";
 import { CATEGORY, type Change, ChangeCard, CHANNEL, type Channel, type Choices, choicesOf, conditions, GENDER, type Language, type Message, MessageCard, type Names, PURPOSES, purposeOf, Steps, TIER, TIME,
   TREATMENT, upper, useBase, usePeople, useReasons, WINDOW } from "@/components/templates";
+import { StarterMenu, TreatmentsModal } from "@/components/starter-menu";
 import { useToast } from "@/components/toast";
 import { Empty, ErrorState, Loading, Modal } from "@/components/ui";
 import { useT } from "@/lib/i18n";
@@ -30,6 +31,7 @@ export default function TemplatesPage() {
   const [tab, setTab] = useState<"criteria" | "review" | "feedback">("criteria");
   const [building, setBuilding] = useState<Choices | null>(null);
   const [adding, setAdding] = useState(false);
+  const [treatments, setTreatments] = useState(false); // here, so the dialog stays when "Start here" gives way to the list
   const toast = useToast();
 
   const starters = async () => {
@@ -58,7 +60,7 @@ export default function TemplatesPage() {
         </div>
         {!!d?.criteria.length && (
           <div className="tpl__tools">
-            <button className="conn__btn" disabled={adding} onClick={starters}>{adding ? t("Adding…") : t("Add starter messages")}</button>
+            <StarterMenu adding={adding} onBasic={starters} onTreatments={() => setTreatments(true)} />
             <button className="conn__btn conn__btn--primary tpl__primary" onClick={() => setBuilding(NEW)}>+ {t("New criteria")}</button>
           </div>
         )}
@@ -74,7 +76,7 @@ export default function TemplatesPage() {
               <h2 className="h3">{t("Start here")}</h2>
               <p>{t("Patient cards have no message until you approve one. The starter messages are ready-made texts, emails and call scripts for any patient. Read them, change what you like, and approve them.")}</p>
               <div className="tpl__tools">
-                <button className="conn__btn conn__btn--primary tpl__primary" disabled={adding} onClick={starters}>{adding ? t("Adding…") : t("Add starter messages")}</button>
+                <StarterMenu primary adding={adding} onBasic={starters} onTreatments={() => setTreatments(true)} />
                 <button className="conn__btn" onClick={() => setBuilding(NEW)}>{t("Create my own criteria")}</button>
               </div>
             </div>
@@ -114,6 +116,7 @@ export default function TemplatesPage() {
           {d.in_review.map((m) => <MessageCard key={m.id} m={m} missing={d.missing_links} onChanged={reload} where={<Where m={m} id={m.criteria_id} names={d.names} />} />)}
         </div>
       )}
+      {treatments && <TreatmentsModal onClose={() => setTreatments(false)} onDrafted={reload} />}
       {building && d && <CriteriaModal start={building} lists={d} onClose={() => setBuilding(null)} />}
     </section>
   );

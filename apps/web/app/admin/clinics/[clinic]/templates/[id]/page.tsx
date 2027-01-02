@@ -91,7 +91,7 @@ export default function CriteriaPage() {
           </div>
           <div className="make__way">
             <div className="make__title"><i className="ti ti-sparkles" aria-hidden="true" /> {t("Draft with AI")}</div>
-            <p>{c.ai_on ? t("The AI gets the kind of treatment and other fixed choices, and nothing about any patient or the clinic. You approve what it writes.")
+            <p>{c.ai_on ? t("The AI gets fixed choices only, such as the kind of treatment. For injectables and other sensitive treatments it does not get the kind. It gets nothing about any patient or the clinic. You approve what it writes.")
               : t("The AI is switched off right now. When it is on, it drafts from fixed choices, never from patient data.")}</p>
             <button className="conn__btn conn__btn--primary tpl__primary" disabled={!c.ai_on || full} onClick={() => setOpen("ai")}>{t("Draft with AI")}</button>
           </div>
