@@ -265,7 +265,7 @@ Only **sending** is set up. Replies, STOP handling and delivery status webhooks 
   - **Access token.** When Meta refuses the token (error 190) or it ends, the clinic shows "needs reconnect" and nothing more is sent until somebody connects again. From 14 days before the end the owner can renew it in Connections.
   - **US numbers.** Meta does not deliver marketing messages to them (Twilio error 63049), so they are left out, by area code. Canada and the Caribbean are not.
   - **Category.** The thank-you after a visit is sent to Meta as `utility`, everything else as `marketing`. Meta decides; its answer is saved with the message and used for the cost.
-  - **Campaigns to dormant patients** can go by WhatsApp. The sender picks one win-back message that Meta approved; there is no free text. It appears only while the number is connected, uses the same consent, STOP, quiet hours, weekly limit and demo mode rules, and the screen says who is skipped on each channel and why. A message that stops being approved while it waits is not sent.
+  - **Campaigns to dormant patients** can go by WhatsApp. The sender picks one win-back message that Meta approved; there is no free text. It appears only while the number is connected, uses the same consent, STOP, quiet hours, weekly limit and demo mode rules, and the screen says who is skipped on each channel and why. Patients who share a number get one message. A "failed" receipt that comes later counts as failed and is not sent again. Above 250 recipients the confirm screen warns about Meta's daily limit. A message that stops being approved while it waits is not sent.
 - **Phone call tasks** have no settings.
 
 ## Nurture (treatment-cycle reminders)

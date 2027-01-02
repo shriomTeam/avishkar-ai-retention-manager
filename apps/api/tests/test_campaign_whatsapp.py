@@ -241,3 +241,68 @@ def test_the_api_takes_a_message_id_and_reports_the_skipped(db, connected, make_
         "request_id": str(uuid.uuid4()), "template": {"whatsapp_template_id": str(t.id)}, "selection": {"all": True},
         "channels": ["whatsapp"]})
     assert r.status_code == 202 and r.json()["channels"] == ["whatsapp"] and r.json()["recipients"] == 1
+
+
+# ---------- a receipt that says it failed after all ----------
+
+def test_a_failed_receipt_counts_as_failed_and_not_as_received(db, connected, make_patient, sent):  # noqa: F811
+    p = patient(db, make_patient)
+    t = message(db, connected)
+    c = run(db, connected, t)
+    assert deliver(db, c) == ["sent"]
+    for _ in range(2):  # Meta repeats receipts
+        assert outreach.update_delivery(db, "WA-1", "failed", "Meta 131049")
+    now = csvc.status(db, connected, c.id)
+    assert (now["sent"], now["failed"], now["failed_reasons"]) == (0, 1, {"Meta 131049": 1})
+    assert verdicts(db, connected, t, [p]) == {p.id: None}  # neither "already received" nor "contacted recently"
+    assert deliver(db, c) == ["noop"] and len(sent) == 1  # nothing is sent again by itself
+
+
+def test_a_failed_receipt_that_beats_our_own_answer_counts_too(db, connected, make_patient, monkeypatch):  # noqa: F811
+    def send(self, to, from_number, *, body="", content=None, ref=""):
+        outreach.update_delivery(db, "WA-early", "failed", "Meta 131049", ref)
+        db.commit()  # the receipt is its own request, and saves what it learned
+        return "WA-early"
+
+    monkeypatch.setattr("app.modules.whatsapp_send.mock.MockGateway.send", send)
+    patient(db, make_patient)
+    c = run(db, connected, message(db, connected))
+    deliver(db, c)
+    now = csvc.status(db, connected, c.id)
+    assert (now["sent"], now["failed"]) == (0, 1)
+
+
+# ---------- Meta's daily limit ----------
+
+def test_more_than_250_whatsapp_recipients_brings_a_warning(db, connected, make_patient):  # noqa: F811
+    t = message(db, connected)
+    for i in range(250):
+        patient(db, make_patient, f"+1416556{i:04d}")
+    preview = lambda: csvc.preview(db, connected, chosen(t), ALL, None, ["whatsapp"])  # noqa: E731
+    assert preview()["recipients"] == 250 and preview()["whatsapp_over_limit"] is False
+    patient(db, make_patient, "+14165570000")
+    assert preview()["whatsapp_over_limit"] is True
+
+
+# ---------- one number, several patients ----------
+
+def test_a_shared_number_gets_one_whatsapp(db, connected, make_patient, sent):  # noqa: F811
+    family = [patient(db, make_patient, CANADA, first_name=n) for n in ("Ana", "Ben", "Cleo")]
+    alone = patient(db, make_patient, "+14165550102")
+    t = message(db, connected)
+    out = csvc.preview(db, connected, chosen(t), ALL, None, ["whatsapp"])
+    assert out["recipients"] == 2 and out["excluded"] == {"shared_number": 2}
+    page = csvc.dormant_page(db, connected, None, 0, 1, ["whatsapp"], t.id)  # a sharer on another page counts too
+    rows = [csvc.dormant_page(db, connected, None, i, 1, ["whatsapp"], t.id)["rows"][0] for i in range(page["total"])]
+    assert sorted(str(r["excluded"]) for r in rows) == ["None", "None", "shared_number", "shared_number"]
+    c = run(db, connected, t)
+    assert c.recipients == 2 and deliver(db, c) == ["sent", "sent"]
+    assert sorted(s["to"] for s in sent) == [CANADA, alone.phone] and len(family) == 3
+
+
+def test_a_sharer_who_cannot_get_it_does_not_take_the_place(db, connected, make_patient):  # noqa: F811
+    no = patient(db, make_patient, CANADA)
+    no.whatsapp_opt_in = False
+    yes = patient(db, make_patient, CANADA)
+    db.flush()
+    assert verdicts(db, connected, message(db, connected), [no, yes]) == {no.id: "no_consent", yes.id: None}

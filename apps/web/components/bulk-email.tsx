@@ -11,7 +11,7 @@ type WaMessage = { id: string; body: string };
 type Row = { id: string; name: string; email: string; phone: string; can: Channel[]; last_visit: string | null; days: number | null; spend: number; excluded: string | null };
 type Page = { total: number; eligible: number; excluded: Record<string, number>; rows: Row[]; whatsapp: { connected: boolean; messages: WaMessage[] } };
 type Preview = {
-  recipients: number; excluded: Record<string, number>; selected: number; errors: string[]; setup_problem: string | null; max_recipients: number;
+  recipients: number; excluded: Record<string, number>; selected: number; whatsapp_over_limit: boolean; errors: string[]; setup_problem: string | null; max_recipients: number;
   by_channel: Record<string, { recipients: number; excluded: Record<string, number> }>;
   sample: { patient: { id: string; name: string; email: string; phone: string | null; excluded: string | null }; subject: string | null; text: string | null; html: string | null; sms: string | null; whatsapp: { name: string; phone: string; text: string } | null } | null;
 };
@@ -62,6 +62,7 @@ export function CampaignWizard({ onClose, onDone }: { onClose: () => void; onDon
     us_number: t("US number: WhatsApp does not deliver marketing there"), offers_stopped: t("Turned off offers in WhatsApp"),
     other_group: t("The message is for a different group of patients"), missing_details: t("A detail the message needs is missing"),
     already_received: t("Already had this message"),
+    shared_number: t("Shares a phone number with a patient who gets the message"),
   } as Record<string, string>)[r] ?? r;
   // Why the send path stopped a message, in the codes it records.
   const blockedLabel = (r: string) => ({
@@ -347,6 +348,9 @@ export function CampaignWizard({ onClose, onDone }: { onClose: () => void; onDon
             <p style={{ fontSize: 13, color: "var(--av-text-muted)" }}>
               {t("Messages go out in small batches, and never outside 9am to 9pm clinic time: anything that falls outside waits and sends later. Patients you contact move to Contacted and come back after 14 days if they have not booked.")}
             </p>
+            {prev.whatsapp_over_limit && (
+              <div className="form-error" role="alert">{t("Meta limits how many people a new WhatsApp account can message in 24 hours, often to 250. You have {n} WhatsApp recipients, so the rest may fail.", { n: prev.by_channel?.whatsapp?.recipients ?? 0 })}</div>
+            )}
             {sendErr && <div className="form-error" role="alert">{ts(sendErr)}</div>}
             <div className="modal__actions">
               <button className="conn__btn" disabled={busy} onClick={() => setStep("write")}>{t("Back")}</button>

@@ -24,8 +24,9 @@ from app.modules.patients import Patient
 from app.modules.tenancy import Tenant, demo_mode, quiet_hours_off, sending_paused, tenant_lang
 
 REASONS = ("unsubscribed", "no_consent", "no_email", "no_phone", "skipped", "future_booking", "contacted_recently",
-           "us_number", "offers_stopped", "other_group", "missing_details", "already_received")
+           "us_number", "offers_stopped", "other_group", "missing_details", "already_received", "shared_number")
 CHANNELS = ("email", "sms", "whatsapp")  # the order they are sent in
+WHATSAPP_DAILY_LIMIT = 250  # how many people Meta lets a new account write to in 24 hours
 WHAT = {"email": "email", "sms": "text message", "whatsapp": "WhatsApp"}
 NOT_CONNECTED = "WhatsApp is not connected. Check the Connections page."
 PICK_MESSAGE = "Choose an approved WhatsApp message"
@@ -141,6 +142,13 @@ def classify(db: Session, tenant: Tenant, rows: list[Patient], now: datetime, ch
             out[p.id] = "contacted_recently"
         else:
             out[p.id] = fit[p.id][0] if fit else None
+    if channel == "whatsapp":  # one message to a number, however many patients share it: the first on the list gets it
+        taken: set[str] = set()
+        for p in rows:
+            if out[p.id] is None:
+                if p.phone in taken:
+                    out[p.id] = "shared_number"
+                taken.add(p.phone)
     return out
 
 
@@ -247,6 +255,7 @@ def preview(db: Session, tenant: Tenant, t: Template, sel: Selection, sample_id:
     per, verdicts = classify_all(db, tenant, rows, now, channels, fit)
     out = {**summary(verdicts), "selected": len(rows), "errors": [], "sample": None, "channels": list(channels),
            "by_channel": {c: summary(per[c]) for c in channels},
+           "whatsapp_over_limit": "whatsapp" in channels and summary(per["whatsapp"])["recipients"] > WHATSAPP_DAILY_LIMIT,
            "setup_problem": outreach.email_setup_problem(tenant) if "email" in channels else None,
            "max_recipients": get_settings().bulk_email_max_recipients}
     try:
@@ -409,8 +418,8 @@ def dormant_page(db: Session, tenant: Tenant, search: str | None, offset: int, l
     channels = pick_channels(channels)
     wa = _wa_message(db, tenant, channels, whatsapp_template_id)
     fit = templates.campaign_fit(db, tenant, wa, everyone, now) if wa else None
-    overall = summary(classify_all(db, tenant, everyone, now, channels, fit)[1])
-    per, verdicts = classify_all(db, tenant, page, now, channels, fit)
+    per, verdicts = classify_all(db, tenant, everyone, now, channels, fit)
+    overall = summary(verdicts)
     return {
         "total": total, "eligible": overall["recipients"], "excluded": overall["excluded"],
         "whatsapp": _whatsapp_options(db, tenant),

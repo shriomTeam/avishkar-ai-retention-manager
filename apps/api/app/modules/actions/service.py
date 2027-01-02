@@ -808,6 +808,14 @@ def mark_failed(db: Session, action: Action, reason: str) -> None:
                  patient_id=action.patient_id, action_id=action.id)
 
 
+def fail_campaign_send(db: Session, action_id: uuid.UUID | None, reason: str) -> None:
+    """The provider accepted a campaign message and says later that it did not arrive. It counts as failed, not as sent,
+    so the patient has not received it. Nothing sends it again by itself. One the patient answered stays as it is."""
+    action = db.get(Action, action_id) if action_id else None
+    if action is not None and action.campaign_id and action.status == "sent":
+        action.status, action.block_reason, action.completed_at = "failed", reason[:64], datetime.now(timezone.utc)
+
+
 def mark_replied(db: Session, tenant_id: uuid.UUID, patient_id: uuid.UUID) -> None:
     """A patient answered. Move the latest sent action to done."""
     a = db.scalar(select(Action).where(Action.tenant_id == tenant_id, Action.patient_id == patient_id,

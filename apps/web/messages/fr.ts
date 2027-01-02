@@ -1862,4 +1862,6 @@ export const fr: Record<string, string> = {
   "WhatsApp only allows the wording Meta approved, so it cannot be changed here. Go back to choose another.": "WhatsApp n'autorise que le texte approuvé par Meta : il ne peut pas être modifié ici. Revenez en arrière pour en choisir un autre.",
   "WhatsApp to: {name}": "WhatsApp à : {name}",
   "Skipped: {reason}": "Écartés : {reason}",
+  "Shares a phone number with a patient who gets the message": "Même numéro de téléphone qu'un patient qui reçoit le message",
+  "Meta limits how many people a new WhatsApp account can message in 24 hours, often to 250. You have {n} WhatsApp recipients, so the rest may fail.": "Meta limite le nombre de personnes qu'un nouveau compte WhatsApp peut contacter en 24 heures, souvent à 250. Vous avez {n} destinataires WhatsApp : les envois au-delà risquent d'échouer.",
 };

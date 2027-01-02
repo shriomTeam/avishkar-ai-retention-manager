@@ -326,6 +326,8 @@ def send_action(db: Session, action_id: uuid.UUID, now: datetime | None = None) 
         msg.status = "sent"
     msg.provider_message_id, msg.updated_at = pid, now
     actions.mark_sent(db, action)
+    if msg.channel == "whatsapp" and msg.status == "failed":  # the receipt was faster than our own answer
+        actions.fail_campaign_send(db, action.id, msg.error or "unknown")
     audit.record(db, tenant.id, "message_sent",
                  f"{CHANNEL_LABEL[action.channel]} sent" + (" to the demo contact (demo mode)" if demo_label else ""),
                  status="sent", actor_type="system", patient_id=patient.id, action_id=action.id,
@@ -727,6 +729,8 @@ def update_delivery(db: Session, provider_message_id: str, status: str, error: s
         audit.history(db, msg.tenant_id, msg.patient_id, "delivered", key=f"delivered:{msg.id}",
                       action_id=msg.action_id, meta={"message_id": str(msg.id)})
     if status == "failed":
+        if msg.channel == "whatsapp":
+            actions.fail_campaign_send(db, msg.action_id, msg.error or "unknown")
         emit("delivery_failed", tenant_id=msg.tenant_id, ref=msg.id, channel=msg.channel, error=error)
         audit.record(db, msg.tenant_id, "delivery_failed", "Message could not be delivered", status="escalated",
                      patient_id=msg.patient_id, action_id=msg.action_id)
