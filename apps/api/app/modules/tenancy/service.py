@@ -192,7 +192,7 @@ def remove_user(db: Session, tenant_id: uuid.UUID, user_id: uuid.UUID, acting_us
 
 # Rule settings that a clinic may change, with allowed ranges. Stored in tenants.settings (JSON).
 RULE_SETTINGS = {
-    "dormant_days": (14, 365),
+    "dormant_days": (14, 730),  # up to two years: dental recalls are every 6 months
     "attribution_days": (1, 90),
     "today_digest_size": (1, 50),
     "max_messages_per_patient_per_7d": (1, 5),
@@ -207,6 +207,15 @@ def demo_mode(tenant: Tenant) -> dict:
 
 
 CURRENCY_SYMBOLS = {"USD": "$", "EUR": "€", "GBP": "£", "CHF": "CHF ", "CAD": "CA$"}
+
+
+INDUSTRIES = ("medspa", "aesthetic")  # dental is not offered yet: no dental clinic data to set its defaults
+
+
+def industry(tenant: Tenant) -> str:
+    """The clinic's kind of practice. It picks the defaults of the Dormant recovery estimate. Med spa until set."""
+    v = (tenant.settings or {}).get("industry")
+    return v if v in INDUSTRIES else "medspa"
 
 
 def currency(tenant: Tenant) -> str:
@@ -259,6 +268,7 @@ def read_settings(tenant: Tenant) -> dict:
     out["quiet_hours_switch"] = quiet_hours_switch_shown()
     out["language"] = tenant_lang(tenant)
     out["currency"] = currency(tenant)
+    out["industry"] = industry(tenant)
     return out
 
 

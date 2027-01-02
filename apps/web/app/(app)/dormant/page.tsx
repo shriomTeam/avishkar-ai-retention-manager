@@ -12,7 +12,7 @@ import { useCan } from "@/components/me";
 import { CampaignWizard } from "@/components/bulk-email";
 
 type Data = {
-  metrics: { total: { value: number; text: string }; estimate: { value: number; text: string }; in_outreach: { value: number; text: string }; recovered: { value: number; text: string } };
+  metrics: { total: { value: number; text: string }; estimate: { value: number; model: "legacy" | "new"; low?: number; high?: number; rate?: number; text: string }; in_outreach: { value: number; text: string }; recovered: { value: number; text: string } };
   rows: { patient_id: string; name: string; sub: string; days: number | null; history: string; ltv: number; last_visit: string; in_outreach: boolean }[];
 };
 type Bucket = "all" | "60-120" | "120-180" | "180+";
@@ -60,7 +60,8 @@ export default function DormantPage() {
 
       <div className="metrics">
         <Metric label={t("Total dormant")} value={m ? String(m.total.value) : "–"} delta={ts(m?.total.text)} />
-        <Metric label={t("Estimated recovery value")} value={m ? money(m.estimate.value) : "–"} delta={ts(m?.estimate.text)} />
+        <Metric label={t("Estimated recovery value")} value={m ? money(m.estimate.value) : "–"} delta={ts(m?.estimate.text)}
+          note={m && m.estimate.model === "new" && m.estimate.high ? t("Likely {low}–{high} (range from recovery-rate uncertainty)", { low: money(m.estimate.low ?? 0), high: money(m.estimate.high) }) : null} />
         <Metric label={t("In active outreach")} value={m ? String(m.in_outreach.value) : "–"} delta={ts(m?.in_outreach.text)} />
         <Metric label={t("Recovered last 30d")} value={m ? String(m.recovered.value) : "–"} delta={ts(m?.recovered.text)} />
       </div>
