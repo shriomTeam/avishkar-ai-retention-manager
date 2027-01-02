@@ -55,6 +55,22 @@ class TemplateDrafts(BaseModel):
     drafts: list[TemplateDraft]
 
 
+class SetDraft(TemplateDraft):
+    item: int = Field(description="The item number of the request this draft answers")
+
+
+class TemplateSetDrafts(BaseModel):
+    drafts: list[SetDraft]
+
+
+SET_SIZE = 12  # templates asked for in one call: six reasons, a text and an email each
+
+SET_RULE = """
+This time the JSON holds several templates to write, in "requests". Each one has an "item" number and its own fields, and the
+rules above apply to each one by itself. Write "count" drafts for every item and give each draft its item number. Each
+template is read on its own, so do not use the same wording for different purposes."""
+
+
 TEMPLATE_SYSTEM = """You write reusable message templates for aesthetic clinics. One template is sent to many people, so
 it must read well for anyone in the category described in the JSON. You know nothing about any person or clinic.
 Rules:
