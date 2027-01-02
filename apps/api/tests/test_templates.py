@@ -13,7 +13,7 @@ from app.core.security import ADMIN_COOKIE_NAME, Principal, create_admin_token, 
 from app.main import create_app
 from app.modules import actions, brand, nurture, outreach, patients, rules, templates
 from app.modules.ai_agent import TemplateDraft, TemplateSpec
-from app.modules.templates import MessageTemplate, checks, segments
+from app.modules.templates import MessageTemplate, TemplateJob, checks, segments
 from app.modules.templates import service as pool
 from app.modules.templates.starters import STARTERS
 from app.modules.tenancy import merge_settings
@@ -1049,3 +1049,98 @@ def test_a_late_client_is_not_told_that_the_visit_is_coming_up_soon(db, visited)
 
     early = {"service": "Facial", "due_on": (NOW + timedelta(days=5)).date().isoformat()}
     assert card(db, visited((20, "Facial")), kind="nurture_reminder", meta=early).template_id == soon.id
+
+
+def test_messages_by_treatment_make_one_criteria_per_reason_and_group(client, db, visited, monkeypatch):
+    visited((40, "HydraFacial"), (200, "Korean facial"), (300, "Botox"), (350, "Dermal filler"), (400, "CoolSculpting"), (500, "Semaglutide"))
+    monkeypatch.setattr(pool.ai_agent, "draft_templates",
+                        lambda spec: pytest.fail("making the criteria must not call the AI"))
+    monkeypatch.setattr(pool.ai_agent, "draft_template_set",
+                        lambda specs: pytest.fail("making the criteria must not call the AI"))
+
+    everyone = pool.list_criteria(db, db.info["clinic"])  # a clinic may start with criteria for everyone
+    plan = client.get(f"{at(db)}/treatments").json()
+    # two facials are one kind; an unknown service and a treatment we do not write about have none
+    assert plan["kinds"] == ["antiwrinkle", "filler", "facial"]
+    # the injectables share one group, and a clinic without packages gets no package messages
+    assert [g["key"] for g in plan["groups"]] == ["injectables", "facial|any|any"]
+    assert plan["criteria"] == 10 and [len(g["missing"]) for g in plan["groups"]] == [10, 10]
+    assert plan["left_today"] == pool.AI_REQUESTS_A_DAY
+    assert pool.list_criteria(db, db.info["clinic"]) == everyone  # looking changes nothing
+
+    client.post(f"{at(db)}/treatments")
+    rows = [c for c in pool.list_criteria(db, db.info["clinic"]) if c not in everyone]
+    assert len(rows) == 10 and {c.segment_key for c in rows} == {"facial|any|any", "injectables"}
+    assert "package" not in {c.purpose for c in rows}
+    client.post(f"{at(db)}/treatments")
+    assert len(pool.list_criteria(db, db.info["clinic"])) == 10 + len(everyone)
+
+
+def test_every_injectable_is_sensitive():
+    """They share one set of messages because the AI is never told which one it writes for."""
+    assert all(i.sensitive for i in segments.TREATMENTS.values() if i.category == "injectables")
+
+
+def test_package_messages_are_drafted_for_a_clinic_that_sells_packages(client, db, visited):
+    p = visited((40, "HydraFacial"))
+    patients.upsert_package(db, db.info["clinic"], "test", "k1", patient_id=p.id, kind="package", name="Facial x5",
+                            sessions_remaining=4)
+    assert client.get(f"{at(db)}/treatments").json()["criteria"] == 6
+
+
+def test_messages_by_treatment_leave_archived_criteria_alone(client, db, visited):
+    visited((40, "HydraFacial"))
+    client.post(f"{at(db)}/treatments")
+    gone = pool.find_criteria(db, db.info["clinic"], "reactivation", "facial|any|any")
+    assert client.post(f"{at(db)}/criteria/{gone.id}/archive").status_code == 200
+
+    plan = client.post(f"{at(db)}/treatments").json()
+    assert plan["criteria"] == 4 and "reactivation" not in {m[0] for m in plan["groups"][0]["missing"]}
+    assert pool.find_criteria(db, db.info["clinic"], "reactivation", "facial|any|any") is None
+
+
+def test_messages_by_treatment_ask_only_for_what_is_missing(client, db, visited):
+    visited((40, "HydraFacial"))
+    add(db, 2, "facial|any|any", "Hi {first_name}, your skin may like some care. {clinic_name} is here.", approve=False)
+    assert len(client.get(f"{at(db)}/treatments").json()["groups"][0]["missing"]) == 9
+
+
+def test_one_ai_call_drafts_a_whole_group(client, db, visited, monkeypatch):
+    visited((40, "HydraFacial"))
+    monkeypatch.setattr(pool.ai_agent, "ai_on", lambda **kw: True)
+    calls = []
+
+    def answer(specs):
+        calls.append(specs)
+        words = {"reactivation": "it has been a while", "reminder": "your next visit is coming up", "followup": "shall we plan it",
+                 "thanks": "thank you for coming", "review": "tell us what you think"}
+        tail = {"sms": "Reply to this message and we will help.", "email": "Just answer this email, and we will find a good time."}
+        out = [[TemplateDraft(subject="A note for you" if s.channel == "email" else "",
+                              body=f"Hi {{first_name}}, {words[s.purpose]}. {{clinic_name}} is here. {tail[s.channel]}")] for s in specs]
+        out[-1] = []  # the AI left one out
+        return out
+
+    monkeypatch.setattr(pool.ai_agent, "draft_template_set", answer)
+    client.post(f"{at(db)}/treatments")
+    batch = client.post(f"{at(db)}/treatments/requests", json={"group": "facial|any|any"}).json()["id"]
+    jobs = db.query(TemplateJob).filter(TemplateJob.batch_id == uuid.UUID(batch)).all()
+    assert len(jobs) == 10 and {j.status for j in jobs} == {"ready"} and calls == []
+    # one call counts once, and none of its parts can be sent on its own
+    assert client.get(f"{at(db)}/treatments").json()["left_today"] == pool.AI_REQUESTS_A_DAY - 1
+    assert client.post(f"{at(db)}/jobs/{jobs[0].id}/run").status_code == 409
+
+    result = client.post(f"{at(db)}/treatments/requests/{batch}/run").json()
+    assert result == {"kept": 9, "status": "done"} and len(calls) == 1
+    assert sorted(j.status for j in jobs) == ["done"] * 9 + ["failed"]
+    assert len(client.get(f"{at(db)}/treatments").json()["groups"][0]["missing"]) == 1
+    assert client.post(f"{at(db)}/treatments/requests/{batch}/run").status_code == 409
+    assert client.post(f"{at(db)}/treatments/requests/{uuid.uuid4()}/run").status_code == 404
+
+
+def test_a_group_cannot_be_asked_for_when_the_day_is_used_up(client, db, visited, monkeypatch):
+    visited((40, "HydraFacial"))
+    monkeypatch.setattr(pool.ai_agent, "ai_on", lambda **kw: True)
+    monkeypatch.setattr(pool, "AI_REQUESTS_A_DAY", 0)
+    r = client.post(f"{at(db)}/treatments/requests", json={"group": "facial|any|any"})
+    assert r.status_code == 409 and "many times today" in r.json()["detail"]
+    assert client.post(f"{at(db)}/treatments/requests", json={"group": "peel|any|any"}).status_code == 409
