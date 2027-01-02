@@ -548,7 +548,8 @@ def test_a_failed_reconnect_leaves_the_old_row_alone(db, owner):
     assert owner.get("/api/whatsapp/connect").json()["state"] == "needs_reconnect"
 
 
-def test_coexistence_numbers_are_not_registered(db, owner):
+def test_coexistence_numbers_are_not_registered(db, owner, mock_mode, monkeypatch):
+    monkeypatch.setattr(mock_mode, "whatsapp_coexistence", True)
     calls = []
 
     class Spy(MockClient):
@@ -556,7 +557,7 @@ def test_coexistence_numbers_are_not_registered(db, owner):
             calls.append("register")
 
     meta.set_client(Spy())
-    v = _connect(owner, coexistence=True).json()
+    v = _connect(owner, code="mock-coex", coexistence=True).json()
     row = db.scalars(select(WhatsAppAccount)).one()
     assert v["state"] == "connected" and v["coexistence"] is True and calls == []
     assert row.registered_at is None and row.pin_enc is None
@@ -649,6 +650,7 @@ def test_the_app_starts_with_no_meta_settings_and_says_not_available(db, tenant,
         "app_id": "",
         "config_id": "",
         "graph_version": s.meta_graph_version,
+        "coexistence": False,
     }
     assert c.get("/api/whatsapp/connect").json() == {"state": "unavailable"}
     assert _connect(c).status_code == 503

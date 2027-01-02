@@ -203,9 +203,10 @@ def connect_meta(db: Session, tenant: tenancy.Tenant, *, account_ref: str, sende
         raise SetupError("This number or WhatsApp account is already used by another clinic")
     # This clinic's messages from this account already arrive here: a refused change must leave that alone.
     working = a is not None and a.waba_id == waba_id and a.webhook_subscribed_at is not None
+    offered = get_settings().whatsapp_coexistence or (a is not None and a.coexistence and a.phone_number_id == phone_id)
     try:
         found = meta.check_account(app_id, app_secret, token, waba_id, phone_id, url=webhook_url(), verify_token=verify,
-                                   pin=pin, keep=working)
+                                   pin=pin, keep=working, coexistence=offered)
     except meta.WebhookError as exc:
         temporary = getattr(exc.__cause__, "temporary", False)
         if temporary and working and getattr(exc.__cause__, "arrives", True):
@@ -233,11 +234,17 @@ def connect_meta(db: Session, tenant: tenancy.Tenant, *, account_ref: str, sende
         a = WhatsAppAccount(tenant_id=tenant.id, coexistence=False)
     elif a.phone_number_id != phone_id:  # what we knew about the other number
         a.coexistence, a.pin_enc, a.registered_at, a.business_id = False, None, None, None
+        whatsapp_connect.coexistence.clear(a)
     a.waba_id, a.phone_number_id, a.token_enc = waba_id, phone_id, encrypt_secret(token)
     a.display_number, a.verified_name = number, found["verified_name"][:200] or None
     a.quality, a.token_expires_at = found["quality"][:16] or None, found["token_expires_at"]
     a.status, a.failed_step, a.last_error = "connected", None, None
     a.token_verified_at = a.webhook_subscribed_at = a.registered_at = a.connected_at = a.checked_at = now
+    a.coexistence = found["on_app"]
+    if a.coexistence:  # never registered by us. No syncs: they belong to Meta's sign-in flow, not to typed keys
+        a.registered_at = a.pin_enc = None
+    else:
+        whatsapp_connect.coexistence.clear(a)
     if pin:
         a.pin_enc = encrypt_secret(pin)
     a.connected_by = f"platform admin {by}"[:200]
@@ -428,6 +435,16 @@ def _after_error(a: WhatsAppAccount, error: meta.GraphError, app_id: str, app_se
 def _check(a: WhatsAppAccount, call: routing.Call, verify: str, app_id: str) -> meta.GraphError | None:
     """Look at one connection and write down what is found. Returns Meta's error when it stopped us putting the
     webhook back; any other error is raised."""
+    if a.last_error == "on_business_app":  # our app was taken off this account: do not subscribe it again
+        return None
+    if a.coexistence:  # a disconnect on the clinic's phone is told only to the app's own callback URL: ask Meta
+        try:
+            on_app = call("GET", a.phone_number_id, params={"fields": "is_on_biz_app,platform_type"}).get("is_on_biz_app")
+        except meta.GraphError:
+            on_app = None  # the calls below meet the same fault and say what it is
+        if on_app is False:
+            a.status, a.last_error, a.failed_step = "needs_reconnect", "access_removed", None
+            return None
     url = webhook_url()
     may_change = a.status == "connected" or a.last_error in _PASSING
     override, app_url = routing.read(call, a.phone_number_id)

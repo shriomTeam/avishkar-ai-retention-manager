@@ -21,6 +21,7 @@ from app.core.config import get_settings
 from app.core.events import emit
 from app.core.security import decrypt_secret, encrypt_secret
 from app.modules import audit
+from app.modules.whatsapp_connect import coexistence as coex
 from app.modules.whatsapp_connect import meta
 from app.modules.whatsapp_connect.meta import MetaError
 from app.modules.whatsapp_connect.models import WhatsAppAccount, WhatsAppWebhookSeen
@@ -40,6 +41,10 @@ CODE_ERRORS = {
 }
 NO_ACCESS = "That WhatsApp account is not available with this sign-in"
 NOT_ON_ACCOUNT = "That number does not belong to that WhatsApp account"
+NOT_OFFERED = "Keeping the number in the WhatsApp Business app is not available yet"
+CHOOSE_APP = "This number is in the WhatsApp Business app. Choose to keep it in the app, then sign in again"
+APP_NOT_CONFIRMED = "Meta did not confirm that this number is in the WhatsApp Business app. Try again in a minute"
+NO_APP_NUMBER = "Meta did not say which number is in the WhatsApp Business app. Try again in a minute"
 
 LOST_EVENTS = {"PARTNER_REMOVED", "PARTNER_APP_UNINSTALLED", "ACCOUNT_DELETED", "ACCOUNT_OFFBOARDED"}
 BACK_EVENTS = {"ACCOUNT_RECONNECTED"}
@@ -72,6 +77,7 @@ def config() -> dict:
         "mode": m,
         "app_id": meta._val(s.meta_app_id) if m == "meta" else ("mock" if m == "mock" else ""),
         "config_id": meta._val(s.meta_es_config_id) if m == "meta" else "",
+        "coexistence": s.whatsapp_coexistence and m != "off",
         "graph_version": s.meta_graph_version,
     }
 
@@ -117,6 +123,7 @@ def view(a: WhatsAppAccount | None) -> dict:
         "display_number": a.display_number,
         "verified_name": a.verified_name,
         "coexistence": a.coexistence,
+        "sync": coex.view(a),
         "waba_id": a.waba_id,
         "phone_number_id": a.phone_number_id,
         "business_id": a.business_id,
@@ -169,12 +176,16 @@ def connect(
     email: str,
     code: str,
     waba_id: str,
-    phone_number_id: str,
+    phone_number_id: str | None,
     coexistence: bool,
 ) -> WhatsAppAccount:
+    """`phone_number_id` may be missing for a number on the Business app: Meta's window does not always say it."""
     if not available():
         raise ConnectError(NOT_AVAILABLE, 503)
-    if meta.mode() == "meta" and not (waba_id.isdigit() and phone_number_id.isdigit()):
+    offered = get_settings().whatsapp_coexistence
+    if coexistence and not offered:
+        raise ConnectError(NOT_OFFERED, 400)
+    if meta.mode() == "meta" and not (waba_id.isdigit() and (phone_number_id or "0").isdigit()):
         raise ConnectError(NO_ACCESS, 400)
     own = live(db, tenant_id, lock=True)
     if own is not None and state(own) == "connected" and not ends_soon(own):
@@ -186,11 +197,23 @@ def connect(
         token = api.exchange_code(code)
         if waba_id not in api.wabas_of_token(token):
             raise ConnectError(NO_ACCESS, 403)
-        phone = next(
-            (p for p in api.waba_phone_numbers(token, waba_id) if str(p.get("id")) == phone_number_id), None
-        )
+        numbers = api.waba_phone_numbers(token, waba_id)
+        if phone_number_id is None:
+            on_app = [str(p.get("id")) for p in numbers[:20] if api.app_status(token, str(p.get("id")))[0]]
+            if len(on_app) != 1:
+                raise ConnectError(NO_APP_NUMBER, 502)
+            phone_number_id = on_app[0]
+        phone = next((p for p in numbers if str(p.get("id")) == phone_number_id), None)
         if phone is None:
             raise ConnectError(NOT_ON_ACCOUNT, 403)
+        # Meta decides whether the number is on the app, not the browser. Asked here only where the site offers
+        # coexistence. Everywhere, it is asked again right before a registration (_run_steps).
+        if offered:
+            on_app, platform = api.app_status(token, phone_number_id)
+            if on_app and not coexistence:
+                raise ConnectError(CHOOSE_APP, 400)
+            if coexistence and not (on_app and platform == "CLOUD_API"):
+                raise ConnectError(APP_NOT_CONFIRMED, 502)
         business_id = api.business_id(token, waba_id)
         expires_at = api.token_expires_at(token)
     except MetaError as e:
@@ -215,6 +238,8 @@ def connect(
             same_number = (
                 own is not None and own.phone_number_id == phone_number_id and own.coexistence == coexistence
             )
+            # A new sign-in after the clinic (or Meta) ended the connection is a new onboarding: both syncs again
+            onboard = coexistence and (not same_number or a.onboarded_at is None or a.last_error == "access_removed")
             a.waba_id, a.phone_number_id, a.business_id = waba_id, phone_number_id, business_id
             a.display_number = str(phone.get("display_phone_number") or "")[:40] or None
             a.verified_name = str(phone.get("verified_name") or "")[:200] or None
@@ -225,8 +250,12 @@ def connect(
                 a.webhook_subscribed_at = a.connected_at = None
                 a.registered_at = None
                 a.pin_enc = None
+            if onboard:
+                coex.start(a)
+            elif not coexistence:
+                coex.clear(a)
             if coexistence:
-                a.pin_enc = None
+                a.pin_enc = a.registered_at = None
             elif a.pin_enc is None:
                 # Disconnecting keeps the PIN. This clinic's own earlier PIN for this very number is the one Meta
                 # knows, so it is reused. A new number, or another clinic's number, gets a fresh one.
@@ -253,6 +282,15 @@ def _run_steps(db: Session, a: WhatsAppAccount, email: str) -> WhatsAppAccount:
             not a.coexistence and a.registered_at is None
         ):  # a number on the Business app is already registered
             step = "register"
+            if api.app_status(token, a.phone_number_id)[0]:  # a number on the app is never registered
+                a.status, a.failed_step, a.last_error = "needs_attention", step, "on_business_app"
+                try:  # it was not chosen as one: its chats must not come here
+                    api.unsubscribe(token, a.waba_id, a.phone_number_id)
+                    a.webhook_subscribed_at = None
+                except MetaError:
+                    pass  # Disconnect tries again
+                db.flush()
+                return a
             api.register(token, a.phone_number_id, decrypt_secret(a.pin_enc or ""))
             a.registered_at = now
         step = "check"  # earlier steps may be old. Ask Meta now, so a restricted account is never shown as connected
@@ -299,7 +337,7 @@ def retry(
     elsewhere = a.last_error == "webhook_elsewhere"
     if elsewhere and not move:
         raise ConnectError(ELSEWHERE, 409)
-    if pin:  # the owner knows the number's existing PIN
+    if pin and not a.coexistence:  # the owner knows the number's existing PIN
         a.pin_enc = encrypt_secret(pin)
         a.registered_at = None
     a = _run_steps(db, a, email)
@@ -405,6 +443,7 @@ def handle_webhook(db: Session, raw: bytes) -> int:
         payload = json.loads(raw)
     except ValueError:
         return 0
+    coex.history_declined(db, payload)  # the one thing read of a history webhook
     events = _account_events(payload)
     if not events:
         return 0
