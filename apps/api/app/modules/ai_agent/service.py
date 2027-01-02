@@ -16,7 +16,15 @@ from pydantic import BaseModel, Field
 from app.core.config import get_settings
 from app.core.events import emit
 from app.core.message_rules import medicine_named
-from app.modules.ai_agent.template_prompt import TEMPLATE_SYSTEM, TemplateDraft, TemplateDrafts, TemplateSpec
+from app.modules.ai_agent.template_prompt import (
+    SET_RULE,
+    SET_SIZE,
+    TEMPLATE_SYSTEM,
+    TemplateDraft,
+    TemplateDrafts,
+    TemplateSetDrafts,
+    TemplateSpec,
+)
 
 log = logging.getLogger(__name__)
 
@@ -113,6 +121,17 @@ def draft_templates(spec: TemplateSpec) -> list[TemplateDraft]:
         raise RuntimeError("AI disabled")
     out = _generate(TemplateDrafts, TEMPLATE_SYSTEM, spec.model_dump(mode="json"), max_tokens=4096, patient_data=False)
     return out.drafts[:spec.count]
+
+
+def draft_template_set(specs: list[TemplateSpec]) -> list[list[TemplateDraft]]:
+    """`draft_templates` for up to SET_SIZE templates in one call: the drafts of each spec, in the order of the specs."""
+    if not 0 < len(specs) <= SET_SIZE or any(type(s) is not TemplateSpec for s in specs):
+        raise TypeError(f"draft_template_set takes 1 to {SET_SIZE} TemplateSpec")
+    if not ai_on(patient_data=False):
+        raise RuntimeError("AI disabled")
+    facts = {"requests": [{"item": i, **s.model_dump(mode="json")} for i, s in enumerate(specs)]}
+    out = _generate(TemplateSetDrafts, TEMPLATE_SYSTEM + SET_RULE, facts, max_tokens=16384, patient_data=False)
+    return [[d for d in out.drafts if d.item == i][:s.count] for i, s in enumerate(specs)]
 
 
 # ---------- replies ----------

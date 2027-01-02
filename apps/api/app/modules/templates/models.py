@@ -79,6 +79,7 @@ class TemplateJob(Base):
     level: Mapped[int] = mapped_column(SmallInteger)
     segment_key: Mapped[str] = mapped_column(String(160))
     trigger: Mapped[str] = mapped_column(String(16), default="manual")
+    batch_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))  # the same for requests sent in one AI call
     prompt: Mapped[dict] = mapped_column(JSONB, default=dict)  # the fields sent, as sent
     model: Mapped[str] = mapped_column(String(64), default="")
     status: Mapped[str] = mapped_column(String(12), default="done")  # ready (shown, not sent yet) | done | failed

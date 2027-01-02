@@ -1,14 +1,14 @@
 """Which approved WhatsApp message a campaign used
 
 Revision ID: f3a8c1e5b9d2
-Revises: a2c6e9d4b7f1
+Revises: b4d7e1a9c3f6
 """
 import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "f3a8c1e5b9d2"
-down_revision = "a2c6e9d4b7f1"
+down_revision = "b4d7e1a9c3f6"
 branch_labels = None
 depends_on = None
 
