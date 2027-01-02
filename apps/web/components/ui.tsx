@@ -98,7 +98,7 @@ export function Empty({ title, text }: { title: string; text?: string }) {
   );
 }
 
-export function Modal({ title, sub, onClose, children }: { title: string; sub?: string; onClose: () => void; children: React.ReactNode }) {
+export function Modal({ title, sub, onClose, children, wide, head }: { title: string; sub?: string; onClose: () => void; children: React.ReactNode; wide?: boolean; head?: React.ReactNode }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     document.addEventListener("keydown", onKey);
@@ -106,8 +106,8 @@ export function Modal({ title, sub, onClose, children }: { title: string; sub?: 
   }, [onClose]);
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
-        <h2>{title}</h2>
+      <div className={`modal${wide ? " modal--wide" : ""}`} role="dialog" aria-modal="true" aria-label={title}>
+        {head ? <div className="modal__head"><h2>{title}</h2>{head}</div> : <h2>{title}</h2>}
         {sub && <div className="sub" style={{ marginBottom: 0 }}>{sub}</div>}
         {children}
       </div>

@@ -201,7 +201,7 @@ export function ImportWizard({ onDone, onClose }: { onDone?: () => void; onClose
 export function DataImportModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const { t } = useT();
   return (
-    <Modal title={t("Import a client file")} sub={t(UPLOAD_NOTE)} onClose={onClose}>
+    <Modal wide title={t("Import a client file")} sub={t(UPLOAD_NOTE)} onClose={onClose}>
       <ImportWizard onDone={onDone} onClose={onClose} />
     </Modal>
   );

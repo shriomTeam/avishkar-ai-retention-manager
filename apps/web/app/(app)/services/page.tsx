@@ -183,7 +183,7 @@ function ServiceModal({ service, groups, onClose, onSaved }: { service: Service 
   };
 
   return (
-    <Modal title={service ? t("Edit service") : t("Add service")} sub={service?.visits ? t("{n} visits in your imported files", { n: service.visits }) : undefined} onClose={onClose}>
+    <Modal wide title={service ? t("Edit service") : t("Add service")} sub={service?.visits ? t("{n} visits in your imported files", { n: service.visits }) : undefined} onClose={onClose}>
       <form onSubmit={save} className="svc__form">
         <label className="field">{t("Service name")} *
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} required maxLength={300} autoFocus={!service} placeholder={t("For example: Hydrafacial 45 min")} />
@@ -268,7 +268,7 @@ function UploadModal({ onClose, onDone }: { onClose: () => void; onDone: () => v
     finally { setBusy(false); }
   };
   return (
-    <Modal title={t("Upload services file")} sub={t("CSV or Excel: your price list, our template, or a visits export from your booking software. Columns are found by their names, in French or English.")} onClose={onClose}>
+    <Modal wide title={t("Upload services file")} sub={t("CSV or Excel: your price list, our template, or a visits export from your booking software. Columns are found by their names, in French or English.")} onClose={onClose}>
       {result ? (
         <div aria-live="polite">
           <div className="upload__done"><i className="ti ti-circle-check" aria-hidden="true" /> {t("Services saved")}</div>
